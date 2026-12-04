@@ -1,4 +1,4 @@
-import { WasmModule } from 'playcanvas';
+import { http, WasmModule } from 'playcanvas';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { AppElement } from '../../src/app';
@@ -41,6 +41,62 @@ const stubFailingWasmModule = () => {
     };
     return { setConfig, getInstance, fail };
 };
+
+/**
+ * Stubs the two downloads the engine's Draco workers start with - the glue script, through the
+ * engine's `http.get`, and the binary, which it compiles from `fetch` - since jsdom can run
+ * neither a worker nor the decoder. Neither download completes unless the test fails the glue.
+ * Every other `http.get`, such as a model's, still loads.
+ *
+ * @param glueUrl - The URL of the glue script.
+ * @returns The stubs, and a function that fails the glue download with an error.
+ */
+const stubDracoDownloads = (glueUrl: string) => {
+    let glueCallback: ((error: string) => void) | undefined;
+    const httpGet = http.get.bind(http);
+    const get = vi.spyOn(http, 'get').mockImplementation((url, options, callback) => {
+        if (url !== glueUrl) {
+            return httpGet(url, options, callback);
+        }
+        glueCallback = callback as unknown as (error: string) => void;
+        return new XMLHttpRequest();
+    });
+    const fetch = vi.fn(() => new Promise<Response>(() => undefined));
+    vi.stubGlobal('fetch', fetch);
+    const failGlue = (error: string) => {
+        expect(glueCallback, 'the glue download has not started').toBeDefined();
+        glueCallback?.(error);
+    };
+    return { get, fetch, failGlue };
+};
+
+/**
+ * A glTF whose one triangle exists only as Draco-compressed data. The data is not real Draco: the
+ * model loads only as far as asking the engine's workers to decode it.
+ */
+const DRACO_TRIANGLE_SRC = `data:application/json,${encodeURIComponent(
+    JSON.stringify({
+        asset: { version: '2.0' },
+        extensionsUsed: ['KHR_draco_mesh_compression'],
+        extensionsRequired: ['KHR_draco_mesh_compression'],
+        scene: 0,
+        scenes: [{ nodes: [0] }],
+        nodes: [{ mesh: 0 }],
+        meshes: [
+            {
+                primitives: [
+                    {
+                        attributes: { POSITION: 0 },
+                        extensions: { KHR_draco_mesh_compression: { bufferView: 0, attributes: { POSITION: 0 } } }
+                    }
+                ]
+            }
+        ],
+        accessors: [{ componentType: 5126, count: 3, type: 'VEC3', min: [0, 0, 0], max: [1, 1, 0] }],
+        bufferViews: [{ buffer: 0, byteLength: 4 }],
+        buffers: [{ byteLength: 4, uri: 'data:application/octet-stream;base64,AAAAAA==' }]
+    })
+)}`;
 
 describe('<pc-wasm>', () => {
     const { errors, warnings } = useGuard();
@@ -206,6 +262,47 @@ describe('<pc-wasm>', () => {
         expect(setConfig).toHaveBeenCalledTimes(1);
         expect(getInstance).toHaveBeenCalledTimes(1);
         errors.expect("pc-wasm failed to load module 'Gone'");
+    });
+
+    // One test, because the engine sets up its Draco workers once and never again
+    it('hands Draco to the engine workers without waiting, and a failed download fails the models', async () => {
+        const { setConfig, getInstance } = stubWasmModule();
+        const { get, fetch, failGlue } = stubDracoDownloads('draco.wasm.js');
+        const handle = mount(
+            '<pc-app backend="null">' +
+                '<pc-wasm name="DracoDecoderModule" glue="draco.wasm.js" wasm="draco.wasm.wasm"></pc-wasm>' +
+                '</pc-app>'
+        );
+        const appElement = handle.get<AppElement>('pc-app');
+        const moduleElement = handle.get<WasmElement>('pc-wasm');
+        const moduleErrors: Event[] = [];
+        moduleElement.addEventListener('error', (event) => moduleErrors.push(event));
+
+        // Both are ready while the workers are still downloading the decoder
+        await readyWithin(moduleElement);
+        await readyWithin(appElement);
+        expect(get).toHaveBeenCalledWith('draco.wasm.js', expect.anything(), expect.any(Function));
+        expect(fetch).toHaveBeenCalledWith('draco.wasm.wasm');
+
+        // The engine never decodes with a main-thread instance, so none is loaded
+        expect(setConfig).not.toHaveBeenCalled();
+        expect(getInstance).not.toHaveBeenCalled();
+
+        // A decoder that fails to download fails the model that needs it, rather than pc-wasm
+        failGlue('404');
+        const assetElement = document.createElement('pc-asset');
+        assetElement.setAttribute('type', 'container');
+        assetElement.setAttribute('src', DRACO_TRIANGLE_SRC);
+        const outcome = new Promise<string>((resolve) => {
+            assetElement.addEventListener('load', () => resolve('loaded'));
+            assetElement.addEventListener('error', (event) => resolve((event as ErrorEvent).message));
+        });
+        appElement.appendChild(assetElement);
+
+        expect(await outcome).toBe('404');
+        expect(moduleErrors).toEqual([]);
+        warnings.expect('Failed to load the Draco decoder (draco.wasm.js, draco.wasm.wasm): 404');
+        errors.expect(/^Failed to load resource \[data:application\/json,.*\]: 404/);
     });
 
     // Last in the file: it fails Ammo itself, and a failed module stays failed for the rest of it

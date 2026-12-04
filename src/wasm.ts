@@ -1,4 +1,4 @@
-import { basisInitialize, WasmModule } from 'playcanvas';
+import { basisInitialize, dracoInitialize, WasmModule } from 'playcanvas';
 
 import { AsyncElement } from './async-element';
 
@@ -69,14 +69,20 @@ const getModuleFailure = (name: string): ModuleFailure => {
  *
  * The attributes are read once, when the module starts loading - on the element's first
  * connection, or earlier if a containing `<pc-app>` boots first and collects it - so changing
- * them later has no effect. The element becomes ready once the module has loaded, or has failed
- * to load. WebAssembly modules configure engine-global state that never unloads, so readiness is
- * not re-armed by removing the element, and a re-inserted element does not load again.
+ * them later has no effect. WebAssembly modules configure engine-global state that never unloads,
+ * so readiness is not re-armed by removing the element, and a re-inserted element does not load
+ * again.
  *
- * A module that fails to load fires `error` and logs the failure, and a containing `<pc-app>`
- * boots without it. The engine never tries to load a failed module again, so every `<pc-wasm>`
- * for that module fails with it - one already waiting for the module when it fails, and one added
- * later, which fails straight away.
+ * `Basis` and `DracoDecoderModule` are loaded by the engine's own workers, in the background. The
+ * element is ready as soon as it has configured them, so a containing `<pc-app>` boots without
+ * waiting for the download. A Draco decoder that fails to load fails the models that need it, and
+ * their `<pc-asset>` fires `error` instead of this element.
+ *
+ * Any other module, such as `Ammo`, loads on the main thread, and the element becomes ready once
+ * the module has loaded, or has failed to load. A module that fails to load fires `error` and
+ * logs the failure, and a containing `<pc-app>` boots without it. The engine never tries to load a
+ * failed module again, so every `<pc-wasm>` for that module fails with it - one already waiting
+ * for the module when it fails, and one added later, which fails straight away.
  *
  * A `<pc-wasm>` without a `name` warns and never becomes ready; a containing `<pc-app>` still
  * boots.
@@ -90,11 +96,11 @@ const getModuleFailure = (name: string): ModuleFailure => {
  * @attribute {string} glue - The URL of the module's glue script.
  * @attribute {string} wasm - The URL of the module's WebAssembly binary.
  * @attribute {string} fallback - The URL of the module's asm.js fallback script, used when
- * WebAssembly is unavailable.
+ * WebAssembly is unavailable. Not used by `DracoDecoderModule`, whose workers need WebAssembly.
  *
- * @fires {ErrorEvent} error - Fired when the module fails to load, with the engine's error in
- * `message`. Does not bubble. The element still becomes ready — readiness means the load settled,
- * not that it succeeded.
+ * @fires {ErrorEvent} error - Fired when a module that loads on the main thread fails to load,
+ * with the engine's error in `message`. Does not bubble. The element still becomes ready —
+ * readiness means the load settled, not that it succeeded.
  *
  * @category Resources
  */
@@ -118,8 +124,12 @@ class WasmElement extends AsyncElement {
             fallbackUrl: this.getAttribute('fallback') ?? undefined
         };
 
+        // Basis and Draco run on the engine's workers, which load the module themselves: these
+        // calls start that load and report nothing back, so the element is ready straight away
         if (name === 'Basis') {
             basisInitialize(config);
+        } else if (name === 'DracoDecoderModule') {
+            dracoInitialize({ jsUrl: config.glueUrl, wasmUrl: config.wasmUrl });
         } else {
             const failure = getModuleFailure(name);
 
@@ -146,11 +156,12 @@ class WasmElement extends AsyncElement {
     }
 
     /**
-     * Returns the promise that settles when the module has loaded or failed to load, starting the
-     * load if it has not already started - a containing `<pc-app>` boots in document order, so it
-     * may collect this element before the element's own connectedCallback has run. A missing
-     * `name` resolves the promise without configuring anything, so neither a misconfigured module
-     * nor a failed one ever blocks the app.
+     * Returns the promise that settles when the element is ready, starting the load if it has not
+     * already started - a containing `<pc-app>` boots in document order, so it may collect this
+     * element before the element's own connectedCallback has run. The promise settles once the
+     * module has loaded or failed to load, or straight away for a module that loads on the
+     * engine's workers. A missing `name` resolves the promise without configuring anything, so
+     * neither a misconfigured module nor a failed one ever blocks the app.
      *
      * @returns The load promise.
      * @internal
