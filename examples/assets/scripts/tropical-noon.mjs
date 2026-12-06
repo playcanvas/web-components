@@ -5,7 +5,9 @@ import {
     BoundingBox,
     CLOUDTYPE_VOLUMETRIC,
     CULLFACE_NONE,
+    CURVE_SPLINE,
     Color,
+    CurveSet,
     Entity,
     FILTER_LINEAR,
     FILTER_NEAREST,
@@ -131,8 +133,9 @@ import {
  * light, the air and the sea, from the engine's dynamic sky; NoonTerrain raises the island and
  * the reef; NoonWater lays the sea over them; NoonReef grows the corals; NoonVegetation plants
  * the palms, the jungle and the bushes; NoonJetty and NoonBoat build the jetty and float the boat
- * moored at its head. NoonView places the camera at the island's viewpoints, and NoonAudio plays
- * the surf, the breeze and the birds.
+ * moored at its head. NoonView flies the camera round the island on a tour, or hands it to the
+ * camera controls or to NoonWalk, which walks the island with the engine's first person
+ * controller; and NoonAudio plays the surf, the breeze and the birds.
  *
  * The world - the island's shape, the waves, the generated textures - is in
  * tropical-noon-world.mjs, the shaders in tropical-noon-shaders.mjs, and the meshes, built from
@@ -1870,6 +1873,7 @@ export class NoonVegetation extends Script {
             const key = cellOf(x, z);
             if (!trunks.has(key)) trunks.set(key, []);
             trunks.get(key).push([x, z, 0.6 + size * 0.1]);
+            island.trees.push({ x, z, radius: 0.045 * size });
             // and at its foot, among its buttresses
             addContact(island, x, z, size * 0.07, 0.4 + size * 0.04, 0.45);
             planted++;
@@ -2509,21 +2513,162 @@ const viewpoints = (island) => {
 };
 
 /**
- * Puts the camera at the island's viewpoints: on number keys 1 to 6, and from the page's `cam`
- * query parameter. The camera controls take over from wherever a viewpoint leaves the camera.
+ * The tour: a loop round the island, as the points the camera passes through, each with the point
+ * it looks at there and how fast it goes, in meters a second. It opens far out to sea in the west,
+ * comes down over the reef and in low across the lagoon to the boat moored at the jetty's head,
+ * runs in alongside the jetty and away up the beach, cranes up over the palms and climbs the
+ * jungle to pass the summit, drops down the windward side to the surf on the reef, and sweeps
+ * back round the south, out at sea, to where it began.
+ *
+ * @returns {{ position: number[], target: number[], speed: number }[]} The keys, in order.
+ */
+const tourKeys = () => {
+    const at = (xz, y) => [xz[0], y, xz[1]];
+    const out = (angle, r) => [Math.cos(angle) * r, Math.sin(angle) * r];
+    const boat = [MOORING.x, 0.8, MOORING.z];
+    const summit = [42, 150, -14];
+    return [
+        // far out to sea in the west, the whole island ahead
+        { position: at(out(2.74, 430), 70), target: [-40, 25, 10], speed: 30 },
+        // down over the reef, and low over the lagoon to the jetty's head and the boat
+        { position: at(out(2.86, 330), 22), target: at(onJetty(58), 2), speed: 22 },
+        { position: at(out(2.95, 245), 6), target: boat, speed: 12 },
+        { position: at(onJetty(64, 14), 3), target: boat, speed: 7 },
+        // in alongside the jetty, and away up the beach to the north, just off the sand
+        { position: at(onJetty(34, 8), 4), target: at(onJetty(-12, 4), 6), speed: 6 },
+        { position: at(onShore(2.98, -4), 2.6), target: at(onShore(3.1, 6), 4), speed: 7 },
+        { position: at(onShore(3.1, -4), 2.8), target: at(onShore(3.22, 6), 5), speed: 7 },
+        // a crane up, looking up the mountain, then over the palms and the jungle up its flank
+        { position: at(onShore(3.2, -6), 5), target: [20, 90, -30], speed: 6 },
+        { position: at(onShore(3.25, 8), 16.5), target: [30, 120, -20], speed: 10 },
+        { position: at(onShore(3.3, 70), 61.5), target: summit, speed: 16 },
+        { position: [-40, 90, -50], target: summit, speed: 16 },
+        // past the summit to its north, and down the windward side to the surf on the reef
+        { position: [45, 185, -95], target: summit, speed: 20 },
+        { position: [150, 49, -40], target: at(out(0.1, 340), 0), speed: 25 },
+        { position: at(out(0.25, 395), 10), target: at(out(0.6, 360), 1), speed: 18 },
+        // round the south, out at sea
+        { position: at(out(1.15, 380), 25), target: [0, 25, 0], speed: 30 },
+        { position: at(out(1.95, 450), 45), target: [-30, 30, 0], speed: 35 }
+    ];
+};
+
+/**
+ * The tour's path, a closed loop through its keys: splines, the engine's CURVE_SPLINE, for where
+ * the camera is and for the point it looks at, each key timed by how far it is from the last at
+ * the speeds the two of them ask for. The last key is repeated before the first and the first two
+ * after the last, so the curves run on through the loop's ends as smoothly as through any key.
+ *
+ * @param {{ position: number[], target: number[], speed: number }[]} keys - The keys.
+ * @returns {{ period: number, position: CurveSet, target: CurveSet }} The path, and how long it
+ * takes to fly, in seconds.
+ */
+const tourPath = (keys) => {
+    const n = keys.length;
+    const times = [0];
+    for (let i = 0; i < n; i++) {
+        const a = keys[i];
+        const b = keys[(i + 1) % n];
+        const length = Math.hypot(b.position[0] - a.position[0], b.position[1] - a.position[1], b.position[2] - a.position[2]);
+        times.push(times[i] + length / ((a.speed + b.speed) * 0.5));
+    }
+    const period = times[n];
+    const curves = (field) => {
+        const data = [[], [], []];
+        const add = (time, key) => {
+            for (let c = 0; c < 3; c++) {
+                data[c].push(time, key[field][c]);
+            }
+        };
+        add(times[n - 1] - period, keys[n - 1]);
+        keys.forEach((key, i) => add(times[i], key));
+        add(period, keys[0]);
+        add(times[1] + period, keys[1]);
+        const curveSet = new CurveSet(data);
+        curveSet.type = CURVE_SPLINE;
+        return curveSet;
+    };
+    return { period, position: curves('position'), target: curves('target') };
+};
+
+/** The ways round the island: flown on the tour, flown freely, and on foot. */
+const MODES = ['tour', 'explore', 'walk'];
+
+/** The keys that move the camera, which take over from the tour as a drag does. */
+const MOVE_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
+
+/**
+ * The camera's ways round the island, and the switch between them, its `mode`. On the tour, as
+ * the page opens, the camera flies a loop round the island (see tourKeys) until a drag, the wheel
+ * or a move key takes over. Exploring, the camera controls fly it, from wherever it was. Walking,
+ * the walker carries it (see NoonWalk). Number keys 1 to 6 put the camera at the island's
+ * viewpoints, as the page's `cam` query parameter does, to explore from there. The app fires
+ * `noon:mode` with the mode whenever it changes.
  */
 export class NoonView extends Script {
     static scriptName = 'noonView';
 
+    /**
+     * The walker, with NoonWalk, which takes the camera when the mode is walk.
+     *
+     * @attribute
+     * @type {EntityType}
+     */
+    walker = null;
+
+    /** @private */
+    _mode = 'tour';
+
+    /**
+     * Whether the mode is in force: it is only set going once every script has started, the
+     * camera controls and the walker's among them.
+     *
+     * @private
+     */
+    _started = false;
+
+    /**
+     * How far round the tour the camera is, in seconds.
+     *
+     * @private
+     */
+    _tourTime = 0;
+
+    /**
+     * How the camera goes round the island: 'tour', 'explore' or 'walk'.
+     *
+     * @attribute
+     * @type {string}
+     */
+    set mode(value) {
+        if (!MODES.includes(value) || value === this._mode) return;
+        const from = this._mode;
+        this._mode = value;
+        if (this._started) {
+            this._switch(from);
+        }
+    }
+
+    get mode() {
+        return this._mode;
+    }
+
     initialize() {
-        const island = getIsland(this.app);
-        this.views = viewpoints(island);
+        this.island = getIsland(this.app);
+        this.views = viewpoints(this.island);
         this.names = Object.keys(this.views);
+        this.tour = tourPath(tourKeys());
         this._target = new Vec3();
+        this._point = [];
 
-        const params = new URLSearchParams(window.location.search);
-        this.go(params.has('cam') && this.views[params.get('cam')] ? params.get('cam') : 'hero');
-
+        // A drag, the wheel or a move key takes over from the tour: heard before the camera
+        // controls hear it, so that they are already on, and start moving with it
+        const canvas = this.app.graphicsDevice.canvas;
+        const takeOver = (e) => {
+            if (this._mode === 'tour' && (e.type === 'keydown' ? MOVE_KEYS.has(e.code) : e.target === canvas)) {
+                this.mode = 'explore';
+            }
+        };
         const onKey = (e) => {
             if (e.target instanceof HTMLInputElement || e.repeat) return;
             const index = Number(e.key) - 1;
@@ -2531,27 +2676,464 @@ export class NoonView extends Script {
                 this.go(this.names[index]);
             }
         };
+        const capture = { capture: true, passive: true };
+        window.addEventListener('pointerdown', takeOver, capture);
+        window.addEventListener('wheel', takeOver, capture);
+        window.addEventListener('keydown', takeOver, capture);
         window.addEventListener('keydown', onKey);
-        this.on('destroy', () => window.removeEventListener('keydown', onKey));
+        this.on('destroy', () => {
+            window.removeEventListener('pointerdown', takeOver, capture);
+            window.removeEventListener('wheel', takeOver, capture);
+            window.removeEventListener('keydown', takeOver, capture);
+            window.removeEventListener('keydown', onKey);
+        });
+    }
+
+    postInitialize() {
+        this._started = true;
+        const cam = new URLSearchParams(window.location.search).get('cam');
+        const view = cam && Object.hasOwn(this.views, cam) ? cam : null;
+        if (view) {
+            this._mode = 'explore';
+        }
+        this._switch(null);
+        if (view) {
+            this.go(view);
+        }
     }
 
     /**
-     * Moves the camera to a viewpoint at once.
+     * Leaves one mode for the one now set.
+     *
+     * @param {string|null} from - The mode left, if any.
+     * @private
+     */
+    _switch(from) {
+        const mode = this._mode;
+        const controls = this.entity.script.cameraControls;
+        const walk = this.walker.script.noonWalk;
+        if (from === 'walk') {
+            walk.stop();
+        }
+        if (mode === 'tour') {
+            this._tourTime = 0;
+            this._fly(0);
+        } else if (mode === 'walk') {
+            walk.start();
+        } else {
+            // the controls take over from where the camera is, turning about what it looks at
+            controls.focusPoint = this._lookingAt();
+        }
+        controls.enabled = mode === 'explore';
+        this.app.fire('noon:mode', mode);
+    }
+
+    /**
+     * Where the camera's view meets the island or the sea, within 380 m; otherwise a point 30 m
+     * ahead.
+     *
+     * @returns {Vec3} The point.
+     * @private
+     */
+    _lookingAt() {
+        const eye = this.entity.getPosition();
+        const ahead = this.entity.forward;
+        for (let d = 2; d < 380; d += 2) {
+            const x = eye.x + ahead.x * d;
+            const y = eye.y + ahead.y * d;
+            const z = eye.z + ahead.z * d;
+            if (y < Math.max(this.island.heightAt(x, z), SEA_LEVEL)) {
+                return this._target.set(x, y, z);
+            }
+        }
+        return this._target.copy(ahead).mulScalar(30).add(eye);
+    }
+
+    /**
+     * Puts the camera where the tour is at a moment.
+     *
+     * @param {number} time - Seconds round the tour.
+     * @private
+     */
+    _fly(time) {
+        const p = this.tour.position.value(time, this._point);
+        this.entity.setPosition(p[0], p[1], p[2]);
+        const t = this.tour.target.value(time, this._point);
+        this.entity.lookAt(this._target.set(t[0], t[1], t[2]));
+    }
+
+    update(dt) {
+        if (this._mode === 'tour') {
+            this._tourTime = (this._tourTime + dt) % this.tour.period;
+            this._fly(this._tourTime);
+        }
+    }
+
+    /**
+     * Moves the camera to a viewpoint at once, to explore from there.
      *
      * @param {string} name - The viewpoint.
      */
     go(name) {
         const view = this.views[name];
         if (!view) return;
+        this.mode = 'explore';
         const { entity } = this;
         entity.setPosition(...view.position);
         this._target.set(...view.target);
         entity.lookAt(this._target);
         if (view.fov) entity.camera.fov = view.fov;
-        const controls = entity.script?.cameraControls;
-        if (controls) {
-            controls.focusPoint = this._target;
+        entity.script.cameraControls.focusPoint = this._target;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The walk
+// ---------------------------------------------------------------------------------------------
+
+/** How deep into the sea the walker may wade, in meters. */
+const WADE = 1;
+
+/** How high the walker's eyes are above its middle: 1.6 m above its feet, on its 1.8 m capsule. */
+const EYE = 0.7;
+
+/** How far up a palm's trunk, leaning toward its crown, a walker can bump into it, in meters. */
+const TRUNK_REACH = 3.5;
+
+/**
+ * Where the sea is wading deep all round the island: on each of a number of bearings, how far out
+ * the sea floor first drops below wading depth, searching out from the beach line.
+ *
+ * @param {object} island - The island.
+ * @param {number} bearings - How many bearings, evenly round.
+ * @returns {Float32Array} The distances out from the island's middle.
+ */
+const wadingRing = (island, bearings = 720) => {
+    const ring = new Float32Array(bearings);
+    for (let i = 0; i < bearings; i++) {
+        const angle = (i / bearings) * Math.PI * 2;
+        const dx = Math.cos(angle);
+        const dz = Math.sin(angle);
+        let r = shoreRadius(angle);
+        while (island.heightAt(dx * r, dz * r) > -WADE && r < WORLD_SIZE * 0.5) {
+            r += 0.5;
         }
+        ring[i] = r;
+    }
+    return ring;
+};
+
+/**
+ * How far out the sea is wading deep on any bearing, between the ring's.
+ *
+ * @param {Float32Array} ring - The wading ring.
+ * @param {number} angle - The bearing, atan2(z, x).
+ * @returns {number} The distance out from the island's middle.
+ */
+const ringAt = (ring, angle) => {
+    const n = ring.length;
+    const f = ((angle / (Math.PI * 2)) * n + n) % n;
+    const i = Math.floor(f);
+    return ring[i] + (ring[(i + 1) % n] - ring[i]) * (f - i);
+};
+
+/**
+ * What on the island a walker cannot walk through, as one mesh for a static collider: the ground
+ * out to a little past wading depth, split into triangles as the terrain is, a wall all round at
+ * wading depth, low enough for the jetty to pass over it, the jetty's deck and head with a ramp
+ * up from the sand where its steps are, a rail no one sees along its edges once the sea below is
+ * deep, and the trunks of the palms and the jungle's trees, as far up as a walker can reach.
+ *
+ * @param {import('playcanvas').GraphicsDevice} device - The device.
+ * @param {object} island - The island.
+ * @param {Float32Array} ring - The wading ring.
+ * @returns {Mesh} The mesh.
+ */
+const buildSolid = (device, island, ring) => {
+    const positions = [];
+    const indices = [];
+    const vertex = (x, y, z) => {
+        positions.push(x, y, z);
+        return positions.length / 3 - 1;
+    };
+    const quad = (a, b, c, d) => indices.push(a, b, c, a, c, d);
+
+    // The ground
+    const { heights, origin, spacing } = island;
+    const n = HEIGHT_SAMPLES;
+    const corners = new Int32Array(n * n).fill(-1);
+    const corner = (i, j) => {
+        const k = j * n + i;
+        if (corners[k] < 0) {
+            corners[k] = vertex(origin + i * spacing, heights[k], origin + j * spacing);
+        }
+        return corners[k];
+    };
+    for (let j = 0; j < n - 1; j++) {
+        for (let i = 0; i < n - 1; i++) {
+            const x = origin + (i + 0.5) * spacing;
+            const z = origin + (j + 0.5) * spacing;
+            if (Math.hypot(x, z) < ringAt(ring, Math.atan2(z, x)) + 4) {
+                quad(corner(i, j), corner(i + 1, j), corner(i + 1, j + 1), corner(i, j + 1));
+            }
+        }
+    }
+
+    // The wall at wading depth: its top is below the jetty's timbers, and out of a jump's reach
+    // from the sea floor beside it
+    let last = null;
+    for (let i = 0; i <= ring.length; i++) {
+        const angle = (i / ring.length) * Math.PI * 2;
+        const r = ring[i % ring.length];
+        const x = Math.cos(angle) * r;
+        const z = Math.sin(angle) * r;
+        const next = [vertex(x, -8, z), vertex(x, 1, z)];
+        if (last) {
+            quad(last[0], next[0], next[1], last[1]);
+        }
+        last = next;
+    }
+
+    // The jetty
+    const J = JETTY;
+    const at = (along, across, y) => {
+        const [x, z] = onJetty(along, across);
+        return vertex(x, y, z);
+    };
+    const box = (a0, a1, c0, c1, y0, y1) => {
+        const v = [at(a0, c0, y0), at(a1, c0, y0), at(a1, c1, y0), at(a0, c1, y0), at(a0, c0, y1), at(a1, c0, y1), at(a1, c1, y1), at(a0, c1, y1)];
+        quad(v[0], v[1], v[2], v[3]);
+        quad(v[4], v[5], v[6], v[7]);
+        for (let k = 0; k < 4; k++) {
+            quad(v[k], v[(k + 1) % 4], v[(k + 1) % 4 + 4], v[k + 4]);
+        }
+    };
+    const halfWidth = J.width * 0.5;
+    const halfHead = J.headWidth * 0.5;
+    const end = J.length + J.headDepth;
+    box(0, J.length, -halfWidth, halfWidth, J.deck - 0.4, J.deck);
+    box(J.length, end, -halfHead, halfHead, J.deck - 0.4, J.deck);
+    const sand = island.heightAt(...onJetty(-3.2));
+    quad(at(-3.2, -halfWidth, sand - 0.2), at(0, -halfWidth, J.deck), at(0, halfWidth, J.deck), at(-3.2, halfWidth, sand - 0.2));
+    let deep = 0;
+    while (deep < J.length && island.heightAt(...onJetty(deep)) > -WADE) {
+        deep += 0.5;
+    }
+    deep = Math.max(deep - 2, 0);
+    const rail = (a0, c0, a1, c1) => quad(at(a0, c0, J.deck - 0.5), at(a1, c1, J.deck - 0.5), at(a1, c1, J.deck + 3), at(a0, c0, J.deck + 3));
+    for (const side of [-1, 1]) {
+        rail(deep, side * halfWidth, J.length, side * halfWidth);
+        rail(J.length, side * halfWidth, J.length, side * halfHead);
+        rail(J.length, side * halfHead, end, side * halfHead);
+    }
+    rail(end, -halfHead, end, halfHead);
+
+    // The trunks, each a five sided prism from below the ground, capped
+    const trunk = (x, z, topX, topZ, radius, height) => {
+        const y = island.heightAt(x, z);
+        const base = [];
+        const top = [];
+        for (let k = 0; k < 5; k++) {
+            const a = (k / 5) * Math.PI * 2;
+            const dx = Math.cos(a) * radius;
+            const dz = Math.sin(a) * radius;
+            base.push(vertex(x + dx, y - 0.5, z + dz));
+            top.push(vertex(topX + dx, y + height, topZ + dz));
+        }
+        for (let k = 0; k < 5; k++) {
+            quad(base[k], base[(k + 1) % 5], top[(k + 1) % 5], top[k]);
+        }
+        indices.push(top[0], top[1], top[2], top[0], top[2], top[3], top[0], top[3], top[4]);
+    };
+    for (const palm of island.palms) {
+        // a young palm's rosette of leaves is walked through
+        if (palm.young) continue;
+        const rise = palm.crownY - island.heightAt(palm.x, palm.z);
+        const f = Math.min(TRUNK_REACH / rise, 1);
+        trunk(palm.x, palm.z, palm.x + (palm.crownX - palm.x) * f, palm.z + (palm.crownZ - palm.z) * f, 0.22, rise * f);
+    }
+    for (const tree of island.trees) {
+        trunk(tree.x, tree.z, tree.x, tree.z, tree.radius, 4);
+    }
+
+    const mesh = new Mesh(device);
+    mesh.setPositions(positions);
+    mesh.setIndices(new Uint32Array(indices));
+    mesh.update();
+    return mesh;
+};
+
+/**
+ * Walking on the island, with the engine's first person controller (first-person-controller.mjs)
+ * on this entity, which needs a capsule collision and a dynamic rigid body: W A S D walk, Shift
+ * runs, Space jumps and the mouse looks, once a click has captured it, or while it drags where
+ * the browser will not capture it. NoonView starts and stops the walk. The walker carries the
+ * camera at its eyes, and the island it walks on is built the first time, as one static collider
+ * (see buildSolid). The controller is made on starting and destroyed on stopping, as it holds the
+ * mouse and the keys for as long as it lives.
+ */
+export class NoonWalk extends Script {
+    static scriptName = 'noonWalk';
+
+    /**
+     * The camera, which the walker carries.
+     *
+     * @attribute
+     * @type {EntityType}
+     */
+    camera = null;
+
+    /**
+     * The first person controller, while walking.
+     *
+     * @type {any}
+     * @private
+     */
+    _controller = null;
+
+    initialize() {
+        this.island = getIsland(this.app);
+        this.ring = wadingRing(this.island);
+        // a mesh collider takes its triangles from a render's meshes
+        const render = { meshes: [buildSolid(this.app.graphicsDevice, this.island, this.ring)] };
+        const solid = new Entity('island-solid');
+        this.app.root.addChild(solid);
+        solid.addComponent('collision', { type: 'mesh', render, checkVertexDuplicates: false });
+        solid.addComponent('rigidbody', { type: 'static', friction: 0.5, restitution: 0 });
+
+        // The controller hears the mouse and the keys only while the mouse is captured, and some
+        // browsers, embedded ones among them, never capture it. So it waits for the mouse only
+        // while it has it: without it the keys still walk and a drag looks, and every click on
+        // the view asks for the mouse again (not the press, as a pending capture would stop the
+        // drag from following the pointer).
+        const canvas = this.app.graphicsDevice.canvas;
+        const follow = () => this._followMouse();
+        const click = () => {
+            if (this._controller && document.pointerLockElement !== canvas) {
+                this._capture();
+            }
+        };
+        // The camera controls, though disabled, still hear the view, and capturing the pointer for
+        // a drag throws while the mouse is captured; so a press then stops at the view, as the walk,
+        // looking with the mouse's movement, has no use for it.
+        const press = (/** @type {PointerEvent} */ event) => {
+            if (document.pointerLockElement === canvas) {
+                event.stopImmediatePropagation();
+            }
+        };
+        document.addEventListener('pointerlockchange', follow);
+        document.addEventListener('pointerlockerror', follow);
+        canvas.addEventListener('click', click);
+        canvas.addEventListener('pointerdown', press, true);
+        this.on('destroy', () => {
+            document.removeEventListener('pointerlockchange', follow);
+            document.removeEventListener('pointerlockerror', follow);
+            canvas.removeEventListener('click', click);
+            canvas.removeEventListener('pointerdown', press, true);
+            solid.destroy();
+        });
+    }
+
+    /**
+     * Asks the browser to capture the mouse. A refusal fires pointerlockerror as well, which
+     * _followMouse hears.
+     *
+     * @private
+     */
+    _capture() {
+        this.app.graphicsDevice.canvas.requestPointerLock()?.catch(() => {
+            // the walk goes on, looking with a drag
+        });
+    }
+
+    /**
+     * Has the controller wait for the mouse only while the view has it captured.
+     *
+     * @private
+     */
+    _followMouse() {
+        if (this._controller) {
+            const captured = document.pointerLockElement === this.app.graphicsDevice.canvas;
+            this._controller._desktopInput._pointerLock = captured;
+        }
+    }
+
+    /**
+     * Where a walker can stand at a point: on the jetty's deck, on the ground inside the wading
+     * ring, or nowhere.
+     *
+     * @param {number} x - World x.
+     * @param {number} z - World z.
+     * @returns {number|null} The height of what it stands on, or null.
+     * @private
+     */
+    _floor(x, z) {
+        const { along, across } = jettyLocal(x, z);
+        const half = (along > JETTY.length ? JETTY.headWidth : JETTY.width) * 0.5 - 0.4;
+        if (along > 0 && along < JETTY.length + JETTY.headDepth - 0.4 && Math.abs(across) < half) {
+            return JETTY.deck;
+        }
+        if (Math.hypot(x, z) > ringAt(this.ring, Math.atan2(z, x)) - 1) {
+            return null;
+        }
+        return this.island.heightAt(x, z);
+    }
+
+    /**
+     * Sets the walker down, facing the way the camera faces, and hands it the camera: where the
+     * camera is, if that is somewhere to stand and the camera is not far above it, and otherwise
+     * on the beach south of the jetty, looking along it.
+     */
+    start() {
+        // the first time, this builds the island to walk on
+        this.entity.enabled = true;
+        const eye = this.camera.getPosition();
+        const ahead = this.camera.forward;
+        let x = eye.x;
+        let z = eye.z;
+        let yaw = Math.atan2(-ahead.x, -ahead.z);
+        let floor = this._floor(x, z);
+        if (floor === null || eye.y - floor > 30) {
+            [x, z] = onShore(2.78, 6);
+            floor = this._floor(x, z);
+            const [tx, tz] = onJetty(14);
+            yaw = Math.atan2(x - tx, z - tz);
+        }
+        this.entity.rigidbody.teleport(x, floor + 0.95, z);
+        this.entity.rigidbody.linearVelocity = Vec3.ZERO;
+        // the click that started the walk asks for the mouse, as a click on the view does
+        this._capture();
+        this._controller = this.entity.script.create('firstPersonController', {
+            properties: { camera: this.camera }
+        });
+        // the controller keeps where it looks as Euler angles, from zero, facing -z
+        this._controller._angles.set(0, yaw * math.RAD_TO_DEG, 0);
+        this._followMouse();
+        this.postUpdate();
+    }
+
+    /**
+     * Takes the controller away, freeing the mouse and the keys, and lifts the walker off the
+     * island. The camera stays where the walker's eyes were.
+     */
+    stop() {
+        this.entity.script.destroy('firstPersonController');
+        this._controller = null;
+        if (document.pointerLockElement) {
+            document.exitPointerLock();
+        }
+        this.entity.enabled = false;
+    }
+
+    postUpdate() {
+        const p = this.entity.getPosition();
+        // one who somehow falls through the world is set down on the beach again
+        if (p.y < -12) {
+            const [x, z] = onShore(2.78, 6);
+            this.entity.rigidbody.teleport(x, this.island.heightAt(x, z) + 0.95, z);
+            this.entity.rigidbody.linearVelocity = Vec3.ZERO;
+        }
+        this.camera.setPosition(p.x, p.y + EYE, p.z);
     }
 }
 

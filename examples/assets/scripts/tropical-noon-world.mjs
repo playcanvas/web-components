@@ -1381,6 +1381,8 @@ const makeCaustics = () => {
  * @property {{ x: number, z: number, crownX: number, crownY: number, crownZ: number, spread: number, young: boolean }[]} palms -
  * Where each palm stands, and where its crown hangs, how high and how wide, for what falls from
  * it and for the water's reflection.
+ * @property {{ x: number, z: number, radius: number }[]} trees - Where each of the jungle's trees
+ * stands, and how thick its trunk is at the foot, buttresses and all, for walking into.
  * @property {Texture} [mirrorMap] - What the water reflects of the island (see paintMirror).
  * @property {Texture} [mirrorTops] - The top of the tallest thing in each texel, and in each block at every coarser scale:
  * of what is solid to the ground, and the highest top and lowest bottom of the palms' crowns.
@@ -1617,6 +1619,7 @@ export const getIsland = (app) => {
         canopyMap,
         wrack: null,
         palms: [],
+        trees: [],
         contactMap,
         contactParams: [0, 0, 1 / CONTACT_SIZE, 0],
         contacts: [],
