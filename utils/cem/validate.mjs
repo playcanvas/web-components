@@ -266,9 +266,12 @@ if (manifest) {
     expectAttribute('pc-camera', 'aspect-ratio', { type: 'number', default: '1.7777777777777777', fieldName: 'aspectRatio' });
     expectAttribute('pc-camera', 'shutter', { type: 'number', default: '0.001', fieldName: 'shutter' });
 
-    // Each of these does nothing without another attribute, so its tooltip has to name that one:
-    // physical units on the scene, manual aspect ratio, and cookies in clustered lighting
+    // Each of these depends on another attribute, so its tooltip has to name that one: physical
+    // units on the scene, manual aspect ratio, cookies in clustered lighting, and the sky, whose
+    // environment lighting replaces the scene's ambient light
     for (const [tag, name, needs] of [
+        ['pc-scene', 'ambient-light', 'pc-sky lighting'],
+        ['pc-scene', 'ambient-luminance', 'physical-units'],
         ['pc-light', 'luminance', 'physical-units'],
         ['pc-sky', 'luminance', 'physical-units'],
         ['pc-camera', 'aperture', 'physical-units'],

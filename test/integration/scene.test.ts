@@ -15,6 +15,8 @@ import { readyWithin } from '../helpers/ready';
  * is left out because the element writes it to the rigid body system rather than the scene.
  */
 const settings: [label: string, read: (scene: Scene) => unknown][] = [
+    ['ambientLight', (scene) => scene.ambientLight],
+    ['ambientLuminance', (scene) => scene.ambientLuminance],
     ['exposure', (scene) => scene.exposure],
     ['fog.type', (scene) => scene.fog.type],
     ['fog.color', (scene) => scene.fog.color],
@@ -38,6 +40,8 @@ const settings: [label: string, read: (scene: Scene) => unknown][] = [
  * omitting or removing it leaves in place.
  */
 const cases: [attribute: string, read: (app: AppBase) => unknown, value: string, expected: unknown, restored: unknown][] = [
+    ['ambient-light', (app) => app.scene.ambientLight, '0.2 0.25 0.3', new Color(0.2, 0.25, 0.3), new Color(0, 0, 0)],
+    ['ambient-luminance', (app) => app.scene.ambientLuminance, '1000', 1000, 0],
     ['exposure', (app) => app.scene.exposure, '2', 2, 1],
     ['fog', (app) => app.scene.fog.type, 'linear', 'linear', 'none'],
     ['fog-color', (app) => app.scene.fog.color, '1 0 0', new Color(1, 0, 0), new Color(0, 0, 0)],
