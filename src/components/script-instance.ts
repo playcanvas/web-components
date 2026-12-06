@@ -108,10 +108,22 @@ class ScriptInstanceElement extends AsyncElement {
     }
 
     /**
-     * Gets the enabled state of the script.
+     * Gets the enabled state of the script: its current state once the script instance exists,
+     * and the value last written before then.
      * @returns The enabled state of the script.
      */
     get enabled() {
+        return this._script ? this._script.enabled : this._enabled;
+    }
+
+    /**
+     * The enabled state last written to the element, which the parent `<pc-script>` applies to the
+     * script instance it creates. Read in place of {@link enabled}, which reads the script back.
+     *
+     * @returns The written enabled state.
+     * @internal
+     */
+    get _declaredEnabled(): boolean {
         return this._enabled;
     }
 

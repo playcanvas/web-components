@@ -285,7 +285,10 @@ defineAttributes(CameraComponentElement, 'component', {
     frustumCulling: attr.bool(true),
     gamma: attr
         .oneOf(['linear', 'srgb'], 'srgb')
-        .to((value) => (value === 'srgb' ? GAMMA_SRGB : GAMMA_NONE))
+        .to(
+            (value) => (value === 'srgb' ? GAMMA_SRGB : GAMMA_NONE),
+            (value) => (value === GAMMA_SRGB ? 'srgb' : value === GAMMA_NONE ? 'linear' : undefined)
+        )
         .as('gammaCorrection'),
     horizontalFov: attr.bool(false),
     nearClip: attr.number(0.1),

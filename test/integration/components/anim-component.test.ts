@@ -312,6 +312,31 @@ describe('<pc-anim>', () => {
             expect(bonePosition(app).y).toBe(0);
         });
 
+        it('reads the clip the component is on, however it got there', async () => {
+            const { get } = await bootApp(`
+                ${WALK_RUN_IDLE}
+                <pc-model asset="m">
+                    <pc-anim clip="Run">
+                        <pc-anim-clip name="Walk"></pc-anim-clip>
+                        <pc-anim-clip name="Run"></pc-anim-clip>
+                        <pc-anim-clip name="Idle"></pc-anim-clip>
+                    </pc-anim>
+                </pc-model>
+            `);
+            const anim = get<AnimComponentElement>('pc-anim');
+            expect(anim.clip).toBe('Run');
+
+            anim.play('Walk');
+            expect(anim.clip, 'after play').toBe('Walk');
+
+            anim.transition('Idle', 0.5);
+            expect(anim.clip, 'from the start of a transition').toBe('Idle');
+
+            anim.component!.baseLayer!.play('Run');
+            expect(anim.clip, 'after a play through the engine').toBe('Run');
+            expect(anim.getAttribute('clip'), 'which leaves the attribute as authored').toBe('Run');
+        });
+
         it('resolves clips from an explicit asset beside the model', async () => {
             // The clip references the container itself rather than riding the implicit source -
             // the arrangement used when clips live in a library asset separate from the skeleton.
@@ -514,7 +539,7 @@ describe('<pc-anim>', () => {
 
             anim.removeAttribute('clip');
 
-            expect(anim.clip).toBe('');
+            expect(anim.clip, 'the property reads the clip still playing').toBe('Run');
             expect(anim.component!.playing).toBe(true);
             expect(anim.component!.baseLayer!.activeState).toBe('Run');
         });

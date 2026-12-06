@@ -643,11 +643,13 @@ class AnimComponentElement extends ComponentElement<AnimComponent> {
     }
 
     /**
-     * Gets the name of the active clip.
+     * Gets the name of the active clip: the clip the component is on once it exists, however it
+     * got there, and the value last written while it does not or while it is on no clip.
      * @returns The name of the active clip.
      */
-    get clip() {
-        return this._clip;
+    get clip(): string {
+        const state = this.component?.baseLayer?.activeState;
+        return state && !ANIM_CONTROL_STATES.includes(state) ? state : this._clip;
     }
 
     /**

@@ -4,7 +4,7 @@ import { EnvLighting, Quat, Vec3 } from 'playcanvas';
 import type { AppElement } from './app';
 import { AssetBinding, useAsset } from './asset-binding';
 import { AsyncElement } from './async-element';
-import { applyAttribute, attr, attributeNames, defineAttributes } from './attributes';
+import { applyAttribute, attr, attributeNames, defineAttributes, engineData } from './attributes';
 import { parseBool, parseEnum, parseVec3 } from './parse';
 
 /**
@@ -48,8 +48,10 @@ class SkyElement extends AsyncElement {
     private _type: 'box' | 'dome' | 'infinite' = 'infinite';
 
     /**
-     * The scene the sky belongs to, while the element is attached to one. Not private, because
-     * the schema names it as what the skybox attributes write through to.
+     * The scene whose sky this element has configured: adopted once it has generated a skybox in
+     * it, and given up on disconnect. The properties read the scene's sky settings back from then
+     * on, and the values written to them before. Not private, because the schema names it as what
+     * the skybox attributes write through to.
      * @internal
      */
     _scene: Scene | null = null;
@@ -84,7 +86,12 @@ class SkyElement extends AsyncElement {
     }
 
     private _generateSkybox(asset: Asset) {
-        if (!this._scene) return;
+        const scene = this._appElement?.app?.scene;
+        if (!scene) return;
+
+        // Adopted here rather than when the load starts: until the settings below are applied,
+        // the scene's sky is still what it was, and reading it back would report that
+        this._scene = scene;
 
         const source = asset.resource as Texture;
 
@@ -109,9 +116,8 @@ class SkyElement extends AsyncElement {
         this._scene.sky.type = this._type;
         this._scene.sky.node.setLocalScale(this._scale);
         this._scene.sky.center = this._center;
-        this._scene.skyboxIntensity = this.intensity;
-        this._scene.skyboxMip = this.mipLevel;
-        this._scene.skyboxRotation = new Quat().setFromEulerAngles(this.rotation);
+        // The values written to the element, not the properties, which read the scene back
+        Object.assign(this._scene, engineData(this));
     }
 
     private async _loadSkybox() {
@@ -133,16 +139,11 @@ class SkyElement extends AsyncElement {
 
         this._appElement = appElement;
 
-        // The scene is only adopted once the reference resolves: an unresolved id must leave the
-        // scene untouched, or this element's teardown would destroy a skybox it never created.
-        // The bind below repeats the resolution, which useAsset documents as free - it cannot
-        // happen after the bind, because a loaded asset delivers before bind returns and
-        // _generateSkybox needs the scene by then.
+        // An unresolved id leaves the scene untouched. The bind below repeats the resolution,
+        // which useAsset documents as free.
         if (!useAsset(this._asset, this)) {
             return;
         }
-
-        this._scene = app.scene;
 
         this._binding.bind(this._asset, {
             load: (asset) => this._generateSkybox(asset)
@@ -204,8 +205,8 @@ class SkyElement extends AsyncElement {
      * Gets the center of the skybox.
      * @returns The center.
      */
-    get center() {
-        return this._center;
+    get center(): Vec3 {
+        return this._scene ? this._scene.sky.center : this._center;
     }
 
     /**
@@ -225,8 +226,8 @@ class SkyElement extends AsyncElement {
      * Gets whether the skybox is rendered, which does not affect the lighting it gives the scene.
      * @returns Whether the skybox is rendered.
      */
-    get enabled() {
-        return this._enabled;
+    get enabled(): boolean {
+        return this._scene ? this._scene.sky.enabled : this._enabled;
     }
 
     /**
@@ -260,8 +261,8 @@ class SkyElement extends AsyncElement {
      * Gets the scale of the skybox.
      * @returns The scale.
      */
-    get scale() {
-        return this._scale;
+    get scale(): Vec3 {
+        return this._scene ? this._scene.sky.node.getLocalScale() : this._scale;
     }
 
     /**
@@ -280,8 +281,8 @@ class SkyElement extends AsyncElement {
      * Gets the type of the skybox.
      * @returns The type.
      */
-    get type() {
-        return this._type;
+    get type(): 'box' | 'dome' | 'infinite' {
+        return this._scene ? (this._scene.sky.type as 'box' | 'dome' | 'infinite') : this._type;
     }
 
     static get observedAttributes() {
@@ -319,7 +320,10 @@ defineAttributes(SkyElement, '_scene', {
     mipLevel: attr.number(0).as('skyboxMip'),
     rotation: attr
         .vec3(Vec3.ZERO)
-        .to((value) => new Quat().setFromEulerAngles(value))
+        .to(
+            (value) => new Quat().setFromEulerAngles(value),
+            (value) => value.getEulerAngles()
+        )
         .as('skyboxRotation')
 });
 

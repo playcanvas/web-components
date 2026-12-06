@@ -15,6 +15,14 @@
  * are where the compiler, the API reference and the custom elements manifest look for them.
  * `defineAttributes` checks each declaration against what the schema parses to.
  *
+ * A property reads the engine object's current value while there is one, so it follows what a
+ * script, the physics or an animation does to that object, and the value last written to it while
+ * there is not. The written value is kept either way, and it is what the engine object is created
+ * with the next time. A value the engine keeps in another form is converted back where it can be:
+ * a mapped name always is, and a `to` conversion is when it is given its inverse. A reference that
+ * resolves to an engine object has no inverse, so it reads back as written, and so does a property
+ * the engine holds no value for: `null`, as the text properties of an element that is not text.
+ *
  * The attribute's default is the only default there is: a property that has never been written
  * holds what its parser returns for an absent attribute.
  */
@@ -55,6 +63,13 @@ export type AttributeSpec<T, E = T, N extends string | undefined = undefined> = 
     readonly toEngine?: (value: T, element: Element) => E;
 
     /**
+     * Converts what the engine holds back to the value, where `toEngine` converts it on the way
+     * in. Returns `undefined` for a value it has no equivalent for, and is never given `null`.
+     * Absent where `toEngine` is present, the property reads back what was written.
+     */
+    readonly fromEngine?: (value: E) => T | undefined;
+
+    /**
      * The engine property the value is written to, or `undefined` where it has the element
      * property's name.
      */
@@ -74,9 +89,15 @@ export type AttributeSpec<T, E = T, N extends string | undefined = undefined> = 
      * which a reference to another element resolves against.
      *
      * @param toEngine - The conversion.
+     * @param fromEngine - The inverse, which reads the engine's value back as the property's. A
+     * conversion without one, such as a reference resolved to the object it names, reads back what
+     * was written.
      * @returns The attribute, converted on its way to the engine.
      */
-    to<C>(toEngine: (value: T, element: Element) => C): AttributeSpec<T, C, N>;
+    to<C>(
+        toEngine: (value: T, element: Element) => C,
+        fromEngine?: (value: C) => T | undefined
+    ): AttributeSpec<T, C, N>;
 };
 
 /**
@@ -129,13 +150,15 @@ type Checked<El, G, S extends AttributeSchema> = [Undeclared<El, S>] extends [ne
 const spec = <T, E = T, N extends string | undefined = undefined>(
     parse: (value: string | null, attribute: string) => T,
     toEngine?: (value: T, element: Element) => E,
+    fromEngine?: (value: E) => T | undefined,
     engine?: N
 ): AttributeSpec<T, E, N> => ({
     parse,
     toEngine,
+    fromEngine,
     engine: engine as N,
-    as: (name) => spec(parse, toEngine, name),
-    to: (convert) => spec(parse, convert, engine)
+    as: (name) => spec(parse, toEngine, fromEngine, name),
+    to: (convert, revert) => spec(parse, convert, revert, engine)
 });
 
 function oneOf<const T extends string>(valid: readonly T[], defaultValue: NoInfer<T>): AttributeSpec<T>;
@@ -149,7 +172,18 @@ function oneOf<T extends string, E>(
         return spec(parse);
     }
     const names = valid as ReadonlyMap<T, E>;
-    return spec(parse, (value) => names.get(value) ?? names.get(defaultValue));
+    // Where two names map to one engine value, the first is the one it reads back as
+    const reverse = new Map<T | E | undefined, T>();
+    for (const [name, value] of names) {
+        if (!reverse.has(value)) {
+            reverse.set(value, name);
+        }
+    }
+    return spec<T, T | E | undefined>(
+        parse,
+        (value) => names.get(value) ?? names.get(defaultValue),
+        (value) => reverse.get(value)
+    );
 }
 
 /**
@@ -259,8 +293,16 @@ const convert = ({ spec: { toEngine } }: Entry, value: unknown, element: Element
     toEngine ? toEngine(value, element) : value;
 
 /**
+ * Converts an engine value back to the property's, or returns `undefined` where it cannot be: a
+ * conversion with no inverse, or a value the inverse has no equivalent for. The getter reads back
+ * what was written for that, and for an engine value of `null`, which the inverse is not given.
+ */
+const revert = ({ spec: { toEngine, fromEngine } }: Entry, value: unknown) => (toEngine ? fromEngine?.(value) : value);
+
+/**
  * Gives a class the accessors for a schema of attributes. A property holds what was last written
- * to it and, once the element has its engine object, writes through to it. Call it before the
+ * to it and, once the element has its engine object, writes through to it and reads that object's
+ * current value back (see the top of this file for what cannot be read back). Call it before the
  * class is registered as a custom element, which is when the browser reads `observedAttributes`.
  * A class can be given more than one schema, where its attributes do not all write through the
  * same way.
@@ -296,7 +338,11 @@ export const defineAttributes = <El extends Element, P extends keyof El, S exten
         Object.defineProperty(ctor.prototype, property, {
             configurable: true,
             get(this: El) {
-                return read(this, entry);
+                // An engine value of null is one the engine holds none for. An inverse may give
+                // null as a value of its own, and gives undefined where it has none.
+                const value = (this[target] as Record<string, unknown> | null)?.[entry.engine] ?? undefined;
+                const live = value === undefined ? undefined : revert(entry, value);
+                return live === undefined ? read(this, entry) : live;
             },
             set(this: El, value: unknown) {
                 storeOf(this)[property] = value;
@@ -341,8 +387,9 @@ export const applyAttribute = (element: Element, name: string, value: string | n
 };
 
 /**
- * Returns the current value of every attribute as the engine takes it, keyed by engine property:
- * the data an engine object is created with.
+ * Returns the value last written to every attribute as the engine takes it, keyed by engine
+ * property: the data an engine object is created with. It never reads the engine object, so it
+ * is also how an element seeds one it has already adopted.
  *
  * @param element - The element.
  * @returns The engine data.

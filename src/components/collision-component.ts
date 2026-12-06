@@ -141,8 +141,10 @@ class CollisionComponentElement extends ComponentElement<CollisionComponent> {
      * Gets the shape of the collision volume.
      * @returns The type.
      */
-    get type() {
-        return this._type;
+    get type(): 'box' | 'capsule' | 'compound' | 'cone' | 'cylinder' | 'mesh' | 'sphere' {
+        return this.component
+            ? (this.component.type as 'box' | 'capsule' | 'compound' | 'cone' | 'cylinder' | 'mesh' | 'sphere')
+            : this._type;
     }
 
     static get observedAttributes() {

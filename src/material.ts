@@ -1082,7 +1082,10 @@ defineAttributes(
     MaterialElement,
     'material',
     {
-        alphaDither: attr.number(null).to((value) => value as number),
+        alphaDither: attr.number(null).to(
+            (value) => value as number,
+            (value) => value
+        ),
         alphaTest: attr.number(0),
         alphaToCoverage: attr.bool(false),
         aoIntensity: attr.number(1),

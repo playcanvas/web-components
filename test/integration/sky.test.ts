@@ -59,6 +59,34 @@ describe('<pc-sky>', () => {
         expect(uncaught.seen).toEqual([]);
     });
 
+    it('reads what was written until it generates the skybox, and the scene from then on', async () => {
+        const { app, get } = await bootApp(
+            `${SKY_ASSETS}<pc-scene><pc-sky asset="sky-a" intensity="2" type="dome"></pc-sky></pc-scene>`
+        );
+        const sky = get<SkyElement>('pc-sky');
+        const assetA = get<AssetElement>('pc-asset[id="sky-a"]').asset!;
+        await settleTask();
+
+        // The scene's own sky settings until this element configures them
+        expect(app.scene.skyboxIntensity).toBe(1);
+        expect(sky.intensity).toBe(2);
+        expect(sky.type).toBe('dome');
+
+        finishTextureLoad(assetA, app);
+        expect(app.scene.skyboxIntensity).toBe(2);
+
+        app.scene.skyboxIntensity = 3;
+        app.scene.sky.type = SKYTYPE_BOX;
+        expect(sky.intensity).toBe(3);
+        expect(sky.type).toBe('box');
+
+        // Removed, it reads what was written again
+        sky.remove();
+        expect(sky.intensity).toBe(2);
+        expect(sky.type).toBe('dome');
+        expect(uncaught.seen).toEqual([]);
+    });
+
     it('generates the skybox only from the newest asset when a superseded load settles later', async () => {
         const { app, get } = await bootApp(`${SKY_ASSETS}<pc-scene><pc-sky asset="sky-a"></pc-sky></pc-scene>`);
         const sky = get<SkyElement>('pc-sky');

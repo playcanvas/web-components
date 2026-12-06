@@ -306,11 +306,12 @@ class ComponentElement<T extends Component = Component> extends AsyncElement {
     }
 
     /**
-     * Gets the enabled state of the component.
+     * Gets the enabled state of the component: its current state once the component exists, and
+     * the value last written before then.
      * @returns The enabled state of the component.
      */
     get enabled() {
-        return this._enabled;
+        return this.component ? this.component.enabled : this._enabled;
     }
 
     static get observedAttributes() {

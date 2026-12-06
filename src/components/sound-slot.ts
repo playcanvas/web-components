@@ -176,11 +176,13 @@ class SoundSlotElement extends AsyncElement {
     }
 
     /**
-     * Gets the duration of the sound slot.
+     * Gets the duration of the sound slot, in seconds: once the slot exists, how long it plays
+     * for, which is the whole clip when no duration was written and 0 until the clip has loaded;
+     * before then, the value last written.
      * @returns The duration.
      */
     get duration(): number | null {
-        return this._duration;
+        return this.soundSlot ? this.soundSlot.duration : this._duration;
     }
 
     static get observedAttributes() {

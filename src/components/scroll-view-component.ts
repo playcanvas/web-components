@@ -24,6 +24,8 @@ const visibilities = new Map<'always' | 'when-required', number>([
     ['when-required', SCROLLBAR_VISIBILITY_SHOW_WHEN_REQUIRED]
 ]);
 
+const visibilityName = (value: number) => [...visibilities].find(([, constant]) => constant === value)?.[0];
+
 /**
  * The ScrollViewComponentElement interface provides properties and methods for manipulating
  * {@link https://developer.playcanvas.com/user-manual/web-components/tags/pc-scroll-view/ | `<pc-scroll-view>`} elements.
@@ -284,14 +286,14 @@ defineAttributes(ScrollViewComponentElement, 'component', {
     horizontal: attr.bool(true),
     horizontalScrollbarVisibility: attr
         .oneOf(visibilities, 'always')
-        .to((value) => visibilities.get(value) ?? SCROLLBAR_VISIBILITY_SHOW_WHEN_REQUIRED),
+        .to((value) => visibilities.get(value) ?? SCROLLBAR_VISIBILITY_SHOW_WHEN_REQUIRED, visibilityName),
     mouseWheelSensitivity: attr.vec2(Vec2.ONE),
     scrollMode: attr.oneOf(scrollModes, 'bounce'),
     useMouseWheel: attr.bool(true),
     vertical: attr.bool(true),
     verticalScrollbarVisibility: attr
         .oneOf(visibilities, 'always')
-        .to((value) => visibilities.get(value) ?? SCROLLBAR_VISIBILITY_SHOW_WHEN_REQUIRED)
+        .to((value) => visibilities.get(value) ?? SCROLLBAR_VISIBILITY_SHOW_WHEN_REQUIRED, visibilityName)
 });
 
 globalThis.customElements?.define('pc-scroll-view', ScrollViewComponentElement);

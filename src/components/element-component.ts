@@ -336,11 +336,12 @@ class ElementComponentElement extends ComponentElement<ElementComponent> {
     }
 
     /**
-     * Gets the margin of the element component.
+     * Gets the margin of the element component: the margin the engine has computed from the
+     * anchor and size once the component exists, and the value last written before then.
      * @returns The margin.
      */
-    get margin() {
-        return this._margin;
+    get margin(): Vec4 | null {
+        return this.component ? this.component.margin : this._margin;
     }
 
     /**
@@ -358,8 +359,8 @@ class ElementComponentElement extends ComponentElement<ElementComponent> {
      * Gets the number of pixels per unit used when rendering a sprite.
      * @returns The pixels per unit.
      */
-    get pixelsPerUnit() {
-        return this._pixelsPerUnit;
+    get pixelsPerUnit(): number | null {
+        return this.component?.pixelsPerUnit ?? this._pixelsPerUnit;
     }
 
     /**
@@ -453,7 +454,11 @@ defineAttributes(ElementComponentElement, 'component', {
     lineHeight: attr.number(32),
     mask: attr.bool(false),
     maxFontSize: attr.number(32),
-    maxLines: attr.number(null).to((value) => value as number),
+    // The engine keeps no limit as -1
+    maxLines: attr.number(null).to(
+        (value) => value as number,
+        (value) => (value === -1 ? null : value)
+    ),
     minFontSize: attr.number(8),
     opacity: attr.number(1),
     outlineColor: attr.color(Color.BLACK),

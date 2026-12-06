@@ -19,7 +19,7 @@ const DEFAULT_TINT = new Color(0.2, 0.4, 0.6);
 
 /** Stands in for an engine object: a property for each thing the element writes through. */
 class Engine {
-    caption = '';
+    caption: string | null = '';
 
     doubled = 0;
 
@@ -77,7 +77,11 @@ defineAttributes(
     'engine',
     {
         label: attr.string('untitled').as('caption'),
-        limit: attr.number(null).to((value) => value ?? -1),
+        // No limit is -1 to the engine, and reads back as null
+        limit: attr.number(null).to(
+            (value) => value ?? -1,
+            (value) => (value === -1 ? null : value)
+        ),
         mode: attr.oneOf(MODES, 'low'),
         shape: attr.oneOf(['round', 'square'], 'round'),
         size: attr.number(1),
@@ -213,9 +217,13 @@ const mustNotCompile = () => {
     // @ts-expect-error - the engine's size takes a string, and the attribute gives a number
     defineAttributes(WrongValue, 'engine', { size: attr.number(0) });
 
+    // @ts-expect-error - the inverse reads a string back, and the attribute is a number
+    defineAttributes(WrongValue, 'engine', { size: attr.number(0).to(String, (value) => value) });
+
     // The same class with each of those put right compiles
     defineAttributes(NoSuchProperty, 'engine', { size: attr.number(0).as('extent') });
     defineAttributes(WrongValue, 'engine', { size: attr.number(0).to((value) => String(value)) });
+    defineAttributes(WrongValue, 'engine', { size: attr.number(0).to(String, Number) });
 };
 
 describe('attributes', () => {
@@ -472,6 +480,84 @@ describe('attributes', () => {
         });
     });
 
+    describe('reading back', () => {
+        it('reads the engine object’s current value once there is one', () => {
+            const element = gadgetWithEngine();
+            element.size = 7;
+
+            // As a script, the physics or an animation would
+            element.engine.size = 9;
+            element.engine.visible = true;
+
+            expect(element.size).toBe(9);
+            expect(element.visible).toBe(true);
+            expect(element.tint).toBe(element.engine.tint);
+        });
+
+        it('reads what was written before there is an engine object, and again once it is gone', () => {
+            const element = gadget();
+            element.size = 7;
+            expect(element.size).toBe(7);
+
+            element.engine = Object.assign(new Engine(), engineData(element));
+            element.engine.size = 9;
+            expect(element.size).toBe(9);
+
+            element.engine = null;
+            expect(element.size).toBe(7);
+        });
+
+        it('reads a mapped value back by its name', () => {
+            const element = gadgetWithEngine();
+
+            element.engine.mode = 20;
+
+            expect(element.mode).toBe('high');
+        });
+
+        it('reads a value the map has no name for as what was written', () => {
+            const element = gadgetWithEngine();
+            element.mode = 'high';
+
+            element.engine.mode = 15;
+
+            expect(element.mode).toBe('high');
+        });
+
+        it('reads a converted value back through its inverse, which may give null', () => {
+            const element = gadgetWithEngine();
+            element.limit = 8;
+
+            element.engine.limit = 5;
+            expect(element.limit).toBe(5);
+
+            element.engine.limit = -1;
+            expect(element.limit).toBeNull();
+        });
+
+        it('reads a conversion with no inverse as what was written', () => {
+            const element = gadgetWithEngine();
+            element.twice = 3;
+            element.watcher = 'anyone';
+
+            element.engine.doubled = 100;
+            element.engine.owner = null;
+
+            expect(element.twice).toBe(3);
+            expect(element.watcher).toBe('anyone');
+        });
+
+        it('reads what was written where the engine holds null', () => {
+            const element = gadgetWithEngine();
+            element.label = 'named';
+
+            // As the engine's text element does for its text properties while it is not text
+            element.engine.caption = null;
+
+            expect(element.label).toBe('named');
+        });
+    });
+
     describe('engineData', () => {
         it('carries every value as the engine takes it, under the engine’s names', () => {
             const element = gadget();
@@ -490,6 +576,16 @@ describe('attributes', () => {
                 tint: DEFAULT_TINT,
                 visible: true
             });
+        });
+
+        it('carries what was written, not what the engine object has since', () => {
+            const element = gadgetWithEngine();
+            element.size = 7;
+
+            element.engine.size = 9;
+
+            expect(element.size).toBe(9);
+            expect(engineData(element)).toHaveProperty('size', 7);
         });
 
         it('needs no engine object, since it is what one is created with', () => {

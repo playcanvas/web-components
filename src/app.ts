@@ -66,7 +66,7 @@ import {
 import type { AssetElement } from './asset';
 import { AssetBinding } from './asset-binding';
 import { AsyncElement } from './async-element';
-import { applyAttribute, attr, attributeNames, defineAttributes } from './attributes';
+import { applyAttribute, attr, attributeNames, defineAttributes, engineData } from './attributes';
 import type { EntityBaseElement } from './entity-base';
 import { buildDescendantContent, buildDescendantEntities } from './entity-owner';
 import { LoadingBar } from './loading-bar';
@@ -528,7 +528,7 @@ class AppElement extends AsyncElement {
 
         // Before any entity exists, and so before app.start() initializes scripts: a script that
         // reads these in initialize() sees the element's values rather than the engine defaults
-        app.timeScale = this.timeScale;
+        Object.assign(app, engineData(this));
         const rigidbody = app.systems.rigidbody;
         if (rigidbody) {
             rigidbody.timeScale = this._physicsTimeScale;
@@ -1165,8 +1165,8 @@ class AppElement extends AsyncElement {
      * `time-scale`: 0 pauses physics alone while the rest of the application keeps running.
      * @returns The physics time scale.
      */
-    get physicsTimeScale() {
-        return this._physicsTimeScale;
+    get physicsTimeScale(): number {
+        return this._app?.systems.rigidbody?.timeScale ?? this._physicsTimeScale;
     }
 
     /**

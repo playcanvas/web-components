@@ -121,7 +121,7 @@ describe('<pc-asset> texture options', () => {
 
         expect(texture.minFilter).toBe(FILTER_LINEAR_MIPMAP_LINEAR);
         expect(asset.data, 'a reload must behave as never-specified').toEqual({});
-        expect(element.minFilter).toBeNull();
+        expect(element.minFilter, 'the property reads the texture back').toBe('linear-mip-linear');
     });
 
     it('flips srgb on a loaded texture, recreating the GPU resource in place', async () => {

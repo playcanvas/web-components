@@ -75,8 +75,14 @@ defineAttributes(LayoutChildComponentElement, 'component', {
     excludeFromLayout: attr.bool(false),
     fitHeightProportion: attr.number(0),
     fitWidthProportion: attr.number(0),
-    maxHeight: attr.number(null).to((value) => value as number),
-    maxWidth: attr.number(null).to((value) => value as number),
+    maxHeight: attr.number(null).to(
+        (value) => value as number,
+        (value) => value
+    ),
+    maxWidth: attr.number(null).to(
+        (value) => value as number,
+        (value) => value
+    ),
     minHeight: attr.number(0),
     minWidth: attr.number(0)
 });

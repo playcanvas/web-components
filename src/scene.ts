@@ -2,7 +2,7 @@ import type { AppBase, Scene } from 'playcanvas';
 import { Color, Vec3 } from 'playcanvas';
 
 import { AsyncElement } from './async-element';
-import { applyAttribute, attr, attributeNames, defineAttributes } from './attributes';
+import { applyAttribute, attr, attributeNames, defineAttributes, engineData } from './attributes';
 import type { OpacityDither } from './material';
 import { parseBool, parseColor, parseEnum, parseNumber, parseVec3 } from './parse';
 import { ListenerRegistry } from './pointer-events';
@@ -246,7 +246,7 @@ class SceneElement extends AsyncElement {
 
     private _updateSceneSettings() {
         if (this._scene) {
-            this._scene.exposure = this.exposure;
+            Object.assign(this._scene, engineData(this));
 
             this._scene.fog.type = this._fog;
             this._scene.fog.color = this._fogColor;
@@ -295,7 +295,7 @@ class SceneElement extends AsyncElement {
      * @returns The fog type.
      */
     get fog() {
-        return this._fog;
+        return this.scene ? (this.scene.fog.type as 'none' | 'linear' | 'exp' | 'exp2') : this._fog;
     }
 
     /**
@@ -314,7 +314,7 @@ class SceneElement extends AsyncElement {
      * @returns The fog color.
      */
     get fogColor() {
-        return this._fogColor;
+        return this.scene ? this.scene.fog.color : this._fogColor;
     }
 
     /**
@@ -333,7 +333,7 @@ class SceneElement extends AsyncElement {
      * @returns The fog density.
      */
     get fogDensity() {
-        return this._fogDensity;
+        return this.scene ? this.scene.fog.density : this._fogDensity;
     }
 
     /**
@@ -352,7 +352,7 @@ class SceneElement extends AsyncElement {
      * @returns The fog start distance.
      */
     get fogStart() {
-        return this._fogStart;
+        return this.scene ? this.scene.fog.start : this._fogStart;
     }
 
     /**
@@ -371,7 +371,7 @@ class SceneElement extends AsyncElement {
      * @returns The fog end distance.
      */
     get fogEnd() {
-        return this._fogEnd;
+        return this.scene ? this.scene.fog.end : this._fogEnd;
     }
 
     /**
@@ -393,7 +393,7 @@ class SceneElement extends AsyncElement {
      * @returns The Gaussian splat dither pattern.
      */
     get gsplatDither() {
-        return this._gsplatDither;
+        return this.scene ? (this.scene.gsplat.dither as Exclude<OpacityDither, 'none'>) : this._gsplatDither;
     }
 
     /**
@@ -414,7 +414,7 @@ class SceneElement extends AsyncElement {
      * @returns The scene-wide splat budget.
      */
     get gsplatSplatBudget() {
-        return this._gsplatSplatBudget;
+        return this.scene ? this.scene.gsplat.splatBudget : this._gsplatSplatBudget;
     }
 
     /**
@@ -437,7 +437,7 @@ class SceneElement extends AsyncElement {
      * @returns The Gaussian splat budget mode.
      */
     get gsplatSplatBudgetMode() {
-        return this._gsplatSplatBudgetMode;
+        return this.scene ? (this.scene.gsplat.splatBudgetMode as 'target' | 'limit') : this._gsplatSplatBudgetMode;
     }
 
     /**
@@ -460,7 +460,7 @@ class SceneElement extends AsyncElement {
      * @returns Whether Gaussian splats render with stochastic alpha.
      */
     get gsplatStochastic() {
-        return this._gsplatStochastic;
+        return this.scene ? this.scene.gsplat.stochastic : this._gsplatStochastic;
     }
 
     /**
@@ -479,7 +479,7 @@ class SceneElement extends AsyncElement {
      * @returns Whether Gaussian splats are fogged.
      */
     get gsplatUseFog() {
-        return this._gsplatUseFog;
+        return this.scene ? this.scene.gsplat.useFog : this._gsplatUseFog;
     }
 
     /**
@@ -500,7 +500,7 @@ class SceneElement extends AsyncElement {
      * @returns Whether Gaussian splats are tonemapped.
      */
     get gsplatUseTonemap() {
-        return this._gsplatUseTonemap;
+        return this.scene ? this.scene.gsplat.useTonemap : this._gsplatUseTonemap;
     }
 
     /**
@@ -519,7 +519,7 @@ class SceneElement extends AsyncElement {
      * @returns The gravity.
      */
     get gravity() {
-        return this._gravity;
+        return (this.scene ? this.closestApp?.app?.systems.rigidbody?.gravity : undefined) ?? this._gravity;
     }
 
     /**
@@ -540,7 +540,7 @@ class SceneElement extends AsyncElement {
      * @returns The maximum number of lights.
      */
     get lightingMaxLights() {
-        return this._lightingMaxLights;
+        return this.scene ? this.scene.lighting.maxLights : this._lightingMaxLights;
     }
 
     static get observedAttributes() {

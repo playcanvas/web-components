@@ -592,7 +592,7 @@ class ScriptComponentElement extends ComponentElement<ScriptComponent> {
         const { preloading } = system as ScriptComponentSystem;
 
         const script = preloading
-            ? this.component.create(name, { enabled: scriptElement.enabled, preloading: true })
+            ? this.component.create(name, { enabled: scriptElement._declaredEnabled, preloading: true })
             : this.component.create(name, { enabled: false });
         if (!script) return null;
 
@@ -714,7 +714,7 @@ class ScriptComponentElement extends ComponentElement<ScriptComponent> {
     private applyDeclaredState(script: Script, scriptElement: ScriptInstanceElement) {
         this.applyAttributes(script, scriptElement.scriptAttributes, this.inlineKeys(scriptElement));
         this.applyInlineAttributes(script, scriptElement);
-        script.enabled = scriptElement.enabled;
+        script.enabled = scriptElement._declaredEnabled;
     }
 
     /**

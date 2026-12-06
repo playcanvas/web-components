@@ -236,7 +236,7 @@ class AssetElement extends AsyncElement {
             this._createAsset();
             if (this.asset) {
                 app.assets.add(this.asset); // add() auto-loads when preload is true
-                if (!this.lazy) {
+                if (!this._lazy) {
                     app.assets.load(this.asset);
                 }
             }
@@ -431,6 +431,27 @@ class AssetElement extends AsyncElement {
     }
 
     /**
+     * Reads one texture option back from the texture, once there is one, named as its attribute
+     * names it; the value last written to the element while there is no texture, or where the
+     * texture holds a value the attribute has no name for.
+     *
+     * @param property - The Texture property to read.
+     * @param written - The value last written to the element.
+     * @param names - The attribute's names for the property's values, where it has names.
+     * @returns The option's current value.
+     */
+    private _readTextureOption<T>(property: TextureOptionProperty, written: T, names?: ReadonlyMap<string, number>): T {
+        const texture = this._texture();
+        if (!texture) return written;
+        const value = (texture as unknown as Record<TextureOptionProperty, number | boolean>)[property];
+        if (!names) return value as T;
+        for (const [name, constant] of names) {
+            if (constant === value) return name as T;
+        }
+        return written;
+    }
+
+    /**
      * Writes one texture option through to the created asset, if any. The engine-JSON key is
      * written into `asset.data`, mutated in place - replacing the whole object would make the
      * registry re-patch every key, and a re-patched `srgb` or `mipmaps` recreates the texture
@@ -499,7 +520,7 @@ class AssetElement extends AsyncElement {
      * @returns The address mode, or `null` when unset.
      */
     get addressU(): AddressMode | null {
-        return this._addressU;
+        return this._readTextureOption('addressU', this._addressU, addressModes);
     }
 
     /**
@@ -519,7 +540,7 @@ class AssetElement extends AsyncElement {
      * @returns The address mode, or `null` when unset.
      */
     get addressV(): AddressMode | null {
-        return this._addressV;
+        return this._readTextureOption('addressV', this._addressV, addressModes);
     }
 
     /**
@@ -538,7 +559,7 @@ class AssetElement extends AsyncElement {
      * @returns The anisotropy level, or `null` when unset.
      */
     get anisotropy(): number | null {
-        return this._anisotropy;
+        return this._readTextureOption('anisotropy', this._anisotropy);
     }
 
     /**
@@ -556,7 +577,7 @@ class AssetElement extends AsyncElement {
      * @returns The flip flag, or `null` when unset.
      */
     get flipY(): boolean | null {
-        return this._flipY;
+        return this._readTextureOption('flipY', this._flipY);
     }
 
     /**
@@ -580,7 +601,7 @@ class AssetElement extends AsyncElement {
      * @returns The lazy loading flag.
      */
     get lazy() {
-        return this._lazy;
+        return this.asset ? !this.asset.preload : this._lazy;
     }
 
     /**
@@ -601,7 +622,7 @@ class AssetElement extends AsyncElement {
      * @returns The filter, or `null` when unset.
      */
     get magFilter(): MagFilterMode | null {
-        return this._magFilter;
+        return this._readTextureOption('magFilter', this._magFilter, magFilterModes);
     }
 
     /**
@@ -623,7 +644,7 @@ class AssetElement extends AsyncElement {
      * @returns The filter, or `null` when unset.
      */
     get minFilter(): MinFilterMode | null {
-        return this._minFilter;
+        return this._readTextureOption('minFilter', this._minFilter, minFilterModes);
     }
 
     /**
@@ -642,7 +663,7 @@ class AssetElement extends AsyncElement {
      * @returns The mipmaps flag, or `null` when unset.
      */
     get mipmaps(): boolean | null {
-        return this._mipmaps;
+        return this._readTextureOption('mipmaps', this._mipmaps);
     }
 
     /**
@@ -661,7 +682,7 @@ class AssetElement extends AsyncElement {
      * @returns The sRGB flag, or `null` when unset.
      */
     get srgb(): boolean | null {
-        return this._srgb;
+        return this._readTextureOption('srgb', this._srgb);
     }
 
     /**

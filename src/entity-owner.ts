@@ -84,10 +84,10 @@ const taken = new WeakSet<Element>();
 
 /**
  * The base class for elements that create and own their backing entity: `<pc-entity>` and
- * `<pc-model>`, whose host entity carries the same authored properties. It carries the cached
- * property state, entity creation and parenting, and the reset that follows the entity's
- * destruction. `<pc-node>` sits outside this class: it borrows an entity a model instantiated,
- * and its properties are nullable overrides rather than owned values.
+ * `<pc-model>`, whose host entity carries the same authored properties. It carries the values
+ * written to those properties, entity creation and parenting, and the reset that follows the
+ * entity's destruction. `<pc-node>` sits outside this class: it borrows an entity a model
+ * instantiated, and its properties are nullable overrides rather than owned values.
  *
  * @category Base Classes
  */
@@ -158,8 +158,6 @@ class EntityOwnerElement extends EntityBaseElement {
         // already holds the parsed attribute value - and it also holds anything assigned through the
         // property API before the app booted, which reading the attribute back would discard.
         const entity = new Entity(this.name, app);
-        this._entity = entity;
-
         entity.enabled = this.enabled;
         entity.setLocalPosition(this._position);
         entity.setLocalEulerAngles(this._rotation);
@@ -168,6 +166,10 @@ class EntityOwnerElement extends EntityBaseElement {
         if (this._tags.length > 0) {
             entity.tags.add(this._tags);
         }
+
+        // Adopted only once seeded: from here on the properties read the entity, which until now
+        // held the engine's defaults rather than the values written to the element
+        this._entity = entity;
 
         // Register with the owning application and hook the entity's destruction. The engine
         // fires 'destroy' for every entity in a destroyed subtree, so the element learns of its
@@ -393,11 +395,12 @@ class EntityOwnerElement extends EntityBaseElement {
     }
 
     /**
-     * Gets the position of the entity.
+     * Gets the local position of the entity: its current position once the entity exists, and the
+     * value last written before then.
      * @returns The position of the entity.
      */
     get position() {
-        return this._position;
+        return this.entity ? this.entity.getLocalPosition() : this._position;
     }
 
     /**
@@ -412,11 +415,12 @@ class EntityOwnerElement extends EntityBaseElement {
     }
 
     /**
-     * Gets the rotation of the entity.
+     * Gets the local rotation of the entity, as Euler angles in degrees: its current rotation once
+     * the entity exists, and the value last written before then.
      * @returns The rotation of the entity.
      */
     get rotation() {
-        return this._rotation;
+        return this.entity ? this.entity.getLocalEulerAngles() : this._rotation;
     }
 
     /**
@@ -431,11 +435,12 @@ class EntityOwnerElement extends EntityBaseElement {
     }
 
     /**
-     * Gets the scale of the entity.
+     * Gets the local scale of the entity: its current scale once the entity exists, and the value
+     * last written before then.
      * @returns The scale of the entity.
      */
     get scale() {
-        return this._scale;
+        return this.entity ? this.entity.getLocalScale() : this._scale;
     }
 
     /**
@@ -451,11 +456,12 @@ class EntityOwnerElement extends EntityBaseElement {
     }
 
     /**
-     * Gets the tags of the entity.
+     * Gets the tags of the entity: its current tags once the entity exists, and the value last
+     * written before then.
      * @returns The tags of the entity.
      */
     get tags() {
-        return this._tags;
+        return this.entity ? this.entity.tags.list() : this._tags;
     }
 }
 

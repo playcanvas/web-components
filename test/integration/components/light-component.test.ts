@@ -220,15 +220,17 @@ describe('<pc-light>', () => {
 
             // Light#shadowType downgrades by device capability, and the two paths differ: the null
             // device renders half-float but not float, so 32-bit VSM drops one step to 16-bit
-            // while PCSS drops all the way to PCF3. The element keeps the request either way -
-            // this divergence is the engine's, not the element's, and is pinned so a change to
-            // either side shows up here.
+            // while PCSS drops all the way to PCF3. The property reads back what the engine
+            // settled on, while the attribute keeps the request - this divergence is the
+            // engine's, not the element's, and is pinned so a change to either side shows up here.
             light.setAttribute('shadow-type', 'vsm-32f');
-            expect(light.shadowType, 'the element keeps the request').toBe('vsm-32f');
             expect(light.component!.shadowType, '32-bit VSM falls to 16-bit').toBe(SHADOW_VSM_16F);
+            expect(light.shadowType, 'the property reads what the engine renders').toBe('vsm-16f');
+            expect(light.getAttribute('shadow-type'), 'the attribute keeps the request').toBe('vsm-32f');
 
             light.setAttribute('shadow-type', 'pcss-32f');
             expect(light.component!.shadowType, 'PCSS falls to PCF3').toBe(SHADOW_PCF3_32F);
+            expect(light.shadowType).toBe('pcf3-32f');
         });
     });
 });

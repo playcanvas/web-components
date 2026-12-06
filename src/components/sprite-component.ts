@@ -340,11 +340,12 @@ class SpriteComponentElement extends ComponentElement<SpriteComponent> {
     }
 
     /**
-     * Gets the name of the clip to play (`animated` sprites only).
+     * Gets the name of the clip to play (`animated` sprites only): the component's `autoPlayClip`
+     * once it exists, and the value last written before then.
      * @returns The clip name.
      */
-    get clip() {
-        return this._clip;
+    get clip(): string {
+        return this.component?.autoPlayClip ?? this._clip;
     }
 
     static get observedAttributes() {

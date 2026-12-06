@@ -287,7 +287,7 @@ describe('<pc-node>', () => {
 
             node.enabled = null;
             expect(node.entity!.enabled, 'null restores the authored state').toBe(true);
-            expect(node.enabled, 'the getter reports no override').toBeNull();
+            expect(node.enabled, 'the getter reads the restored state back').toBe(true);
         });
 
         it('leaves authored values untouched while no override is set', async () => {
@@ -296,8 +296,11 @@ describe('<pc-node>', () => {
 
             // The element's own defaults must never write: an absent attribute means authored
             expect(node.entity!.enabled).toBe(true);
-            expect(node.enabled).toBeNull();
-            expect(node.position).toBeNull();
+            expect(node.hasAttribute('enabled')).toBe(false);
+
+            // While bound, the properties read the node as it is
+            expect(node.enabled).toBe(true);
+            expect(node.position).toBe(node.entity!.getLocalPosition());
         });
     });
 

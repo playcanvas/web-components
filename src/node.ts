@@ -810,12 +810,20 @@ class NodeElement extends EntityBaseElement {
     }
 
     /**
+     * The node this element is bound to, or `null` while it is not: what the overrides below are
+     * written to, and read back from.
+     */
+    private get _boundEntity(): Entity | null {
+        return this._state === 'bound' ? this._entity : null;
+    }
+
+    /**
      * Sets the enabled override. `null` clears it, restoring the authored state.
      * @param value - The enabled state, or `null`.
      */
     set enabled(value: boolean | null) {
         this._enabled = value;
-        const entity = this._state === 'bound' ? this._entity : null;
+        const entity = this._boundEntity;
         if (!entity) {
             return;
         }
@@ -829,11 +837,13 @@ class NodeElement extends EntityBaseElement {
     }
 
     /**
-     * Gets the enabled override.
-     * @returns The enabled state, or `null` while no override is set.
+     * Gets the enabled state: the bound node's current state while bound, and otherwise the
+     * override.
+     * @returns The enabled state, or `null` while unbound with no override set.
      */
     get enabled(): boolean | null {
-        return this._enabled;
+        const entity = this._boundEntity;
+        return entity ? entity.enabled : this._enabled;
     }
 
     /**
@@ -842,7 +852,7 @@ class NodeElement extends EntityBaseElement {
      */
     set position(value: Vec3 | null) {
         this._position = value;
-        const entity = this._state === 'bound' ? this._entity : null;
+        const entity = this._boundEntity;
         if (!entity) {
             return;
         }
@@ -856,11 +866,13 @@ class NodeElement extends EntityBaseElement {
     }
 
     /**
-     * Gets the local position override.
-     * @returns The position, or `null` while no override is set.
+     * Gets the local position: the bound node's current position while bound, and otherwise the
+     * override.
+     * @returns The position, or `null` while unbound with no override set.
      */
     get position(): Vec3 | null {
-        return this._position;
+        const entity = this._boundEntity;
+        return entity ? entity.getLocalPosition() : this._position;
     }
 
     /**
@@ -870,7 +882,7 @@ class NodeElement extends EntityBaseElement {
      */
     set rotation(value: Vec3 | null) {
         this._rotation = value;
-        const entity = this._state === 'bound' ? this._entity : null;
+        const entity = this._boundEntity;
         if (!entity) {
             return;
         }
@@ -886,11 +898,13 @@ class NodeElement extends EntityBaseElement {
     }
 
     /**
-     * Gets the local rotation override.
-     * @returns The rotation, or `null` while no override is set.
+     * Gets the local rotation, as Euler angles in degrees: the bound node's current rotation while
+     * bound, and otherwise the override.
+     * @returns The rotation, or `null` while unbound with no override set.
      */
     get rotation(): Vec3 | null {
-        return this._rotation;
+        const entity = this._boundEntity;
+        return entity ? entity.getLocalEulerAngles() : this._rotation;
     }
 
     /**
@@ -899,7 +913,7 @@ class NodeElement extends EntityBaseElement {
      */
     set scale(value: Vec3 | null) {
         this._scale = value;
-        const entity = this._state === 'bound' ? this._entity : null;
+        const entity = this._boundEntity;
         if (!entity) {
             return;
         }
@@ -913,11 +927,12 @@ class NodeElement extends EntityBaseElement {
     }
 
     /**
-     * Gets the local scale override.
-     * @returns The scale, or `null` while no override is set.
+     * Gets the local scale: the bound node's current scale while bound, and otherwise the override.
+     * @returns The scale, or `null` while unbound with no override set.
      */
     get scale(): Vec3 | null {
-        return this._scale;
+        const entity = this._boundEntity;
+        return entity ? entity.getLocalScale() : this._scale;
     }
 
     /**
@@ -926,7 +941,7 @@ class NodeElement extends EntityBaseElement {
      */
     set tags(value: string[] | null) {
         this._tags = value;
-        const entity = this._state === 'bound' ? this._entity : null;
+        const entity = this._boundEntity;
         if (!entity) {
             return;
         }
@@ -942,11 +957,12 @@ class NodeElement extends EntityBaseElement {
     }
 
     /**
-     * Gets the tags override.
-     * @returns The tags, or `null` while no override is set.
+     * Gets the tags: the bound node's current tags while bound, and otherwise the override.
+     * @returns The tags, or `null` while unbound with no override set.
      */
     get tags(): string[] | null {
-        return this._tags;
+        const entity = this._boundEntity;
+        return entity ? entity.tags.list() : this._tags;
     }
 
     /**

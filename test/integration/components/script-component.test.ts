@@ -110,12 +110,45 @@ describe('<pc-script>', () => {
         // the two cycle outcomes must not diverge.
         script.speed = 99;
         script.label = 'mutated';
+        script.enabled = false;
 
         model.setAttribute('asset', 'm2');
         await readyWithin(model);
 
         expect(script.speed, 'the attributes JSON re-applied').toBe(5);
         expect(script.label, 'the per-property attribute re-applied').toBe('hi');
+        // The declared state, not the instance's, which the property reads back
+        expect(script.enabled, 'the declared enabled state re-applied').toBe(true);
+    });
+
+    describe('the enabled property of pc-script-instance', () => {
+        it('creates a script declared disabled as disabled', async () => {
+            const { app, appElement } = await bootApp();
+            app.scripts.add(Probe);
+
+            const entity = document.createElement('pc-entity');
+            entity.innerHTML = `
+                <pc-script>
+                    <pc-script-instance name="probe" enabled="false"></pc-script-instance>
+                </pc-script>
+            `;
+            appElement.appendChild(entity);
+            const scriptElement = entity.querySelector<ScriptInstanceElement>('pc-script-instance')!;
+            await readyWithin(scriptElement);
+
+            expect(scriptElement.script!.enabled).toBe(false);
+            expect(scriptElement.enabled).toBe(false);
+        });
+
+        it('reads the state of the instance, which a script can change', async () => {
+            const { scriptElement, script } = await bootProbe();
+
+            script.enabled = false;
+            expect(scriptElement.enabled).toBe(false);
+
+            script.enabled = true;
+            expect(scriptElement.enabled).toBe(true);
+        });
     });
 
     it('re-fires ready on pc-script but not on pc-script-instance across the cycle', async () => {

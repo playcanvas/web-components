@@ -6,6 +6,12 @@
  * their attributes and expose the engine objects behind them, and the {@link whenReady} function
  * that waits for an element to finish initializing.
  *
+ * A property writes through to the engine object behind the element and reads that object's
+ * current value back, so it reports what a script, the physics or an animation has done to it.
+ * Before the engine object exists, and after it is gone, a property reads the value last written
+ * to it, which is also what the next engine object is created with. An attribute stays as it was
+ * authored.
+ *
  * @categoryDescription Application
  * The elements at the top of every document: `<pc-app>`, which creates the application and the
  * canvas it renders into, the `<pc-scene>` it renders, and the `<pc-sky>` behind that scene.
