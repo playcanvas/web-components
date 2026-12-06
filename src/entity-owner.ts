@@ -439,7 +439,8 @@ class EntityOwnerElement extends EntityBaseElement {
     }
 
     /**
-     * Sets the tags of the entity.
+     * Sets the tags of the entity. The `tags` attribute lists them separated by commas, as in
+     * `enemy, flying`.
      * @param value - The tags of the entity.
      */
     set tags(value) {

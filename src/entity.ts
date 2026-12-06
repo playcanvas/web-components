@@ -54,7 +54,8 @@ import { parseTags, parseVec3 } from './parse';
  * @attribute {string} position - The position of the entity.
  * @attribute {string} rotation - The rotation of the entity.
  * @attribute {string} scale - The scale of the entity.
- * @attribute {string} tags - The tags of the entity.
+ * @attribute {string} tags - The tags of the entity, separated by commas, as in `enemy, flying`.
+ * Spaces around a tag are trimmed and spaces within one are kept, so `enemy flying` is one tag.
  * @attribute {string} onpointerover - Script to run when the pointer moves onto the entity, or onto
  * an entity below it.
  * @attribute {string} onpointerenter - Script to run when the pointer moves onto the entity or an
