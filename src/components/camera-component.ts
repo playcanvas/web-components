@@ -1,5 +1,7 @@
 import type { CameraComponent, Plane } from 'playcanvas';
 import {
+    ASPECT_AUTO,
+    ASPECT_MANUAL,
     Color,
     Vec2,
     Vec4,
@@ -23,6 +25,11 @@ import {
 import { attr, defineAttributes } from '../attributes';
 
 import { ComponentElement } from './component';
+
+const aspectRatioModes = new Map<'auto' | 'manual', number>([
+    ['auto', ASPECT_AUTO],
+    ['manual', ASPECT_MANUAL]
+]);
 
 const projections = new Map<'perspective' | 'orthographic', number>([
     ['perspective', PROJECTION_PERSPECTIVE],
@@ -63,6 +70,26 @@ const tonemaps = new Map<Tonemap, number>([
  * @category Components
  */
 class CameraComponentElement extends ComponentElement<CameraComponent> {
+    /**
+     * The aperture of the camera in f-stops, which sets its exposure, with `shutter` and
+     * `sensitivity`, while `physical-units` is set on `<pc-scene>`. A higher value lets in less
+     * light. Defaults to 16.
+     */
+    declare aperture: number;
+
+    /**
+     * The width of the camera's view divided by its height, which the projection uses while
+     * `aspect-ratio-mode` is `manual`. In `auto` mode the engine replaces it every frame with the
+     * aspect ratio of what the camera renders to. Defaults to 16/9 (1.7777777777777777).
+     */
+    declare aspectRatio: number;
+
+    /**
+     * Where the camera's aspect ratio comes from: `auto` takes it from what the camera renders to,
+     * every frame, and `manual` uses `aspect-ratio`. Defaults to `auto`.
+     */
+    declare aspectRatioMode: 'auto' | 'manual';
+
     /**
      * The clear color of the camera.
      */
@@ -188,6 +215,20 @@ class CameraComponentElement extends ComponentElement<CameraComponent> {
     declare scissorRect: Vec4;
 
     /**
+     * The sensitivity of the camera in ISO, which sets its exposure, with `aperture` and
+     * `shutter`, while `physical-units` is set on `<pc-scene>`. A higher value lets in more light.
+     * Defaults to 1000.
+     */
+    declare sensitivity: number;
+
+    /**
+     * The shutter speed of the camera in seconds, which sets its exposure, with `aperture` and
+     * `sensitivity`, while `physical-units` is set on `<pc-scene>`. A longer shutter lets in more
+     * light. Defaults to 0.001.
+     */
+    declare shutter: number;
+
+    /**
      * The tone mapping of the camera. Can be `none`, `linear`, `filmic`, `hejl`, `aces`, `aces2`,
      * `neutral`, `agx` or `agx-punchy`. Defaults to `linear`, which applies the scene exposure and
      * nothing else; `none` skips the exposure too. `agx` gives a neutral, flat look that suits
@@ -271,6 +312,10 @@ class CameraComponentElement extends ComponentElement<CameraComponent> {
 // Each attribute's parser and default. Three go to the engine under its own name for them, and
 // gamma is anything but `srgb` to the engine: no correction.
 defineAttributes(CameraComponentElement, 'component', {
+    aperture: attr.number(16),
+    // 16/9, written out: the manifest publishes a default only from a literal
+    aspectRatio: attr.number(1.7777777777777777),
+    aspectRatioMode: attr.oneOf(aspectRatioModes, 'auto'),
     clearColor: attr.color(new Color(0.75, 0.75, 0.75, 1)),
     clearColorBuffer: attr.bool(true),
     clearDepth: attr.number(1),
@@ -296,6 +341,8 @@ defineAttributes(CameraComponentElement, 'component', {
     rect: attr.vec4(new Vec4(0, 0, 1, 1)),
     sceneColorMap: attr.bool(false).as('renderSceneColorMap'),
     scissorRect: attr.vec4(new Vec4(0, 0, 1, 1)),
+    sensitivity: attr.number(1000),
+    shutter: attr.number(0.001),
     tonemap: attr.oneOf(tonemaps, 'linear').as('toneMapping')
 });
 

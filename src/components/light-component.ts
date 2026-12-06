@@ -1,6 +1,10 @@
-import type { BoundingBox, LightComponent } from 'playcanvas';
+import type { BoundingBox, LightComponent, Vec2 } from 'playcanvas';
 import {
+    BLUR_BOX,
+    BLUR_GAUSSIAN,
     Color,
+    LIGHTFALLOFF_INVERSESQUARED,
+    LIGHTFALLOFF_LINEAR,
     LIGHTSHAPE_DISK,
     LIGHTSHAPE_PUNCTUAL,
     LIGHTSHAPE_RECT,
@@ -13,9 +17,13 @@ import {
     SHADOW_PCF5_32F,
     SHADOW_PCSS_32F,
     SHADOW_VSM_16F,
-    SHADOW_VSM_32F
+    SHADOW_VSM_32F,
+    SHADOWUPDATE_NONE,
+    SHADOWUPDATE_REALTIME,
+    SHADOWUPDATE_THISFRAME
 } from 'playcanvas';
 
+import { useAsset } from '../asset-binding';
 import { attr, defineAttributes } from '../attributes';
 
 import { ComponentElement } from './component';
@@ -50,6 +58,31 @@ const lightShapes = new Map<LightShape, number>([
     ['sphere', LIGHTSHAPE_SPHERE]
 ]);
 
+// The engine keeps a one-channel cookie as that channel three times over
+const cookieChannels = new Map<'r' | 'g' | 'b' | 'a' | 'rgb', string>([
+    ['r', 'rrr'],
+    ['g', 'ggg'],
+    ['b', 'bbb'],
+    ['a', 'aaa'],
+    ['rgb', 'rgb']
+]);
+
+const falloffModes = new Map<'linear' | 'inverse-squared', number>([
+    ['linear', LIGHTFALLOFF_LINEAR],
+    ['inverse-squared', LIGHTFALLOFF_INVERSESQUARED]
+]);
+
+const shadowUpdateModes = new Map<'none' | 'this-frame' | 'realtime', number>([
+    ['none', SHADOWUPDATE_NONE],
+    ['this-frame', SHADOWUPDATE_THISFRAME],
+    ['realtime', SHADOWUPDATE_REALTIME]
+]);
+
+const vsmBlurModes = new Map<'box' | 'gaussian', number>([
+    ['box', BLUR_BOX],
+    ['gaussian', BLUR_GAUSSIAN]
+]);
+
 /**
  * The LightComponentElement interface provides properties and methods for manipulating
  * {@link https://developer.playcanvas.com/user-manual/web-components/tags/pc-light/ | `<pc-light>`} elements.
@@ -65,6 +98,12 @@ const lightShapes = new Map<LightShape, number>([
  * @category Components
  */
 class LightComponentElement extends ComponentElement<LightComponent> {
+    /**
+     * Whether the light adds a specular highlight to the surfaces it lights. Turning it off leaves
+     * only the diffuse lighting, which suits a fill light. Defaults to true.
+     */
+    declare affectSpecularity: boolean;
+
     /**
      * The cascade blend factor of the light, from 0 (no blending) to 1, which applies only to
      * `directional` lights with `num-cascades` greater than 1. It is the fraction of each shadow
@@ -91,14 +130,73 @@ class LightComponentElement extends ComponentElement<LightComponent> {
     declare color: Color;
 
     /**
+     * The angle, in degrees, that the cookie is rotated by on the light's projection. Applies only
+     * to `spot` lights. Defaults to 0.
+     */
+    declare cookieAngle: number;
+
+    /**
+     * The id of the `pc-asset` whose texture the light projects as a cookie, which clustered
+     * lighting, the default, draws only while `lighting-cookies-enabled` is set on `<pc-scene>`.
+     * A cookie shapes the light as a slide shapes a projector's: a 2D texture for a `spot` light,
+     * or a cubemap for an `omni` light. The engine loads the asset if it has not loaded yet.
+     * Defaults to none.
+     */
+    declare cookieAsset: string;
+
+    /**
+     * The texture channels the cookie is read from: `r`, `g`, `b` or `a` for one channel, which
+     * shapes the light without tinting it, or `rgb` for a colored cookie. Defaults to `rgb`.
+     */
+    declare cookieChannel: 'r' | 'g' | 'b' | 'a' | 'rgb';
+
+    /**
+     * Whether a `spot` light with a cookie still fades towards the edge of its cone. Turned off,
+     * the light works as a pure projector, fading only with distance. Defaults to true.
+     */
+    declare cookieFalloff: boolean;
+
+    /**
+     * How strongly the cookie shapes the light, from 0 (not at all) to 1. Defaults to 1.
+     */
+    declare cookieIntensity: number;
+
+    /**
+     * The offset of the cookie on the light's projection, horizontal then vertical, in texture
+     * coordinates. Applies only to `spot` lights. Defaults to `null`, for no offset.
+     */
+    declare cookieOffset: Vec2 | null;
+
+    /**
+     * The scale of the cookie on the light's projection, horizontal then vertical. Applies only to
+     * `spot` lights. Defaults to `null`, for no scaling.
+     */
+    declare cookieScale: Vec2 | null;
+
+    /**
+     * How the light fades with distance, which applies only to `omni` and `spot` lights: `linear`
+     * fades it to nothing at `range`, and `inverse-squared` fades it as real light does, cut off at
+     * `range`. Defaults to `linear`.
+     */
+    declare falloffMode: 'linear' | 'inverse-squared';
+
+    /**
      * The inner cone angle of the light.
      */
     declare innerConeAngle: number;
 
     /**
-     * The intensity of the light.
+     * The intensity of the light. Not used while the scene uses physical units, where `luminance`
+     * takes its place.
      */
     declare intensity: number;
+
+    /**
+     * The luminous power of the light in lumens, which is used in place of `intensity` while
+     * `physical-units` is set on `<pc-scene>`. A 60-watt incandescent bulb gives about 800.
+     * Defaults to 0.
+     */
+    declare luminance: number;
 
     /**
      * The normal offset bias of the light.
@@ -173,6 +271,19 @@ class LightComponentElement extends ComponentElement<LightComponent> {
     declare shadowSamples: number;
 
     /**
+     * When the light's shadow map is rendered. Can be:
+     *
+     * - `realtime` - Every frame.
+     * - `this-frame` - Once, in the next frame, after which the engine switches to `none`. Set it
+     *   again to render the shadow once more, after something in the scene has moved.
+     * - `none` - Never: the shadow already rendered is kept.
+     *
+     * Rendering a static light's shadow once saves rendering it every frame. Defaults to
+     * `realtime`.
+     */
+    declare shadowUpdateMode: 'none' | 'this-frame' | 'realtime';
+
+    /**
      * The shadow type of the light. Can be:
      *
      * - `pcf1-16f` - 1-tap percentage-closer filtered shadow map with 16-bit depth.
@@ -228,6 +339,12 @@ class LightComponentElement extends ComponentElement<LightComponent> {
     declare vsmBias: number;
 
     /**
+     * The filter that blurs a VSM shadow: `box`, which is cheaper, or `gaussian`, which is
+     * smoother. Defaults to `gaussian`.
+     */
+    declare vsmBlurMode: 'box' | 'gaussian';
+
+    /**
      * The VSM blur size of the light. Minimum is 1, maximum is 25. Default is 11.
      */
     declare vsmBlurSize: number;
@@ -247,16 +364,27 @@ class LightComponentElement extends ComponentElement<LightComponent> {
     }
 }
 
-// Each attribute's parser and default and, for the two enums that are maps, the engine constant
-// behind each name. The engine reads a null `shadowBounds` as "no bounds": cascades fitted to each
-// camera.
+// Each attribute's parser and default and, for the enums that are maps, the engine value behind
+// each name. The engine reads a null `shadowBounds` as "no bounds": cascades fitted to each camera,
+// and a null `cookieScale` or `cookieOffset` as no scaling or offset. The cookie reaches the engine
+// as the id of the asset its pc-asset created, which the engine loads and takes the texture from.
 defineAttributes(LightComponentElement, 'component', {
+    affectSpecularity: attr.bool(true),
     cascadeBlend: attr.number(0),
     cascadeDistribution: attr.number(0.5),
     castShadows: attr.bool(false),
     color: attr.color(Color.WHITE),
+    cookieAngle: attr.number(0),
+    cookieAsset: attr.string('').to((value, element) => useAsset(value, element)?.id ?? null),
+    cookieChannel: attr.oneOf(cookieChannels, 'rgb'),
+    cookieFalloff: attr.bool(true),
+    cookieIntensity: attr.number(1),
+    cookieOffset: attr.vec2(null),
+    cookieScale: attr.vec2(null),
+    falloffMode: attr.oneOf(falloffModes, 'linear'),
     innerConeAngle: attr.number(40),
     intensity: attr.number(1),
+    luminance: attr.number(0),
     normalOffsetBias: attr.number(0),
     numCascades: attr.number(1),
     outerConeAngle: attr.number(45),
@@ -271,10 +399,12 @@ defineAttributes(LightComponentElement, 'component', {
     shadowResolution: attr.number(1024),
     shadowSamples: attr.number(16),
     shadowType: attr.oneOf(shadowTypes, 'pcf3-32f'),
+    shadowUpdateMode: attr.oneOf(shadowUpdateModes, 'realtime'),
     shape: attr.oneOf(lightShapes, 'punctual'),
     type: attr.oneOf(['directional', 'omni', 'spot'], 'directional'),
     volumetricScattering: attr.number(1),
     vsmBias: attr.number(0.0025),
+    vsmBlurMode: attr.oneOf(vsmBlurModes, 'gaussian'),
     vsmBlurSize: attr.number(11)
 });
 

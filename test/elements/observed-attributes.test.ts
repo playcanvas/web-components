@@ -67,6 +67,9 @@ const OBSERVED: Record<string, string[]> = {
         'transition-mode'
     ],
     'pc-camera': [
+        'aperture',
+        'aspect-ratio',
+        'aspect-ratio-mode',
         'clear-color',
         'clear-color-buffer',
         'clear-depth',
@@ -90,6 +93,8 @@ const OBSERVED: Record<string, string[]> = {
         'rect',
         'scene-color-map',
         'scissor-rect',
+        'sensitivity',
+        'shutter',
         'tonemap'
     ],
     'pc-collision': [
@@ -208,13 +213,23 @@ const OBSERVED: Record<string, string[]> = {
         'wrap'
     ],
     'pc-light': [
+        'affect-specularity',
         'cascade-blend',
         'cascade-distribution',
         'cast-shadows',
         'color',
+        'cookie-angle',
+        'cookie-asset',
+        'cookie-channel',
+        'cookie-falloff',
+        'cookie-intensity',
+        'cookie-offset',
+        'cookie-scale',
         'enabled',
+        'falloff-mode',
         'inner-cone-angle',
         'intensity',
+        'luminance',
         'normal-offset-bias',
         'num-cascades',
         'outer-cone-angle',
@@ -229,10 +244,12 @@ const OBSERVED: Record<string, string[]> = {
         'shadow-resolution',
         'shadow-samples',
         'shadow-type',
+        'shadow-update-mode',
         'shape',
         'type',
         'volumetric-scattering',
         'vsm-bias',
+        'vsm-blur-mode',
         'vsm-blur-size'
     ],
     'pc-material': [
@@ -366,7 +383,9 @@ const OBSERVED: Record<string, string[]> = {
         'gsplat-stochastic',
         'gsplat-use-fog',
         'gsplat-use-tonemap',
-        'lighting-max-lights'
+        'lighting-cookies-enabled',
+        'lighting-max-lights',
+        'physical-units'
     ],
     'pc-screen': [
         'enabled',
@@ -396,7 +415,18 @@ const OBSERVED: Record<string, string[]> = {
         'viewport'
     ],
     'pc-scrollbar': ['enabled', 'handle', 'handle-size', 'orientation', 'value'],
-    'pc-sky': ['asset', 'center', 'enabled', 'intensity', 'lighting', 'mip-level', 'rotation', 'scale', 'type'],
+    'pc-sky': [
+        'asset',
+        'center',
+        'enabled',
+        'intensity',
+        'lighting',
+        'luminance',
+        'mip-level',
+        'rotation',
+        'scale',
+        'type'
+    ],
     'pc-sound': [
         'distance-model',
         'enabled',

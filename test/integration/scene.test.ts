@@ -27,7 +27,9 @@ const settings: [label: string, read: (scene: Scene) => unknown][] = [
     ['gsplat.stochastic', (scene) => scene.gsplat.stochastic],
     ['gsplat.useFog', (scene) => scene.gsplat.useFog],
     ['gsplat.useTonemap', (scene) => scene.gsplat.useTonemap],
-    ['lighting.maxLights', (scene) => scene.lighting.maxLights]
+    ['lighting.cookiesEnabled', (scene) => scene.lighting.cookiesEnabled],
+    ['lighting.maxLights', (scene) => scene.lighting.maxLights],
+    ['physicalUnits', (scene) => scene.physicalUnits]
 ];
 
 /**
@@ -49,7 +51,9 @@ const cases: [attribute: string, read: (app: AppBase) => unknown, value: string,
     ['gsplat-use-fog', (app) => app.scene.gsplat.useFog, 'false', false, true],
     ['gsplat-use-tonemap', (app) => app.scene.gsplat.useTonemap, 'false', false, true],
     ['gravity', (app) => app.systems.rigidbody!.gravity, '0 -5 0', new Vec3(0, -5, 0), new Vec3(0, -9.81, 0)],
-    ['lighting-max-lights', (app) => app.scene.lighting.maxLights, '512', 512, 255]
+    ['lighting-cookies-enabled', (app) => app.scene.lighting.cookiesEnabled, '', true, false],
+    ['lighting-max-lights', (app) => app.scene.lighting.maxLights, '512', 512, 255],
+    ['physical-units', (app) => app.scene.physicalUnits, '', true, false]
 ];
 
 /** Every attribute in {@link cases}, set to its non-default value. */
