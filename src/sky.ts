@@ -118,7 +118,7 @@ class SkyElement extends AsyncElement {
         this._scene.sky.type = this._type;
         this._scene.sky.node.setLocalScale(this._scale);
         this._scene.sky.center = this._center;
-        // The schema's values - intensity, luminance, mip level and rotation - as the scene takes them
+        // The schema's values (intensity, luminance, mip level, rotation) as the scene takes them
         Object.assign(this._scene, engineData(this));
     }
 
