@@ -1,7 +1,6 @@
 import {
     ADDRESS_CLAMP_TO_EDGE,
     BLEND_NORMAL,
-    BUFFER_DYNAMIC,
     BoundingBox,
     CLOUDTYPE_VOLUMETRIC,
     CULLFACE_NONE,
@@ -16,7 +15,6 @@ import {
     MeshInstance,
     PIXELFORMAT_RGBA32F,
     PIXELFORMAT_RGBA8,
-    PROJECTION_ORTHOGRAPHIC,
     Quat,
     RenderPassShaderQuad,
     RenderTarget,
@@ -473,7 +471,13 @@ export class NoonLight extends Script {
         this._ringTime = -Infinity;
         scope.resolve('islandRingFlows').setValue(this._ringFlows);
 
+        // what the batches of plants and corals draw, for where the eye is once everything has
+        // moved, before any of it is culled
+        const chooseFromEye = () => chooseBatches(this.camera.getPosition());
+        this.app.on('prerender', chooseFromEye);
+
         this.on('destroy', () => {
+            this.app.off('prerender', chooseFromEye);
             this._cloudPass?.destroy();
             this._cloudTarget.destroy();
             this._cloudMap.destroy();
@@ -1167,10 +1171,16 @@ export class NoonWater extends Script {
 // The reef
 // ---------------------------------------------------------------------------------------------
 
-/** How far from the eye the corals are drawn, in meters: beyond, the reef is the sea floor's color. */
+/**
+ * How far from the eye the corals are drawn, in meters: a square of the reef with none nearer is
+ * not drawn, and beyond, the reef is the sea floor's color.
+ */
 const CORAL_REACH = 95;
 
-/** The coral grid's cells, in meters. */
+/** Beyond this many meters from the eye, through the water, the corals are drawn coarse. */
+const CORAL_DETAIL = 40;
+
+/** The sides of the squares of the reef the corals are batched by, in meters. */
 const CORAL_CELL = 24;
 
 /**
@@ -1204,8 +1214,9 @@ const CORAL_ZONES = {
 /**
  * The reef: tens of thousands of corals, sea fans, soft corals, anemones, urchins and sea stars,
  * grown on the reef's crest and flats, down its fore slope and over the coral heads in the
- * lagoon, with a few stars and urchins out on the sand. Each kind is one instanced draw; only the
- * colonies near the eye are drawn, from a grid that is searched again as the eye moves.
+ * lagoon, with a few stars and urchins out on the sand. Each kind is drawn in instanced batches by
+ * squares of the reef, like the plants: only those in view and near the eye, and coarse further
+ * off.
  */
 export class NoonReef extends Script {
     static scriptName = 'noonReef';
@@ -1218,24 +1229,16 @@ export class NoonReef extends Script {
      */
     count = 40000;
 
-    /**
-     * The camera, around which the reef is drawn.
-     *
-     * @attribute
-     * @type {EntityType}
-     */
-    camera = null;
-
     initialize() {
         const island = getIsland(this.app);
         this.island = island;
         const device = this.app.graphicsDevice;
         const rng = random(808);
-        const geos = buildCorals(rng);
+        const shapes = buildCorals(rng);
         const fanTexture = canvasTexture(device, paintFan(), 'sea-fan', true, false);
 
         // The instances' layout: a matrix and a tint
-        this.format = new VertexFormat(device, [
+        const format = new VertexFormat(device, [
             { semantic: SEMANTIC_ATTR11, components: 4, type: TYPE_FLOAT32 },
             { semantic: SEMANTIC_ATTR12, components: 4, type: TYPE_FLOAT32 },
             { semantic: SEMANTIC_ATTR14, components: 4, type: TYPE_FLOAT32 },
@@ -1325,16 +1328,16 @@ export class NoonReef extends Script {
             const m = new Mat4().setTRS(new Vec3(x, floor - 0.04 * size, z), rot, new Vec3(size, tall, size));
             const tint = info.tints[Math.floor(rng() * info.tints.length)];
             const v = 0.85 + rng() * 0.3;
-            colonies[kind].push({ x, z, matrix: m, tint: [tint[0] * v, tint[1] * v, tint[2] * v, 1] });
+            colonies[kind].push({ matrix: m, tint: [tint[0] * v, tint[1] * v, tint[2] * v, 1] });
             // its shade on the sand about its foot, out about as far as it stands tall
             addContact(island, x, z, size * info.foot, 0.15 + 0.8 * tall * info.height, info.hides);
             grown++;
         }
 
-        // A batch per kind, and a grid of each kind's colonies to find the near ones by
+        // Each kind in batches by squares of the reef
         const sways = { fan: [1.1, 0.12, 0.3], soft: [1.0, 0.1, 0.6], anemone: [0.35, 0.05, 1] };
-        this.batches = [];
         const meshInstances = [];
+        const quiet = [];
         for (const kind in colonies) {
             const list = colonies[kind];
             if (!list.length) continue;
@@ -1364,62 +1367,22 @@ export class NoonReef extends Script {
             if (sway) material.setParameter('swayParams', sways[kind]);
             material.update();
 
-            const grid = new Map();
-            list.forEach((c) => {
-                const key = `${Math.floor(c.x / CORAL_CELL)},${Math.floor(c.z / CORAL_CELL)}`;
-                if (!grid.has(key)) grid.set(key, []);
-                grid.get(key).push(c);
+            const coarse = shapes.coarse[kind];
+            const batches = instanceBatches(device, buildMesh(device, shapes.full[kind]), material, list.map(c => c.matrix), {
+                cell: CORAL_CELL,
+                farthest: CORAL_REACH,
+                coarse: coarse ? buildMesh(device, coarse) : null,
+                detail: CORAL_DETAIL,
+                tints: list.map(c => c.tint),
+                format
             });
-            const capacity = Math.min(list.length, 9000);
-            const vb = new VertexBuffer(device, this.format, capacity, { usage: BUFFER_DYNAMIC });
-            const mi = new MeshInstance(buildMesh(device, geos[kind]), material);
-            mi.setInstancing(vb);
-            mi.instancingCount = 0;
-            mi.cull = false;
-            meshInstances.push(mi);
-            this.batches.push({ kind, grid, capacity, vb, mi, data: new Float32Array(capacity * 20) });
+            meshInstances.push(...batches);
+            // the big colonies throw shade on the sand; the small ones' shadows are not worth drawing
+            if (!['table', 'boulder', 'brain'].includes(kind)) quiet.push(...batches);
         }
-        this.entity.addComponent('render', { meshInstances, castShadows: true, receiveShadows: true });
-        // the big colonies throw shade on the sand; the small ones' shadows are not worth drawing
-        meshInstances.forEach((mi, i) => {
-            mi.castShadow = ['table', 'boulder', 'brain'].includes(this.batches[i].kind);
-        });
-        this._last = new Vec3(1e9, 0, 1e9);
-    }
-
-    update() {
-        const eye = this.camera.getPosition();
-        if (Math.abs(eye.x - this._last.x) + Math.abs(eye.z - this._last.z) < 6) return;
-        this._last.copy(eye);
-        const reach2 = CORAL_REACH * CORAL_REACH;
-        const c0x = Math.floor((eye.x - CORAL_REACH) / CORAL_CELL);
-        const c1x = Math.floor((eye.x + CORAL_REACH) / CORAL_CELL);
-        const c0z = Math.floor((eye.z - CORAL_REACH) / CORAL_CELL);
-        const c1z = Math.floor((eye.z + CORAL_REACH) / CORAL_CELL);
-        for (const batch of this.batches) {
-            const { data, grid, capacity } = batch;
-            let n = 0;
-            for (let cx = c0x; cx <= c1x && n < capacity; cx++) {
-                for (let cz = c0z; cz <= c1z && n < capacity; cz++) {
-                    const cell = grid.get(`${cx},${cz}`);
-                    if (!cell) continue;
-                    for (const c of cell) {
-                        const dx = c.x - eye.x;
-                        const dz = c.z - eye.z;
-                        if (dx * dx + dz * dz > reach2) continue;
-                        const o = n * 20;
-                        const m = c.matrix.data;
-                        data.set(m.subarray(0, 4), o);
-                        data.set(m.subarray(4, 8), o + 4);
-                        data.set(m.subarray(8, 12), o + 8);
-                        data.set(m.subarray(12, 16), o + 12);
-                        data.set(c.tint, o + 16);
-                        if (++n >= capacity) break;
-                    }
-                }
-            }
-            batch.vb.setData(data.buffer);
-            batch.mi.instancingCount = n;
+        addBatches(this.entity, meshInstances);
+        for (const mi of quiet) {
+            mi.castShadow = false;
         }
     }
 }
@@ -1442,8 +1405,32 @@ const TREE_CELL = 60;
  */
 const FAR_DETAIL = 100;
 
-/** Where the eye last looked from, so the sun's shadow cameras choose the same detail it does. */
-const lastEye = new Vec3();
+/**
+ * The batches drawn only so far from the eye, or coarse beyond some distance, with the bounds
+ * their distance is measured to, and where the eye was when they were last chosen.
+ */
+const reachBatches = [];
+const chosenFrom = new Vec3(Infinity, Infinity, Infinity);
+
+/**
+ * Shows the batches the eye is near enough to draw, at the detail it needs, and hides the rest.
+ * The eye's camera and the sun's shadow cameras then cull what is shown by its bounds, so the
+ * shadows draw what the eye draws. A batch's distance is the eye's to the nearest of its copies,
+ * at the least. Once a frame, and only once the eye has moved.
+ *
+ * @param {Vec3} eye - Where the eye is.
+ */
+const chooseBatches = (eye) => {
+    if (chosenFrom.distance(eye) < 0.25) return;
+    chosenFrom.copy(eye);
+    const nearest = new Vec3();
+    for (const { min, max, near, far, detail, reach } of reachBatches) {
+        nearest.set(math.clamp(eye.x, min.x, max.x), math.clamp(eye.y, min.y, max.y), math.clamp(eye.z, min.z, max.z));
+        const d = nearest.distance(eye);
+        near.visible = d < Math.min(detail, reach);
+        if (far) far.visible = d >= detail && d < reach;
+    }
+};
 
 /** Each batch's bounds, kept for addBatches to give back after its render component clears them. */
 const batchBounds = new WeakMap();
@@ -1465,67 +1452,68 @@ const addBatches = (entity, meshInstances) => {
 /**
  * Draws many copies of one mesh with hardware instancing, in batches by quarter of the island, or
  * by squares of the ground, so a batch out of view of the eye, or of a cascade of the sun's
- * shadows, is culled. Given a coarse mesh too, each batch draws the coarse one once every copy in
- * it is FAR_DETAIL or more from the eye, in its shadows as well.
+ * shadows, is culled. A batch out of reach of the eye is hidden from both, and given a coarse
+ * mesh, a batch draws it in both once every copy is far enough off: chooseBatches decides.
  *
  * @param {import('playcanvas').GraphicsDevice} device - The device.
  * @param {Mesh} mesh - The mesh.
  * @param {StandardMaterial} material - Its material.
  * @param {Mat4[]} transforms - Where each copy goes.
- * @param {number} [cell] - Batch by squares of the ground this many meters a side instead.
- * @param {number} [farthest] - Skip a batch whose every copy is farther than this from the eye,
- * or 0 to draw it at any distance.
- * @param {Mesh} [coarse] - The mesh to draw far off instead.
+ * @param {object} [options] - Options.
+ * @param {number} [options.cell] - Batch by squares of the ground this many meters a side.
+ * @param {number} [options.farthest] - Skip a batch whose every copy is farther than this from
+ * the eye, or 0 to draw it at any distance.
+ * @param {Mesh} [options.coarse] - The mesh to draw far off instead.
+ * @param {number} [options.detail] - How far off, in meters.
+ * @param {number[][]} [options.tints] - A tint for each copy, after its matrix in the format.
+ * @param {VertexFormat} [options.format] - The copies' format, if not the engine's own.
  * @returns {MeshInstance[]} The batches.
  */
-const instanceBatches = (device, mesh, material, transforms, cell = 0, farthest = 0, coarse = null) => {
+const instanceBatches = (device, mesh, material, transforms, { cell = 0, farthest = 0, coarse = null, detail = FAR_DETAIL, tints = null, format = null } = {}) => {
     const groups = new Map();
-    for (const m of transforms) {
-        const t = m.getTranslation();
+    const t = new Vec3();
+    transforms.forEach((m, i) => {
+        m.getTranslation(t);
         const key = cell ? `${Math.floor(t.x / cell)},${Math.floor(t.z / cell)}` : (t.x > 0 ? 1 : 0) + (t.z > 0 ? 2 : 0);
         if (!groups.has(key)) groups.set(key, []);
-        groups.get(key).push(m);
-    }
+        groups.get(key).push(i);
+    });
+    const stride = tints ? 20 : 16;
     const batches = [];
     const copy = new BoundingBox();
     for (const list of groups.values()) {
-        if (!list.length) continue;
-        const data = new Float32Array(list.length * 16);
+        const data = new Float32Array(list.length * stride);
         // the batch's bounds hold every copy, with a meter to spare for the wind's sway
         const aabb = new BoundingBox();
-        list.forEach((m, i) => {
-            data.set(m.data, i * 16);
+        list.forEach((index, i) => {
+            const m = transforms[index];
+            data.set(m.data, i * stride);
+            if (tints) data.set(tints[index], i * stride + 16);
             copy.setFromTransformedAabb(mesh.aabb, m);
             if (i === 0) aabb.copy(copy); else aabb.add(copy);
         });
         aabb.halfExtents.add(new Vec3(1, 1, 1));
-        const vb = new VertexBuffer(device, VertexFormat.getDefaultInstancingFormat(device), list.length, { data });
-        // how far the eye is from the nearest of the batch's copies, at the least; a shadow
-        // camera stands far up the sunbeam, so it goes by where the eye last was
-        const nearest = new Vec3();
-        const eyeDistance = (camera) => {
-            if (camera.projection !== PROJECTION_ORTHOGRAPHIC) lastEye.copy(camera.node.getPosition());
-            const min = aabb.getMin();
-            const max = aabb.getMax();
-            nearest.set(math.clamp(lastEye.x, min.x, max.x), math.clamp(lastEye.y, min.y, max.y), math.clamp(lastEye.z, min.z, max.z));
-            return nearest.distance(lastEye);
-        };
-        const batch = (m, visible) => {
+        const vb = new VertexBuffer(device, format ?? VertexFormat.getDefaultInstancingFormat(device), list.length, { data });
+        const batch = (m) => {
             const mi = new MeshInstance(m, material);
             // (instances are not culled unless asked)
             mi.setInstancing(vb, true);
             batchBounds.set(mi, aabb);
-            if (visible) mi.isVisibleFunc = camera => camera.frustum.containsAabb(aabb) && visible(camera);
             batches.push(mi);
+            return mi;
         };
-        if (coarse) {
-            batch(mesh, camera => eyeDistance(camera) < FAR_DETAIL);
-            batch(coarse, camera => eyeDistance(camera) >= FAR_DETAIL);
-        } else if (farthest > 0) {
-            // the shadows are drawn at any distance
-            batch(mesh, camera => camera.projection === PROJECTION_ORTHOGRAPHIC || eyeDistance(camera) < farthest);
-        } else {
-            batch(mesh, null);
+        const near = batch(mesh);
+        const far = coarse ? batch(coarse) : null;
+        if (far || farthest) {
+            reachBatches.push({
+                min: aabb.getMin().clone(),
+                max: aabb.getMax().clone(),
+                near,
+                far,
+                detail: far ? detail : Infinity,
+                reach: farthest || Infinity
+            });
+            chosenFrom.set(Infinity, Infinity, Infinity);
         }
     }
     return batches;
@@ -1855,10 +1843,10 @@ export class NoonVegetation extends Script {
             });
             const sway = kind.young ? 0.2 : 0.55;
             const placed = palmPlacements[i];
-            meshInstances.push(...instanceBatches(device, trunk, trunkMaterial(kind.height), placed, PALM_CELL, 0, farTrunk));
-            meshInstances.push(...instanceBatches(device, make(kind.fronds), leafMaterial('palm-fronds', frond, kind.height, sway, 1, new Color(1, 1, 1), 0.3), placed, PALM_CELL, 0, make(kind.far.fronds)));
+            meshInstances.push(...instanceBatches(device, trunk, trunkMaterial(kind.height), placed, { cell: PALM_CELL, coarse: farTrunk }));
+            meshInstances.push(...instanceBatches(device, make(kind.fronds), leafMaterial('palm-fronds', frond, kind.height, sway, 1, new Color(1, 1, 1), 0.3), placed, { cell: PALM_CELL, coarse: make(kind.far.fronds) }));
             if (kind.dead.count) {
-                meshInstances.push(...instanceBatches(device, make(kind.dead), leafMaterial('palm-dead-fronds', deadFrond, kind.height, sway * 0.7, 0.5, new Color(1, 1, 1), 0.2), placed, PALM_CELL, 0, make(kind.far.dead)));
+                meshInstances.push(...instanceBatches(device, make(kind.dead), leafMaterial('palm-dead-fronds', deadFrond, kind.height, sway * 0.7, 0.5, new Color(1, 1, 1), 0.2), placed, { cell: PALM_CELL, coarse: make(kind.far.dead) }));
             }
         });
 
@@ -1905,9 +1893,9 @@ export class NoonVegetation extends Script {
         const rootMaterial = islandMaterial({ name: 'jungle-roots', diffuseMap: jungleBark, diffuseVertexColor: true, gloss: 0.15, aoMap: shade }, rootChunks);
         rootMaterial.setParameter('swayParams', [1, 0, 0, ROOT_FADE]);
         treeKinds.forEach((kind, i) => {
-            meshInstances.push(...instanceBatches(device, make(kind.bark), trunkMaterial(1, 'jungle-bark', jungleBark), treePlacements[i], TREE_CELL, 0, make(kind.farBark)));
-            meshInstances.push(...instanceBatches(device, make(kind.roots), rootMaterial, treePlacements[i], TREE_CELL, ROOT_FADE));
-            meshInstances.push(...instanceBatches(device, make(kind.leaves), leafMaterial('jungle-leaves', leaves, 1, 0.3, 0.6, leafTints[i], 0.2), treePlacements[i], TREE_CELL));
+            meshInstances.push(...instanceBatches(device, make(kind.bark), trunkMaterial(1, 'jungle-bark', jungleBark), treePlacements[i], { cell: TREE_CELL, coarse: make(kind.farBark) }));
+            meshInstances.push(...instanceBatches(device, make(kind.roots), rootMaterial, treePlacements[i], { cell: TREE_CELL, farthest: ROOT_FADE }));
+            meshInstances.push(...instanceBatches(device, make(kind.leaves), leafMaterial('jungle-leaves', leaves, 1, 0.3, 0.6, leafTints[i], 0.2), treePlacements[i], { cell: TREE_CELL }));
         });
 
         // The canopy's shade, for the shaders, and for planting what grows in it
@@ -1943,7 +1931,7 @@ export class NoonVegetation extends Script {
         // and the scrub is a dusty grey green
         const bushTints = [new Color(0.95, 1, 1.05), new Color(1.05, 1.05, 0.98), new Color(0.8, 0.9, 0.82)];
         bushKinds.forEach((kind, i) => {
-            meshInstances.push(...instanceBatches(device, make(kind.leaves), leafMaterial('bush-leaves', leaves, 1, 0.08, 0.8, bushTints[i], 0.2), bushPlacements[i], 40));
+            meshInstances.push(...instanceBatches(device, make(kind.leaves), leafMaterial('bush-leaves', leaves, 1, 0.08, 0.8, bushTints[i], 0.2), bushPlacements[i], { cell: 40 }));
         });
 
         // The ground cover: ferns on the forest floor, and coarse grass at the back of the beach,
@@ -1966,7 +1954,7 @@ export class NoonVegetation extends Script {
             planted++;
         }
         fernKinds.forEach((kind, i) => {
-            meshInstances.push(...instanceBatches(device, make(kind), leafMaterial('ferns', frond, 0.8, 0.05, 1, new Color(0.7, 0.85, 0.66), 0.3, FERN_FADE), fernPlacements[i], 30, FERN_FADE));
+            meshInstances.push(...instanceBatches(device, make(kind), leafMaterial('ferns', frond, 0.8, 0.05, 1, new Color(0.7, 0.85, 0.66), 0.3, FERN_FADE), fernPlacements[i], { cell: 30, farthest: FERN_FADE }));
         });
 
         // Dead wood beneath the canopy: fallen limbs everywhere, and here and there a whole fallen
@@ -2019,7 +2007,7 @@ export class NoonVegetation extends Script {
             const material = islandMaterial({ name, diffuseMap: jungleBark, diffuseVertexColor: true, gloss: 0.15, aoMap: shade }, barkChunks);
             material.setParameter('swayParams', [1, 0, 0, fade]);
             kind.forEach(({ wood }, i) => {
-                if (placements[i].length) meshInstances.push(...instanceBatches(device, make(wood), material, placements[i], cell, fade));
+                if (placements[i].length) meshInstances.push(...instanceBatches(device, make(wood), material, placements[i], { cell, farthest: fade }));
             });
         };
         lay([0, 1, 2].map(() => buildDeadwood(woodRng, true)), this.logs, LOG_FADE, 'fallen-logs', 60, 12);
@@ -2044,7 +2032,7 @@ export class NoonVegetation extends Script {
         const tuftMaterial = islandMaterial({ name: 'grass-tufts', diffuseVertexColor: true, cull: CULLFACE_NONE, gloss: 0.3, aoMap: shade }, foliageChunks);
         tuftMaterial.setParameter('swayParams', [0.6, 0.12, 1, TUFT_FADE]);
         tuftKinds.forEach((kind, i) => {
-            meshInstances.push(...instanceBatches(device, make(kind), tuftMaterial, tuftPlacements[i], 30, TUFT_FADE));
+            meshInstances.push(...instanceBatches(device, make(kind), tuftMaterial, tuftPlacements[i], { cell: 30, farthest: TUFT_FADE }));
         });
 
         addBatches(this.entity, meshInstances);
@@ -2255,7 +2243,7 @@ export class NoonStrand extends Script {
         const meshInstances = [];
         // in patches of the beach, the sparser things in larger ones
         const batches = (geo, mat, list, fade, cell = 60) => {
-            if (list.length) meshInstances.push(...instanceBatches(device, make(geo), mat, list, cell, fade));
+            if (list.length) meshInstances.push(...instanceBatches(device, make(geo), mat, list, { cell, farthest: fade }));
         };
         mats.forEach(list => batches(buildWrack(rng), wrackMaterial, list, WRACK_FADE, 30));
         heaps.forEach(list => batches(buildWrack(rng, 'heap'), wrackMaterial, list, WRACK_FADE));

@@ -2838,19 +2838,20 @@ export const paintFan = () => {
 /**
  * The reef's corals and its smaller inhabitants, each about a meter across at most, standing on
  * their base at the origin. Vertex colors carry each one's own markings and the shade at its foot;
- * a tint per copy varies their hues across the reef.
+ * a tint per copy varies their hues across the reef. The corals are grown coarse too, for far off,
+ * from the same numbers: with half the segments, fewer sides to their branches, rods and
+ * tentacles, and fewer rings.
  *
  * @param {() => number} rng - The random numbers to grow them by.
- * @returns {Record<string, Geo>} The geometries, by kind.
+ * @returns {{ full: Record<string, Geo>, coarse: Record<string, Geo> }} The geometries, by kind,
+ * and the coarse ones of the kinds that have them.
  */
 export const buildCorals = (rng) => {
     const shadeAt = (y, top) => Math.min(1, 0.45 + 0.55 * math.smoothstep(0, top, y));
 
     // Brain coral: a dome furrowed by meandering grooves
-    const brain = new Geo();
-    {
-        const segs = 28;
-        const rings = 11;
+    const growBrain = (segs, rings) => {
+        const brain = new Geo();
         for (let r = 0; r <= rings; r++) {
             const phi = (r / rings) * (Math.PI * 0.5 + 0.25);
             for (let s = 0; s <= segs; s++) {
@@ -2872,18 +2873,22 @@ export const buildCorals = (rng) => {
             }
         }
         brain.smoothNormals();
-    }
+        return brain;
+    };
 
     // Staghorn coral: branches forking upward and outward, pale at their growing tips
     const branching = new Geo();
+    const coarseBranching = new Geo();
     {
         const grow = (from, dir, length, radius, depth) => {
             const to = add(from, scale(dir, length));
             const tipShade = depth === 0 ? 1 : 0;
-            branching.cylinder(from, to, radius, radius * 0.75, 5, 1, (p) => {
+            const colorAt = (p) => {
                 const s = shadeAt(p[1], 0.5);
                 return mix3([0.64 * s, 0.44 * s, 0.28 * s], [0.85, 0.76, 0.66], tipShade * math.smoothstep(0, 1, distance(p, from) / length));
-            }, depth === 0);
+            };
+            branching.cylinder(from, to, radius, radius * 0.75, 5, 1, colorAt, depth === 0);
+            coarseBranching.cylinder(from, to, radius, radius * 0.75, 3, 1, colorAt, depth === 0);
             if (depth === 0) return;
             for (let i = 0; i < 2; i++) {
                 const a = rng() * Math.PI * 2;
@@ -2897,16 +2902,16 @@ export const buildCorals = (rng) => {
         }
     }
 
-    // Table coral: a broad, flat plate on a short stalk, its rim pale and growing
-    const table = new Geo();
-    {
-        table.cylinder([0, -0.05, 0], [0, 0.32, 0], 0.09, 0.06, 7, 2, () => [0.2, 0.17, 0.12, 1]);
-        const segs = 36;
-        const rings = 6;
+    // Table coral: a broad, flat plate on a short stalk, its rim pale and growing. The rings are
+    // where the plate's circles fall, out from the stalk, as fractions of its radius: the pale rim
+    // shades across the last of them, so a coarse plate keeps the last but one where the full
+    // plate has it.
+    const growTable = (stalk, segs, rings) => {
+        const table = new Geo();
+        table.cylinder([0, -0.05, 0], [0, 0.32, 0], 0.09, 0.06, stalk, 2, () => [0.2, 0.17, 0.12, 1]);
         for (const side of [1, -1]) {
             const first = table.count;
-            for (let r = 0; r <= rings; r++) {
-                const f = r / rings;
+            for (const f of rings) {
                 for (let s = 0; s <= segs; s++) {
                     const a = (s / segs) * Math.PI * 2;
                     const rim = 0.75 + 0.1 * Math.sin(a * 5 + 1.3) + 0.06 * Math.sin(a * 11);
@@ -2916,7 +2921,7 @@ export const buildCorals = (rng) => {
                     table.vertex([Math.cos(a) * radius, y, Math.sin(a) * radius], [0, side, 0], f, s / segs, c);
                 }
             }
-            for (let r = 0; r < rings; r++) {
+            for (let r = 0; r < rings.length - 1; r++) {
                 for (let s = 0; s < segs; s++) {
                     const i0 = first + r * (segs + 1) + s;
                     const i1 = i0 + segs + 1;
@@ -2925,10 +2930,12 @@ export const buildCorals = (rng) => {
                 }
             }
         }
-    }
+        return table;
+    };
 
     // Finger coral: a clump of stubby, round tipped columns
     const finger = new Geo();
+    const coarseFinger = new Geo();
     for (let i = 0; i < 13; i++) {
         const a = rng() * Math.PI * 2;
         const r = Math.sqrt(rng()) * 0.28;
@@ -2936,18 +2943,19 @@ export const buildCorals = (rng) => {
         const base = [Math.cos(a) * r, -0.05, Math.sin(a) * r];
         const top = add(base, [(rng() - 0.5) * 0.08, h, (rng() - 0.5) * 0.08]);
         const radius = 0.035 + rng() * 0.025;
-        finger.cylinder(base, top, radius, radius * 0.9, 6, 2, p => {
+        const colorAt = (p) => {
             const s = shadeAt(p[1], 0.35);
             return [0.6 * s, 0.44 * s, 0.3 * s, 1];
-        });
+        };
+        finger.cylinder(base, top, radius, radius * 0.9, 6, 2, colorAt);
         finger.sphere(top, [radius * 0.9, radius * 0.9, radius * 0.9], 6, 4, [0.76, 0.62, 0.5, 1]);
+        coarseFinger.cylinder(base, top, radius, radius * 0.9, 4, 1, colorAt);
+        coarseFinger.sphere(top, [radius * 0.9, radius * 0.9, radius * 0.9], 4, 2, [0.76, 0.62, 0.5, 1]);
     }
 
     // Boulder coral: a lumpy mound, slow growing and massive
-    const boulder = new Geo();
-    {
-        const segs = 28;
-        const rings = 12;
+    const growBoulder = (segs, rings) => {
+        const boulder = new Geo();
         for (let r = 0; r <= rings; r++) {
             const phi = (r / rings) * (Math.PI * 0.5 + 0.3);
             for (let s = 0; s <= segs; s++) {
@@ -2967,7 +2975,8 @@ export const buildCorals = (rng) => {
             }
         }
         boulder.smoothNormals();
-    }
+        return boulder;
+    };
 
     // A sea fan: two crossed, painted planes, standing up into the current
     const fan = new Geo();
@@ -2984,6 +2993,7 @@ export const buildCorals = (rng) => {
 
     // Soft coral: a bush of slender, swaying rods
     const soft = new Geo();
+    const coarseSoft = new Geo();
     for (let i = 0; i < 9; i++) {
         const a = rng() * Math.PI * 2;
         let p = [Math.cos(a) * 0.06, -0.05, Math.sin(a) * 0.06];
@@ -2992,10 +3002,12 @@ export const buildCorals = (rng) => {
         const len = 0.5 + rng() * 0.45;
         for (let s = 0; s < segs; s++) {
             const next = add(p, scale(dir, len / segs));
-            soft.cylinder(p, next, 0.022 * (1 - s / segs * 0.6), 0.022 * (1 - (s + 1) / segs * 0.6), 5, 1, (q) => {
+            const colorAt = (q) => {
                 const t = math.smoothstep(0, 1, q[1] / len);
                 return mix3([0.46, 0.27, 0.22], [0.68, 0.5, 0.42], t);
-            }, s === segs - 1);
+            };
+            soft.cylinder(p, next, 0.022 * (1 - s / segs * 0.6), 0.022 * (1 - (s + 1) / segs * 0.6), 5, 1, colorAt, s === segs - 1);
+            coarseSoft.cylinder(p, next, 0.022 * (1 - s / segs * 0.6), 0.022 * (1 - (s + 1) / segs * 0.6), 3, 1, colorAt, s === segs - 1);
             p = next;
             dir = normalize(add(dir, [(rng() - 0.5) * 0.3, 0, (rng() - 0.5) * 0.3]));
         }
@@ -3003,14 +3015,18 @@ export const buildCorals = (rng) => {
 
     // An anemone: a stout column crowned with a mop of tentacles, the clownfish's home
     const anemone = new Geo();
+    const coarseAnemone = new Geo();
     {
         anemone.cylinder([0, -0.05, 0], [0, 0.12, 0], 0.16, 0.18, 10, 1, () => [0.55, 0.4, 0.3, 1]);
+        coarseAnemone.cylinder([0, -0.05, 0], [0, 0.12, 0], 0.16, 0.18, 6, 1, () => [0.55, 0.4, 0.3, 1]);
         for (let i = 0; i < 46; i++) {
             const a = rng() * Math.PI * 2;
             const r = Math.sqrt(rng()) * 0.2;
             const base = [Math.cos(a) * r, 0.12, Math.sin(a) * r];
             const tip = add(base, [Math.cos(a) * (0.05 + r * 0.6), 0.12 + rng() * 0.08, Math.sin(a) * (0.05 + r * 0.6)]);
-            anemone.cylinder(base, tip, 0.014, 0.009, 4, 2, (p) => mix3([0.6, 0.55, 0.35], [0.85, 0.82, 0.55], math.smoothstep(0.12, 0.3, p[1])), true);
+            const colorAt = p => mix3([0.6, 0.55, 0.35], [0.85, 0.82, 0.55], math.smoothstep(0.12, 0.3, p[1]));
+            anemone.cylinder(base, tip, 0.014, 0.009, 4, 2, colorAt, true);
+            coarseAnemone.cylinder(base, tip, 0.014, 0.009, 3, 1, colorAt, true);
         }
     }
 
@@ -3040,7 +3056,10 @@ export const buildCorals = (rng) => {
         }
     }
 
-    return { brain, branching, table, finger, boulder, fan, soft, anemone, urchin, star };
+    return {
+        full: { brain: growBrain(28, 11), branching, table: growTable(7, 36, [0, 1, 2, 3, 4, 5, 6].map(r => r / 6)), finger, boulder: growBoulder(28, 12), fan, soft, anemone, urchin, star },
+        coarse: { brain: growBrain(14, 6), branching: coarseBranching, table: growTable(4, 18, [0, 0.5, 5 / 6, 1]), finger: coarseFinger, boulder: growBoulder(14, 6), soft: coarseSoft, anemone: coarseAnemone }
+    };
 };
 
 // ---------------------------------------------------------------------------------------------
