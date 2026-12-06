@@ -1919,24 +1919,19 @@ export const waterFragmentGLSL = /* glsl */ `
 
     ${cloudShadeGLSL}
 
-    vec3 islandDecodeSky(vec4 raw) {
-        vec3 color = raw.rgb * (-raw.a * 7.0 + 8.0);
-        return color * color;
-    }
-
-    vec2 islandSkyUv(vec2 uv, float level) {
-        float t = 1.0 / exp2(level);
-        float seam = 1.0 / 512.0;
-        return vec2(mix(seam, t - seam, uv.x), mix(1.0 - t + seam, 1.0 - t * 0.5 - seam, uv.y));
-    }
+    // The engine's own reads of an environment atlas: its RGBP decoding, its rectangle for each
+    // level of roughness, and its equirectangular mapping
+    #include "decodePS"
+    #include "envAtlasPS"
+    #include "sphericalPS"
 
     vec3 islandSky(vec3 dir, float level) {
         vec3 d = normalize(dir) * vec3(-1.0, 1.0, 1.0);
-        vec2 uv = vec2(atan(d.x, d.z), asin(clamp(d.y, -1.0, 1.0))) / vec2(6.2831853, 3.1415927) + 0.5;
-        uv.y = 1.0 - uv.y;
+        d.y = clamp(d.y, -1.0, 1.0);
+        vec2 uv = toSphericalUv(d);
         float il = floor(level);
-        vec3 a = islandDecodeSky(texture(islandSkyAtlas, islandSkyUv(uv, il)));
-        vec3 b = islandDecodeSky(texture(islandSkyAtlas, islandSkyUv(uv, il + 1.0)));
+        vec3 a = decodeRGBP(texture(islandSkyAtlas, mapRoughnessUv(uv, il)));
+        vec3 b = decodeRGBP(texture(islandSkyAtlas, mapRoughnessUv(uv, il + 1.0)));
         return mix(a, b, level - il);
     }
 

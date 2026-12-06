@@ -338,12 +338,6 @@ const normalize = (a) => {
 const distance = (a, b) => length(sub(a, b));
 const lerp = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 const mix3 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, 1];
-const smooth = (e0, e1, x) => {
-    const t = math.clamp((x - e0) / (e1 - e0), 0, 1);
-    return t * t * (3 - 2 * t);
-};
-
-export const vec = { add, sub, scale, dot, cross, length, normalize, distance, lerp };
 
 /**
  * Bakes ambient occlusion into geometry's vertices: how much of the sky each vertex sees past the
@@ -710,8 +704,8 @@ export const buildJetty = (heightAt) => {
     // Weathered timber: lighter where the sun bleaches it, green and dark below the tide line
     const weed = [0.32, 0.4, 0.22];
     const timber = (shade) => (p) => {
-        const wet = 1 - smooth(-0.15, 0.55, p[1]);
-        const deep = 1 - smooth(-1.5, -0.2, p[1]);
+        const wet = 1 - math.smoothstep(-0.15, 0.55, p[1]);
+        const deep = 1 - math.smoothstep(-1.5, -0.2, p[1]);
         const c = mix3([shade, shade * 0.96, shade * 0.9], weed, wet * 0.85);
         return mix3(c, [0.2, 0.26, 0.15], deep * 0.6);
     };
@@ -989,7 +983,7 @@ const station = (stations, key) => {
         const [k0, ...v0] = stations[i];
         const [k1, ...v1] = stations[i + 1];
         if (ascending ? key <= k1 : key >= k1) {
-            const f = smooth(0, 1, math.clamp((key - k0) / (k1 - k0), 0, 1));
+            const f = math.smoothstep(0, 1, math.clamp((key - k0) / (k1 - k0), 0, 1));
             return v0.map((v, j) => v + (v1[j] - v) * f);
         }
     }
@@ -1023,11 +1017,11 @@ const buildOutboard = (pivot, keel) => {
     // The lower parts' fouling: green weed and a pale crust, in blotches, thickest low down
     const foul = (base, p, depth) => {
         if (depth <= 0) return base;
-        const weed = smooth(-0.15, 0.25, noise(p[2] * 9 + p[0] * 7, p[1] * 9, 0, 41)) * depth;
-        const crust = smooth(0.1, 0.4, noise(p[2] * 14 - p[0] * 11, p[1] * 14, 0, 43)) * depth;
+        const weed = math.smoothstep(-0.15, 0.25, noise(p[2] * 9 + p[0] * 7, p[1] * 9, 0, 41)) * depth;
+        const crust = math.smoothstep(0.1, 0.4, noise(p[2] * 14 - p[0] * 11, p[1] * 14, 0, 43)) * depth;
         return mix3(mix3(base, OUTBOARD.algae, weed * 0.8), OUTBOARD.crust, crust * 0.55);
     };
-    const fouled = color => p => foul(color, p, smooth(plate + 0.2, plate - 0.05, p[1]));
+    const fouled = color => p => foul(color, p, math.smoothstep(plate + 0.2, plate - 0.05, p[1]));
 
     // The leg: the midsection under the lower cowl, narrowing into the leg proper, down past the
     // plate into the gearcase
@@ -1148,7 +1142,7 @@ const buildOutboard = (pivot, keel) => {
     for (let i = 0; i <= 16; i++) {
         const s = i / 16;
         const z = nose + (tail - nose) * s;
-        const r = s < 0.35 ? 0.053 * Math.sqrt(1 - Math.pow(1 - s / 0.35, 2)) : 0.053 - 0.017 * smooth(0.35, 1, s);
+        const r = s < 0.35 ? 0.053 * Math.sqrt(1 - Math.pow(1 - s / 0.35, 2)) : 0.053 - 0.017 * math.smoothstep(0.35, 1, s);
         torpedo.push(superRing([0, gear, z], X, Y, Math.max(r, 0.0005), Math.max(r, 0.0005), Math.max(r, 0.0005), 2, 20));
     }
     motor.loft(torpedo, fouled(OUTBOARD.leg));
@@ -1775,7 +1769,7 @@ export const buildPalm = (rng, shape) => {
     const joint = rings[1].along;
     const leaning = normalize(sub(spine[1], spine[0]));
     const footAt = (a) => {
-        const w = smooth(0, joint, a);
+        const w = math.smoothstep(0, joint, a);
         return { center: lerp([0, a, 0], scale(leaning, a), w), tangent: normalize(lerp([0, 1, 0], leaning, w)) };
     };
     if (!young) {
@@ -1788,7 +1782,7 @@ export const buildPalm = (rng, shape) => {
         const other = cross(side, tangent);
         // darker at the foot, where the sand and the spray reach it, and brown in its roots
         const g = 0.72 + 0.28 * Math.min(at / 1.4, 1);
-        const roots = (1 - smooth(0.15, 0.45, at)) * (young ? 0 : 0.8);
+        const roots = (1 - math.smoothstep(0.15, 0.45, at)) * (young ? 0 : 0.8);
         const color = mix3([g, g, g], [0.62, 0.52, 0.42], roots);
         const radius = radiusAt(s) + flare(at);
         for (let k = 0; k <= sides; k++) {
@@ -2133,7 +2127,7 @@ export const growTree = (rng, size, bush = false) => {
         // the trunk's own pale bark, a little darker low on their sides, where the litter lies
         // against them
         for (let v = 0; v < roots.count; v++) {
-            const shade = 0.75 + 0.25 * smooth(-0.2, 0.7, roots.normals[v * 3 + 1]);
+            const shade = 0.75 + 0.25 * math.smoothstep(-0.2, 0.7, roots.normals[v * 3 + 1]);
             roots.colors[v * 4] = shade;
             roots.colors[v * 4 + 1] = 0.97 * shade;
             roots.colors[v * 4 + 2] = 0.93 * shade;
@@ -2638,9 +2632,9 @@ export const buildDeadwood = (rng, log = false) => {
         const p = wood.positions.slice(v * 3, v * 3 + 3);
         const up = wood.normals[v * 3 + 1];
         const noise = 0.5 + 0.25 * (Math.sin(p[0] * 2.3 + patch[0]) + Math.sin(p[0] * 5.1 + p[2] * 3.7 + patch[1]));
-        const green = smooth(0, 0.6, up) * smooth(0.4, 0.65, noise) * (log ? 1 : 0.2);
-        const pale = smooth(0.55, 0.75, 0.5 + 0.5 * Math.sin(p[0] * 3.7 + up * 2 + patch[2])) * (1 - green) * 0.7;
-        const dark = (1 - 0.35 * smooth(0.1, -0.6, up)) * (0.5 + 0.5 * smooth(0, radius * 0.9, p[1]));
+        const green = math.smoothstep(0, 0.6, up) * math.smoothstep(0.4, 0.65, noise) * (log ? 1 : 0.2);
+        const pale = math.smoothstep(0.55, 0.75, 0.5 + 0.5 * Math.sin(p[0] * 3.7 + up * 2 + patch[2])) * (1 - green) * 0.7;
+        const dark = (1 - 0.35 * math.smoothstep(0.1, -0.6, up)) * (0.5 + 0.5 * math.smoothstep(0, radius * 0.9, p[1]));
         for (let c = 0; c < 3; c++) {
             const k = v * 4 + c;
             const bark = wood.colors[k] + (lichen[c] - wood.colors[k]) * pale;
@@ -2822,7 +2816,7 @@ export const paintFan = () => {
  * @returns {Record<string, Geo>} The geometries, by kind.
  */
 export const buildCorals = (rng) => {
-    const shadeAt = (y, top) => Math.min(1, 0.45 + 0.55 * smooth(0, top, y));
+    const shadeAt = (y, top) => Math.min(1, 0.45 + 0.55 * math.smoothstep(0, top, y));
 
     // Brain coral: a dome furrowed by meandering grooves
     const brain = new Geo();
@@ -2860,7 +2854,7 @@ export const buildCorals = (rng) => {
             const tipShade = depth === 0 ? 1 : 0;
             branching.cylinder(from, to, radius, radius * 0.75, 5, 1, (p) => {
                 const s = shadeAt(p[1], 0.5);
-                return mix3([0.64 * s, 0.44 * s, 0.28 * s], [0.85, 0.76, 0.66], tipShade * smooth(0, 1, distance(p, from) / length));
+                return mix3([0.64 * s, 0.44 * s, 0.28 * s], [0.85, 0.76, 0.66], tipShade * math.smoothstep(0, 1, distance(p, from) / length));
             }, depth === 0);
             if (depth === 0) return;
             for (let i = 0; i < 2; i++) {
@@ -2890,7 +2884,7 @@ export const buildCorals = (rng) => {
                     const rim = 0.75 + 0.1 * Math.sin(a * 5 + 1.3) + 0.06 * Math.sin(a * 11);
                     const radius = rim * f;
                     const y = 0.34 + 0.08 * f * f + (side > 0 ? 0.03 : -0.01) * (1 - f);
-                    const c = side > 0 ? mix3([0.55, 0.42, 0.26], [0.78, 0.68, 0.56], smooth(0.8, 1, f)) : [0.18, 0.15, 0.11, 1];
+                    const c = side > 0 ? mix3([0.55, 0.42, 0.26], [0.78, 0.68, 0.56], math.smoothstep(0.8, 1, f)) : [0.18, 0.15, 0.11, 1];
                     table.vertex([Math.cos(a) * radius, y, Math.sin(a) * radius], [0, side, 0], f, s / segs, c);
                 }
             }
@@ -2971,7 +2965,7 @@ export const buildCorals = (rng) => {
         for (let s = 0; s < segs; s++) {
             const next = add(p, scale(dir, len / segs));
             soft.cylinder(p, next, 0.022 * (1 - s / segs * 0.6), 0.022 * (1 - (s + 1) / segs * 0.6), 5, 1, (q) => {
-                const t = smooth(0, 1, q[1] / len);
+                const t = math.smoothstep(0, 1, q[1] / len);
                 return mix3([0.46, 0.27, 0.22], [0.68, 0.5, 0.42], t);
             }, s === segs - 1);
             p = next;
@@ -2988,7 +2982,7 @@ export const buildCorals = (rng) => {
             const r = Math.sqrt(rng()) * 0.2;
             const base = [Math.cos(a) * r, 0.12, Math.sin(a) * r];
             const tip = add(base, [Math.cos(a) * (0.05 + r * 0.6), 0.12 + rng() * 0.08, Math.sin(a) * (0.05 + r * 0.6)]);
-            anemone.cylinder(base, tip, 0.014, 0.009, 4, 2, (p) => mix3([0.6, 0.55, 0.35], [0.85, 0.82, 0.55], smooth(0.12, 0.3, p[1])), true);
+            anemone.cylinder(base, tip, 0.014, 0.009, 4, 2, (p) => mix3([0.6, 0.55, 0.35], [0.85, 0.82, 0.55], math.smoothstep(0.12, 0.3, p[1])), true);
         }
     }
 
@@ -3081,7 +3075,7 @@ export const buildFarIsland = (rng, { length, width, peak, spires = 4, sharp = 1
     // broken into saddles and teeth, most deeply high up, its peaks sharp and its saddles round
     const skyline = (x) => {
         const ax = Math.abs(x);
-        let h = Math.max(0.5 * Math.pow(1 - smooth(0.15, 0.95, ax), 0.8), 0.1 * (1 - smooth(0.7, 1.02, ax)));
+        let h = Math.max(0.5 * Math.pow(1 - math.smoothstep(0.15, 0.95, ax), 0.8), 0.1 * (1 - math.smoothstep(0.7, 1.02, ax)));
         for (const t of towers) {
             const d = x - t.x;
             const f = Math.max(1 - Math.abs(d) / (d < 0 ? t.wl : t.wr), 0);
@@ -3089,7 +3083,7 @@ export const buildFarIsland = (rng, { length, width, peak, spires = 4, sharp = 1
         }
         const saddles = ridged(x * 7 + 40, 0.5, 2) - 0.5;
         const teeth = ridged(x * 24 + 13, 2.5, 2) - 0.5;
-        const high = smooth(0.08, 0.45, h);
+        const high = math.smoothstep(0.08, 0.45, h);
         return h * (1 + (0.3 * saddles + 0.22 * teeth) * high) + 0.015 * noise(x * 90, 7.5, 0, seed + 5) * h;
     };
 
@@ -3102,11 +3096,11 @@ export const buildFarIsland = (rng, { length, width, peak, spires = 4, sharp = 1
         // that run down them, deepest partway down
         const flank = Math.pow(Math.max(1 - t, 0), 1.25);
         const rib = ridged(x * 13 + 7, t * 2.2, 2);
-        const gully = 1 - 0.32 * smooth(0.05, 0.3, t) * (1 - smooth(0.6, 1, t)) * (1 - rib);
+        const gully = 1 - 0.32 * math.smoothstep(0.05, 0.3, t) * (1 - math.smoothstep(0.6, 1, t)) * (1 - rib);
         // a narrow coastal plain at the foot, and below the shore the slope down into the sea
         const shore = Math.max(t, Math.abs(x) / 1.02);
-        const plain = 0.025 * (1 - smooth(0.8, 1, shore));
-        return peak * (skyline(x) * flank * gully + plain) - 80 * smooth(0.98, 1.12, shore);
+        const plain = 0.025 * (1 - math.smoothstep(0.8, 1, shore));
+        return peak * (skyline(x) * flank * gully + plain) - 80 * math.smoothstep(0.98, 1.12, shore);
     };
 
     const cellsX = 256;
@@ -3141,7 +3135,7 @@ export const buildFarIsland = (rng, { length, width, peak, spires = 4, sharp = 1
             const hz = heights[Math.min(j + 1, cellsZ) * nx + i] - heights[Math.max(j - 1, 0) * nx + i];
             normals.set(normalize([-hx / (2 * dx), 1, -hz / (2 * dz)]), k * 3);
             // bare rock where the faces are too steep for the forest to hold
-            const bare = smooth(0.3, 0.55, 1 - normals[k * 3 + 1]) * smooth(60, 200, h);
+            const bare = math.smoothstep(0.3, 0.55, 1 - normals[k * 3 + 1]) * math.smoothstep(60, 200, h);
             const shade = 0.9 + 0.2 * noise(i * 0.21, j * 0.21, 0, seed + 9);
             for (let c = 0; c < 3; c++) {
                 colors[k * 4 + c] = (forest[c] + (rock[c] - forest[c]) * bare) * shade;

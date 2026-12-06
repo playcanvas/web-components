@@ -115,7 +115,6 @@ import {
     sampleSea,
     setChunks,
     shoreRadius,
-    smoothstep,
     swashCycles,
     swashReach,
     waveFlow,
@@ -172,19 +171,17 @@ const linear = (() => {
  */
 const buildMesh = (device, geometry) => {
     const mesh = new Mesh(device);
-    mesh.setPositions(geometry.positions instanceof Float32Array ? geometry.positions : new Float32Array(geometry.positions));
+    mesh.setPositions(geometry.positions);
     if (geometry.normals) {
-        mesh.setNormals(geometry.normals instanceof Float32Array ? geometry.normals : new Float32Array(geometry.normals));
+        mesh.setNormals(geometry.normals);
     }
     if (geometry.uvs) {
-        mesh.setUvs(0, geometry.uvs instanceof Float32Array ? geometry.uvs : new Float32Array(geometry.uvs));
+        mesh.setUvs(0, geometry.uvs);
     }
     if (geometry.colors) {
-        mesh.setColors(geometry.colors instanceof Float32Array ? geometry.colors : new Float32Array(geometry.colors), 4);
+        mesh.setColors(geometry.colors);
     }
-    const count = geometry.positions.length / 3;
-    const indices = geometry.indices;
-    mesh.setIndices(count > 65535 ? (indices instanceof Uint32Array ? indices : new Uint32Array(indices)) : (indices instanceof Uint16Array ? indices : new Uint16Array(indices)));
+    mesh.setIndices(geometry.indices);
     mesh.update();
     return mesh;
 };
@@ -642,7 +639,7 @@ export class NoonLight extends Script {
         // softer, since nothing is close enough to need them sharp
         this._shadowNear ??= light.shadowDistance;
         const fromCenter = Math.hypot(eye.x, eye.y, eye.z);
-        light.shadowDistance = this._shadowNear + Math.max(fromCenter + 240 - this._shadowNear, 0) * smoothstep(260, 380, fromCenter);
+        light.shadowDistance = this._shadowNear + Math.max(fromCenter + 240 - this._shadowNear, 0) * math.smoothstep(260, 380, fromCenter);
         a.sunDirection[0] = toLight.x;
         a.sunDirection[1] = toLight.y;
         a.sunDirection[2] = toLight.z;
@@ -1290,15 +1287,15 @@ export class NoonReef extends Script {
             sampleSea(island, x, z, sea);
             const shore = sea[2];
             const cove = Math.acos(math.clamp((x * JETTY.dirX + z * JETTY.dirZ) / Math.hypot(x, z), -1, 1));
-            const shelf = (1 - Math.exp(-((cove / 0.32) ** 2))) * smoothstep(14, 30, shore) * smoothstep(2.4, 1.6, depth);
-            const flats = Math.max(smoothstep(55, 85, shore) * smoothstep(3.2, 1.6, depth), shelf);
-            const fore = smoothstep(0.35, 0.7, sea[0]) * smoothstep(0.2, 1.2, depth) * (1 - smoothstep(16, 30, depth));
-            const patchy = 0.45 + 0.55 * smoothstep(-0.25, 0.35, fbm(x / 23, z / 23, 3));
+            const shelf = (1 - Math.exp(-((cove / 0.32) ** 2))) * math.smoothstep(14, 30, shore) * math.smoothstep(2.4, 1.6, depth);
+            const flats = Math.max(math.smoothstep(55, 85, shore) * math.smoothstep(3.2, 1.6, depth), shelf);
+            const fore = math.smoothstep(0.35, 0.7, sea[0]) * math.smoothstep(0.2, 1.2, depth) * (1 - math.smoothstep(16, 30, depth));
+            const patchy = 0.45 + 0.55 * math.smoothstep(-0.25, 0.35, fbm(x / 23, z / 23, 3));
             // the coral heads are coral all over
             let head = 0;
             for (const b of BOMMIES) {
                 const d = Math.hypot(x - b.x, z - b.z) / b.radius;
-                if (d < 1.7) head = Math.max(head, 1 - smoothstep(1.1, 1.7, d));
+                if (d < 1.7) head = Math.max(head, 1 - math.smoothstep(1.1, 1.7, d));
             }
             const reef = Math.max(Math.max(flats, fore) * patchy, head * 0.95);
             let zone;
@@ -1857,10 +1854,10 @@ export class NoonVegetation extends Script {
             const inland = shoreRadius(angle) - r;
             const h = island.heightAt(x, z);
             island.normalAt(x, z, normal);
-            const edge = smoothstep(28, 55, inland);
+            const edge = math.smoothstep(28, 55, inland);
             // none on the mountain's walls, and fewer and smaller up high, where the wind and
             // the cloud stunt them
-            const high = smoothstep(70, 135, h);
+            const high = math.smoothstep(70, 135, h);
             if (rng() > edge * (1 - 0.3 * high) || h < 2.2 || h > 95 || normal[1] < 0.45 + 0.12 * high || !clearOfJetty(x, z) || tooClose(x, z, 2.2)) continue;
             const kind = Math.floor(rng() * treeKinds.length);
             const roll = rng();
@@ -1962,7 +1959,7 @@ export class NoonVegetation extends Script {
                 const [x, z] = onShore(angle, 14 + Math.pow(woodRng(), 1.2) * 160);
                 const h = island.heightAt(x, z);
                 island.normalAt(x, z, normal);
-                if (woodRng() > smoothstep(0.3, 0.8, coverAt(x, z)) || h < 2.2 || h > 90 || normal[1] < 0.72 || !clearOfJetty(x, z)) continue;
+                if (woodRng() > math.smoothstep(0.3, 0.8, coverAt(x, z)) || h < 2.2 || h > 90 || normal[1] < 0.72 || !clearOfJetty(x, z)) continue;
                 const k = Math.floor(woodRng() * kind.length);
                 const size = 0.85 + woodRng() * 0.3;
                 const length = kind[k].length * size;
@@ -2014,7 +2011,7 @@ export class NoonVegetation extends Script {
             const h = island.heightAt(x, z);
             island.normalAt(x, z, normal);
             // (grass wants the sun: none in the jungle's deep shade)
-            if (rng() > smoothstep(1.5, 2.6, h) * (1 - smoothstep(0.25, 0.7, coverAt(x, z))) || normal[1] < 0.7 || !clearOfJetty(x, z)) continue;
+            if (rng() > math.smoothstep(1.5, 2.6, h) * (1 - math.smoothstep(0.25, 0.7, coverAt(x, z))) || normal[1] < 0.7 || !clearOfJetty(x, z)) continue;
             const size = 0.8 + rng() * 0.8;
             tuftPlacements[Math.floor(rng() * tuftKinds.length)].push(new Mat4().setTRS(new Vec3(x, h - 0.03, z), new Quat().setFromEulerAngles(0, rng() * 360, 0), new Vec3(size, size * (0.8 + rng() * 0.5), size)));
             planted++;
@@ -2120,7 +2117,7 @@ export class NoonStrand extends Script {
             since += step;
             const cx = Math.cos(angle);
             const sz = Math.sin(angle);
-            const heavy = smoothstep(-0.3, 0.35, fbm(cx * 5.3 + 11.7, sz * 5.3 - 4.2, 2));
+            const heavy = math.smoothstep(-0.3, 0.35, fbm(cx * 5.3 + 11.7, sz * 5.3 - 4.2, 2));
             const clump = fbm(cx * r / 2.5 + 3.3, sz * r / 2.5 - 8.1, 2);
             const gap = clump < 0.35 - 0.75 * heavy;
             const line = inlandAt(angle, 0.47 + 0.07 * fbm(cx * 9 + 2.3, sz * 9 + 7.9, 2));
@@ -2160,7 +2157,7 @@ export class NoonStrand extends Script {
             since += step;
             const cx = Math.cos(angle);
             const sz = Math.sin(angle);
-            const heavy = smoothstep(-0.3, 0.35, fbm(cx * 5.3 + 14.7, sz * 5.3 - 4.2, 2));
+            const heavy = math.smoothstep(-0.3, 0.35, fbm(cx * 5.3 + 14.7, sz * 5.3 - 4.2, 2));
             if (rng() > 0.1 + 0.5 * heavy) continue;
             const line = 1.05 + 0.12 * fbm(cx * 7 - 3.1, sz * 7 + 1.7, 2);
             const [x, z] = onShore(angle, inlandAt(angle, line) + (rng() - 0.5) * 1.6);
@@ -2682,7 +2679,7 @@ export class NoonAudio extends Script {
         const eye = this.camera.getPosition();
         const r = Math.hypot(eye.x, eye.z);
         const toBeach = Math.abs(r - shoreRadius(Math.atan2(eye.z, eye.x)));
-        const near = 1 - smoothstep(8, 90, toBeach);
+        const near = 1 - math.smoothstep(8, 90, toBeach);
         const t = this.island.state.time;
         // each wave of the surge on the sand, along the stretch of beach nearest the eye: a rush
         // as it runs up, loud and then dying away as it stops, and a softer hiss as the backwash
@@ -2696,11 +2693,11 @@ export class NoonAudio extends Script {
             const p = cycles - wave;
             const run = p < SWASH.rise ?
                 Math.pow(1 - p / SWASH.rise, 1.5) :
-                0.3 * smoothstep(SWASH.rise, 1, p) * (1 - smoothstep(0.9, 1, p));
+                0.3 * math.smoothstep(SWASH.rise, 1, p) * (1 - math.smoothstep(0.9, 1, p));
             rush += (run * swashReach(wave, angle)) / SWASH.high / 3;
         }
         this.lap.gain.setTargetAtTime(near * (0.12 + 0.5 * rush), ctx.currentTime, 0.2);
-        this.wind.gain.setTargetAtTime(0.06 + 0.1 * smoothstep(0, 30, eye.y), ctx.currentTime, 0.5);
+        this.wind.gain.setTargetAtTime(0.06 + 0.1 * math.smoothstep(0, 30, eye.y), ctx.currentTime, 0.5);
         if (ctx.currentTime > this._nextBird) {
             const calls = 1 + Math.floor(Math.random() * 4);
             const base = 2200 + Math.random() * 1600;

@@ -5,6 +5,7 @@ import {
     FILTER_LINEAR_MIPMAP_LINEAR,
     FILTER_NEAREST,
     FILTER_NEAREST_MIPMAP_NEAREST,
+    FloatPacking,
     PIXELFORMAT_R16F,
     PIXELFORMAT_R8,
     PIXELFORMAT_RGBA16F,
@@ -208,19 +209,6 @@ const ridged = (x, z, octaves) => {
 };
 
 /**
- * Hermite interpolation between two edges: 0 below the first, 1 above the second.
- *
- * @param {number} edge0 - The lower edge.
- * @param {number} edge1 - The upper edge.
- * @param {number} x - The value.
- * @returns {number} The interpolant.
- */
-export const smoothstep = (edge0, edge1, x) => {
-    const t = math.clamp((x - edge0) / (edge1 - edge0), 0, 1);
-    return t * t * (3 - 2 * t);
-};
-
-/**
  * The smaller of two values, with the corner between them rounded off over k.
  *
  * @param {number} a - One value.
@@ -350,8 +338,8 @@ const lagoonPlan = (x, z) => {
     const u = r - reefRadius(angle);
     const open = 1 - Math.exp(-((angleBetween(angle, COVE_ANGLE) / 0.32) ** 2));
     const shelfEdge = 28 + 26 * (fbm(x / 90 + 2.2, z / 90 - 7.1, 2) * 0.5 + 0.5);
-    const basin = open * smoothstep(shelfEdge + 3, shelfEdge + 16, offshore) * (1 - smoothstep(-54, -40, u)) *
-        smoothstep(-0.05, 0.15, fbm(x / 110 + 5.3, z / 110 - 2.6, 3));
+    const basin = open * math.smoothstep(shelfEdge + 3, shelfEdge + 16, offshore) * (1 - math.smoothstep(-54, -40, u)) *
+        math.smoothstep(-0.05, 0.15, fbm(x / 110 + 5.3, z / 110 - 2.6, 3));
     return { open, shelfEdge, basin };
 };
 
@@ -472,8 +460,8 @@ export const landHeight = (x, z) => {
     if (inland >= 0) {
         // The beach rises to a low berm, and behind it the coastal plain rolls gently up to the
         // foot of the mountain
-        const beach = 1.9 * Math.pow(smoothstep(0, 26, inland), 0.85) + 0.25 * fbm(x / 23, z / 23, 2) * smoothstep(4, 20, inland);
-        const plain = smoothstep(16, 70, inland) * (1.5 + 2.5 * (fbm(x / 60 + 4.1, z / 60 - 2.7, 3) * 0.5 + 0.5));
+        const beach = 1.9 * Math.pow(math.smoothstep(0, 26, inland), 0.85) + 0.25 * fbm(x / 23, z / 23, 2) * math.smoothstep(4, 20, inland);
+        const plain = math.smoothstep(16, 70, inland) * (1.5 + 2.5 * (fbm(x / 60 + 4.1, z / 60 - 2.7, 3) * 0.5 + 0.5));
 
         // The mountain: the worn rim of an old volcano. A knife edged ridge runs north and south
         // through the summit, a crown of rock, and on to lower peaks; walls fall sheer from the
@@ -488,14 +476,14 @@ export const landHeight = (x, z) => {
         const crest = ridgeCrest(x, z);
         // (the gullies and valleys of one side of the ridge don't line up with the other's, and
         // die away past its ends)
-        const facing = smoothstep(-10, 10, crest.side);
-        const ends = 1 - smoothstep(0, 30, crest.beyond);
+        const facing = math.smoothstep(-10, 10, crest.side);
+        const ends = 1 - math.smoothstep(0, 30, crest.beyond);
         const fluteAt = (crest.along + 7 * fbm(x / 27 + 2.1, z / 27 - 4.4, 2)) / 23 + facing * 0.37;
-        const flute = Math.abs(Math.cos(Math.PI * fluteAt)) ** 0.6 * (0.6 + 0.4 * smoothstep(0, 10, crest.distance)) * ends;
-        const crown = 22 * smoothstep(122, 146, crest.height);
+        const flute = Math.abs(Math.cos(Math.PI * fluteAt)) ** 0.6 * (0.6 + 0.4 * math.smoothstep(0, 10, crest.distance)) * ends;
+        const crown = 22 * math.smoothstep(122, 146, crest.height);
         const wall = Math.max(crest.distance - crown, 0) + flute * 14;
         const rise = crest.height * (0.86 + 0.18 * ridges);
-        const walls = rise * 0.46 * (0.82 + 0.3 * crags) * (1 - smoothstep(0, 32, wall));
+        const walls = rise * 0.46 * (0.82 + 0.3 * crags) * (1 - math.smoothstep(0, 32, wall));
         // and below the walls, the flanks, steepest at their foot
         const flanks = rise * 0.54 * Math.exp(-Math.max(crest.distance - crown * 0.5 - 20, 0) / 70);
         const knife = walls + flanks;
@@ -505,15 +493,15 @@ export const landHeight = (x, z) => {
         const sz = z - 44;
         peak += 30 * Math.exp(-((sx * sx + sz * sz) / (54 * 54))) * (0.7 + 0.4 * ridges);
         const valleyAt = (crest.along + 20 * fbm(x / 70 - 3.3, z / 70 + 6.1, 2)) / 68 + facing * 0.45;
-        const valley = (1 - Math.abs(Math.sin(Math.PI * valleyAt))) * smoothstep(14, 44, crest.distance) * ends;
-        peak *= (1 - 0.28 * valley) * smoothstep(22, 95, inland);
+        const valley = (1 - Math.abs(Math.sin(Math.PI * valleyAt))) * math.smoothstep(14, 44, crest.distance) * ends;
+        peak *= (1 - 0.28 * valley) * math.smoothstep(22, 95, inland);
         // and the ground beneath the jungle is never level: hummocks and hollows, low banks, and
         // the beds of streams that run only after rain (no finer than the heightfield's 2 m
         // spacing can hold; the shaders add the rest)
         const hummocks = fbm(x / 13 + 7.7, z / 13 - 3.1, 2) * 0.8 + fbm(x / 31 - 2.2, z / 31 + 5.4, 3) * 1.6;
         const gullies = (1 - Math.abs(fbm(x / 47 + 1.9, z / 47 + 8.3, 3))) ** 6 * 2.2;
-        const relief = (hummocks * smoothstep(14, 46, inland) - gullies * smoothstep(34, 70, inland)) * (1 - smoothstep(60, 140, peak));
-        return beach + plain + peak + relief + fbm(x / 9, z / 9, 2) * 0.35 * smoothstep(30, 60, inland);
+        const relief = (hummocks * math.smoothstep(14, 46, inland) - gullies * math.smoothstep(34, 70, inland)) * (1 - math.smoothstep(60, 140, peak));
+        return beach + plain + peak + relief + fbm(x / 9, z / 9, 2) * 0.35 * math.smoothstep(30, 60, inland);
     }
 
     // The sea floor: the beach runs on down under the water to the shelf off it, and over the
@@ -522,7 +510,7 @@ export const landHeight = (x, z) => {
     const plan = lagoonPlan(x, z);
     let floorDepth = 3.1 + 0.9 * fbm(x / 70 - 6.2, z / 70 + 1.9, 3) + 0.25 * fbm(x / 13, z / 13, 2);
     const shelfDepth = 1.2 + 0.45 * fbm(x / 31 + 4.4, z / 31 + 0.7, 2);
-    floorDepth += (shelfDepth - floorDepth) * plan.open * (1 - smoothstep(plan.shelfEdge - 4, plan.shelfEdge + 8, offshore));
+    floorDepth += (shelfDepth - floorDepth) * plan.open * (1 - math.smoothstep(plan.shelfEdge - 4, plan.shelfEdge + 8, offshore));
     let h = -smin(offshore * 0.085, floorDepth, 1.2) - plan.basin * (3.5 + 2.5 * (fbm(x / 40 - 1.1, z / 40 + 3.3, 2) * 0.5 + 0.5));
 
     // The reef: a ridge whose crest comes up to within half a meter of the surface, with a gentle
@@ -534,20 +522,20 @@ export const landHeight = (x, z) => {
     // lattice of diamonds; the shaders add the finer lumps)
     const rough = fbm(x / 9, z / 9, 1);
     if (u < 0) {
-        const back = -0.45 - 3.7 * (1 - smoothstep(-44, -8, u)) - 20 * (1 - smoothstep(-58, -42, u)) + rough * 0.35;
+        const back = -0.45 - 3.7 * (1 - math.smoothstep(-44, -8, u)) - 20 * (1 - math.smoothstep(-58, -42, u)) + rough * 0.35;
         h = Math.max(h, back);
     } else {
-        const grooves = Math.sin(angle * reef / 3.5 + fbm(x / 40, z / 40, 2) * 3) * smoothstep(4, 22, u) * (1 - smoothstep(50, 90, u));
-        const fore = -0.45 - 30 * Math.pow(smoothstep(2, 30, u), 1.1) - 17 * smoothstep(26, 80, u);
-        h = fore + rough * 0.45 * (1 - smoothstep(30, 80, u)) + grooves * 1.6;
+        const grooves = Math.sin(angle * reef / 3.5 + fbm(x / 40, z / 40, 2) * 3) * math.smoothstep(4, 22, u) * (1 - math.smoothstep(50, 90, u));
+        const fore = -0.45 - 30 * Math.pow(math.smoothstep(2, 30, u), 1.1) - 17 * math.smoothstep(26, 80, u);
+        h = fore + rough * 0.45 * (1 - math.smoothstep(30, 80, u)) + grooves * 1.6;
     }
 
     // The channel the boat leaves the lagoon by: a gap through the reef, four meters deep
     const across = Math.abs(angleBetween(angle, CHANNEL_ANGLE)) * r;
-    const gap = 1 - smoothstep(13, 26, across);
+    const gap = 1 - math.smoothstep(13, 26, across);
     if (gap > 0 && u > -70 && u < 40) {
         const depth = -4.6 + fbm(x / 11, z / 11, 2) * 0.5;
-        const reach = smoothstep(-70, -45, u) * (1 - smoothstep(20, 40, u));
+        const reach = math.smoothstep(-70, -45, u) * (1 - math.smoothstep(20, 40, u));
         h = Math.min(h, h + (depth - h) * gap * reach);
     }
 
@@ -1109,9 +1097,9 @@ const swashShape = (p) => {
 export const waveHeight = (island, x, z, time) => {
     const sea = sampleSea(island, x, z, _sea);
     const depth = Math.max(sea[3], 0);
-    const swellAmp = sea[0] * smoothstep(0.2, 5, depth);
-    const chopAmp = (0.45 + 0.55 * sea[0]) * smoothstep(0, 1.6, depth);
-    const surgeAmp = (1 - smoothstep(14, 46, sea[2])) * smoothstep(-1.2, -0.6, sea[3]);
+    const swellAmp = sea[0] * math.smoothstep(0.2, 5, depth);
+    const chopAmp = (0.45 + 0.55 * sea[0]) * math.smoothstep(0, 1.6, depth);
+    const surgeAmp = (1 - math.smoothstep(14, 46, sea[2])) * math.smoothstep(-1.2, -0.6, sea[3]);
     let h = SEA_LEVEL;
     for (let i = 0; i < WAVES.length; i++) {
         const w = WAVES[i];
@@ -1143,9 +1131,9 @@ export const waveHeight = (island, x, z, time) => {
 export const waveFlow = (island, x, z, time, out) => {
     const sea = sampleSea(island, x, z, _sea);
     const depth = Math.max(sea[3], 0);
-    const swellAmp = sea[0] * smoothstep(0.2, 5, depth);
-    const chopAmp = (0.45 + 0.55 * sea[0]) * smoothstep(0, 1.6, depth);
-    const surgeAmp = (1 - smoothstep(14, 46, sea[2])) * smoothstep(-1.2, -0.6, sea[3]);
+    const swellAmp = sea[0] * math.smoothstep(0.2, 5, depth);
+    const chopAmp = (0.45 + 0.55 * sea[0]) * math.smoothstep(0, 1.6, depth);
+    const surgeAmp = (1 - math.smoothstep(14, 46, sea[2])) * math.smoothstep(-1.2, -0.6, sea[3]);
     let ux = 0;
     let uz = 0;
     for (let i = 0; i < WAVES.length; i++) {
@@ -1175,32 +1163,6 @@ export const waveFlow = (island, x, z, time, out) => {
 // ---------------------------------------------------------------------------------------------
 // Textures
 // ---------------------------------------------------------------------------------------------
-
-/**
- * Converts a number to the bits of a half precision float.
- *
- * @param {number} value - The number.
- * @returns {number} The half float.
- */
-const toHalf = (() => {
-    const f32 = new Float32Array(1);
-    const u32 = new Uint32Array(f32.buffer);
-    return (value) => {
-        f32[0] = value;
-        const x = u32[0];
-        const sign = (x >>> 16) & 0x8000;
-        let exp = ((x >>> 23) & 0xff) - 127 + 15;
-        const mantissa = x & 0x7fffff;
-        if (exp <= 0) {
-            return sign;
-        }
-        if (exp >= 31) {
-            return sign | 0x7c00;
-        }
-        exp = exp << 10;
-        return sign | exp | (mantissa >>> 13);
-    };
-})();
 
 /**
  * Tiling noise: four independent channels of fractal noise that repeat seamlessly.
@@ -1491,7 +1453,7 @@ export const getIsland = (app) => {
 
     const halfHeights = new Uint16Array(n * n);
     for (let i = 0; i < n * n; i++) {
-        halfHeights[i] = toHalf(heights[i]);
+        halfHeights[i] = FloatPacking.float2Half(heights[i]);
     }
     const heightMap = new Texture(device, {
         name: 'island-heights',
@@ -1521,10 +1483,10 @@ export const getIsland = (app) => {
             const angle = Math.atan2(z, x);
             const u = r - reefRadius(angle);
             const across = Math.abs(angleBetween(angle, CHANNEL_ANGLE)) * r;
-            const gap = 1 - smoothstep(13, 30, across);
+            const gap = 1 - math.smoothstep(13, 30, across);
             // the swell, all of it outside the reef, a little leaking through the channel
-            let swell = smoothstep(-30, 12, u);
-            swell = Math.max(swell, gap * 0.35 * smoothstep(-80, 0, u));
+            let swell = math.smoothstep(-30, 12, u);
+            swell = Math.max(swell, gap * 0.35 * math.smoothstep(-80, 0, u));
             swell = 0.05 + 0.95 * swell;
             const shore = math.clamp(r - shoreRadius(angle), -SHORE_OFFSET, 255 - SHORE_OFFSET);
             const k = (j * sn + i) * 4;
@@ -1700,7 +1662,7 @@ export const paintCanopy = (island, crowns) => {
         for (let j = j0; j <= j1; j++) {
             for (let i = i0; i <= i1; i++) {
                 const d = Math.hypot(origin + (i + 0.5) * texel - c.x, origin + (j + 0.5) * texel - c.z) / c.radius;
-                const w = 1 - smoothstep(0.4, 1.4, d);
+                const w = 1 - math.smoothstep(0.4, 1.4, d);
                 if (w <= 0) continue;
                 const k = j * n + i;
                 cover[k] = 1 - (1 - cover[k]) * (1 - (c.density ?? 0.75) * w);
@@ -1767,7 +1729,7 @@ export const paintWrackLine = (island, marks) => {
         for (let j = j0; j <= j1; j++) {
             for (let i = i0; i <= i1; i++) {
                 const d = Math.hypot(origin + (i + 0.5) * texel - m.x, origin + (j + 0.5) * texel - m.z);
-                const w = m.strength * (1 - smoothstep(m.radius * 0.4, reach, d));
+                const w = m.strength * (1 - math.smoothstep(m.radius * 0.4, reach, d));
                 const k = j * n + i;
                 if (w > 0) cover[k] = 1 - (1 - cover[k]) * (1 - w);
             }
@@ -1952,7 +1914,7 @@ export const paintMirror = (island, device) => {
         }
     }
     radius += texel;
-    const halves = values => Uint16Array.from(values, toHalf);
+    const halves = values => Uint16Array.from(values, FloatPacking.float2Half);
     const topLevels = [halves(tops)];
     for (let size = n; size > 1; size /= 2) {
         const half = size / 2;
