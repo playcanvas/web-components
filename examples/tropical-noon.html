@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+        <title>PlayCanvas Web Components - Tropical Noon</title>
+        <script type="importmap">
+            {
+                "imports": {
+                    "@playcanvas/web-components": "../dist/pwc.mjs",
+                    "playcanvas": "../node_modules/playcanvas/build/playcanvas.mjs"
+                }
+            }
+        </script>
+        <script type="module" src="../dist/pwc.mjs"></script>
+        <link rel="stylesheet" href="css/example.css">
+        <style>
+            pc-app {
+                --pc-loading-bar-color: #5fe1d4;
+                --pc-loading-bar-background: rgba(95, 225, 212, 0.14);
+            }
+
+            /* A small card of sea glass in the corner: what the place is, and how to look around */
+            .noon-panel {
+                position: absolute;
+                left: max(16px, env(safe-area-inset-left));
+                bottom: max(16px, env(safe-area-inset-bottom));
+                box-sizing: border-box;
+                width: min(330px, calc(100vw - 32px));
+                padding: 13px 16px 12px;
+                background: linear-gradient(180deg, rgba(8, 44, 52, 0.55), rgba(4, 22, 30, 0.72));
+                border: 1px solid rgba(95, 225, 212, 0.26);
+                border-radius: 14px;
+                backdrop-filter: blur(14px);
+                -webkit-backdrop-filter: blur(14px);
+                color: #f6ecd6;
+                font: 400 13px/1.45 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+            }
+
+            .noon-panel h1 {
+                margin: 0 0 4px;
+                font: 400 20px/1.1 'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, serif;
+                color: #fff4dc;
+            }
+
+            .noon-panel p {
+                margin: 0;
+                color: rgba(246, 236, 214, 0.7);
+            }
+
+            .noon-panel kbd {
+                font: inherit;
+                color: #5fe1d4;
+            }
+
+            /* ?hud=0 hides the card, for recordings and screenshots */
+            .hud-off .noon-panel {
+                display: none;
+            }
+        </style>
+    </head>
+    <body>
+        <pc-app backend="webgl2" max-pixel-ratio="2">
+            <pc-asset src="../node_modules/playcanvas/scripts/esm/camera-frame.mjs"></pc-asset>
+            <pc-asset src="../node_modules/playcanvas/scripts/esm/dynamic-sky.mjs"></pc-asset>
+            <pc-asset src="../node_modules/playcanvas/scripts/esm/camera-controls.mjs"></pc-asset>
+            <pc-asset src="assets/scripts/tropical-noon.mjs"></pc-asset>
+            <pc-scene>
+                <!-- The camera. Its camera frame keeps a capture of the scene for the water to
+                     bend the view of, smooths the fronds' edges with 4x multisampling, and draws
+                     the engine's dynamic sky: the atmosphere at noon, the trade wind's cumulus,
+                     the sun's light kept in step with it, the scene's lighting from the sky, and
+                     the haze that fades the distance into it. -->
+                <pc-entity name="camera">
+                    <pc-camera fov="50" near-clip="0.1" far-clip="30000"></pc-camera>
+                    <pc-script>
+                        <pc-script-instance name="cameraControls" move-speed="8" move-fast-speed="24" move-slow-speed="2" zoom-range="1 400"></pc-script-instance>
+                        <pc-script-instance name="cameraFrame" attributes='{
+                            "rendering": { "toneMapping": "aces", "renderFormat": "rg11b10", "renderFormatFallback0": "rgba16", "samples": 4, "sceneColorMap": true },
+                            "bloom": { "enabled": true, "intensity": 0.008, "blurLevel": 8 }
+                        }'></pc-script-instance>
+                        <pc-script-instance name="dynamicSkyEffect" attributes='{
+                            "sun": { "azimuth": 340, "elevation": 70, "light": "entity:sun", "sunIntensity": 7 },
+                            "day": { "turbidity": 2.0, "rayleigh": 2.0, "mieCoefficient": 0.004, "luminance": 0.55 },
+                            "clouds": { "type": "volumetric", "coverage": 0.3, "softness": 0.55, "brightness": 0.8, "size": 6000, "height": 1100, "thickness": 1400, "windSpeed": 6, "windDirection": 255, "quality": 0.5, "resolution": 0.5 },
+                            "lighting": { "resolution": "256", "atlasSize": "512" }
+                        }'></pc-script-instance>
+                        <pc-script-instance name="noonView"></pc-script-instance>
+                    </pc-script>
+                </pc-entity>
+
+                <!-- The sun's light, which the dynamic sky points and colors -->
+                <pc-entity name="sun">
+                    <pc-light type="directional" intensity="7" cast-shadows shadow-resolution="2048" num-cascades="4" cascade-distribution="0.8" shadow-distance="180"
+                              shadow-bias="0.3" normal-offset-bias="0.2" shadow-type="pcf5-32f"></pc-light>
+                </pc-entity>
+
+                <!-- The light, the air and the sea, for every shader on the island -->
+                <pc-entity name="light">
+                    <pc-script>
+                        <pc-script-instance name="noonLight" sun="entity:sun" camera="entity:camera" exposure="0.22" sky-light="0.4" leaf-light="0.3" ground-light="0.35" haze-density="0.00015" haze-height="250"></pc-script-instance>
+                    </pc-script>
+                </pc-entity>
+
+                <!-- The land and the sea floor, the sea over them, and the reef in it -->
+                <pc-entity name="terrain">
+                    <pc-script>
+                        <pc-script-instance name="noonTerrain"></pc-script-instance>
+                    </pc-script>
+                </pc-entity>
+                <pc-entity name="water">
+                    <pc-script>
+                        <pc-script-instance name="noonWater" camera="entity:camera"></pc-script-instance>
+                    </pc-script>
+                </pc-entity>
+                <pc-entity name="reef">
+                    <pc-script>
+                        <pc-script-instance name="noonReef" camera="entity:camera"></pc-script-instance>
+                    </pc-script>
+                </pc-entity>
+
+                <!-- High islands far out on the horizon, faded by the haze -->
+                <pc-entity name="far-islands">
+                    <pc-script>
+                        <pc-script-instance name="noonFarIslands"></pc-script-instance>
+                    </pc-script>
+                </pc-entity>
+
+                <!-- Palms along the beaches, the jungle on the mountain, bushes between -->
+                <pc-entity name="plants">
+                    <pc-script>
+                        <pc-script-instance name="noonVegetation"></pc-script-instance>
+                    </pc-script>
+                </pc-entity>
+
+                <!-- The wrack line, driftwood, and coconuts and fronds under the palms -->
+                <pc-entity name="strand">
+                    <pc-script>
+                        <pc-script-instance name="noonStrand"></pc-script-instance>
+                    </pc-script>
+                </pc-entity>
+
+                <!-- The jetty, and the boat moored at its head -->
+                <pc-entity name="jetty">
+                    <pc-script>
+                        <pc-script-instance name="noonJetty"></pc-script-instance>
+                    </pc-script>
+                </pc-entity>
+                <pc-entity name="boat">
+                    <pc-script>
+                        <pc-script-instance name="noonBoat"></pc-script-instance>
+                    </pc-script>
+                </pc-entity>
+
+                <!-- The surf, the breeze and the birds, from the first click or key press -->
+                <pc-entity name="ambience">
+                    <pc-script>
+                        <pc-script-instance name="noonAudio" camera="entity:camera"></pc-script-instance>
+                    </pc-script>
+                </pc-entity>
+            </pc-scene>
+        </pc-app>
+        <div class="noon-panel example-panel">
+            <h1>Tropical Noon</h1>
+            <p>Drag to look, <kbd>W A S D</kbd> to move, <kbd>1</kbd>&ndash;<kbd>6</kbd> for the viewpoints.</p>
+        </div>
+        <script type="module">
+            if (new URLSearchParams(window.location.search).get('hud') === '0') {
+                document.body.classList.add('hud-off');
+            }
+        </script>
+        <script type="module" src="js/example.mjs"></script>
+    </body>
+</html>
