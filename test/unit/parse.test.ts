@@ -65,6 +65,9 @@ describe('parse', () => {
             // Whitespace around each name is trimmed
             ['enemy, flying ,boss', ['enemy', 'flying', 'boss']],
             ['  enemy  ', ['enemy']],
+            // Only a comma separates: the engine takes any string as a tag, spaces included
+            ['enemy flying', ['enemy flying']],
+            ['enemy flying, boss', ['enemy flying', 'boss']],
             // Empty names are discarded, so a trailing comma or a doubled separator does not
             // produce a blank tag. This is what makes the two call sites in entity.ts agree.
             ['enemy,', ['enemy']],

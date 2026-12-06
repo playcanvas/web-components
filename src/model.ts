@@ -139,7 +139,8 @@ const formatHierarchy = (root: HierarchyNode, counts: ReadonlyMap<string, number
  * @attribute {string} position - The position of the model.
  * @attribute {string} rotation - The rotation of the model.
  * @attribute {string} scale - The scale of the model.
- * @attribute {string} tags - The tags of the model.
+ * @attribute {string} tags - The tags of the model, separated by commas, as in `enemy, flying`.
+ * Spaces around a tag are trimmed and spaces within one are kept, so `enemy flying` is one tag.
  * @attribute {string} onpointerover - Script to run when the pointer moves onto the model, or onto
  * an entity below it.
  * @attribute {string} onpointerenter - Script to run when the pointer moves onto the model or an

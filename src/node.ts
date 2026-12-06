@@ -185,7 +185,8 @@ const levenshtein = (a: string, b: string): number => {
  * @attribute {string} rotation - Overrides the node's local rotation (Euler angles), as an
  * "x y z" triple.
  * @attribute {string} scale - Overrides the node's local scale, as an "x y z" triple.
- * @attribute {string} tags - Overrides the node's tags, separated by spaces or commas.
+ * @attribute {string} tags - Overrides the node's tags, separated by commas, as in `enemy, flying`.
+ * Spaces around a tag are trimmed and spaces within one are kept, so `enemy flying` is one tag.
  * @attribute {string} material-overrides - Overrides material assignments on the bound node's
  * render component, as a JSON object from selector to `pc-material` id — for example
  * `{"name:CarPaint": "candy-red", "index:7": "smoked-glass"}`. A `name:X` key selects every mesh
@@ -921,7 +922,8 @@ class NodeElement extends EntityBaseElement {
     }
 
     /**
-     * Sets the tags override. `null` clears it, restoring the authored tags.
+     * Sets the tags override. `null` clears it, restoring the authored tags. The `tags` attribute
+     * lists them separated by commas, as in `enemy, flying`.
      * @param value - The tags, or `null`.
      */
     set tags(value: string[] | null) {

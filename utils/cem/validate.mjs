@@ -248,6 +248,14 @@ if (manifest) {
     check((attribute('pc-light', 'shape')?.description ?? '').includes('area-light-luts'),
         `pc-light[shape] does not mention 'area-light-luts': ${JSON.stringify(attribute('pc-light', 'shape')?.description)}`);
 
+    // Tags are separated by commas only, since a tag can contain spaces. pc-node's tooltip used to
+    // say spaces or commas.
+    for (const tag of ['pc-entity', 'pc-model', 'pc-node']) {
+        const description = attribute(tag, 'tags')?.description ?? '';
+        check(description.includes('separated by commas') && !/spaces or commas/.test(description),
+            `${tag}[tags] does not say tags are separated by commas: ${JSON.stringify(description)}`);
+    }
+
     // Enums of engine constants for a light's cookie, falloff and shadow updates, and a camera's
     // aspect ratio
     expectEnum('pc-light', 'cookie-channel', 5, 'rgb');
