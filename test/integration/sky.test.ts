@@ -59,6 +59,26 @@ describe('<pc-sky>', () => {
         expect(uncaught.seen).toEqual([]);
     });
 
+    it('applies the luminance authored in markup when it generates the skybox', async () => {
+        const { app, get } = await bootApp(
+            `${SKY_ASSETS}<pc-scene physical-units><pc-sky asset="sky-a" luminance="20000"></pc-sky></pc-scene>`
+        );
+        const sky = get<SkyElement>('pc-sky');
+        const assetA = get<AssetElement>('pc-asset[id="sky-a"]').asset!;
+
+        await settleTask();
+        finishTextureLoad(assetA, app);
+        expect(app.scene.physicalUnits).toBe(true);
+        expect(app.scene.skyboxLuminance, 'with the authored luminance').toBe(20000);
+
+        sky.setAttribute('luminance', '5000');
+        expect(app.scene.skyboxLuminance, 'and a later change applies directly').toBe(5000);
+
+        sky.removeAttribute('luminance');
+        expect(app.scene.skyboxLuminance, 'and removal restores the engine default').toBe(0);
+        expect(uncaught.seen).toEqual([]);
+    });
+
     it('generates the skybox only from the newest asset when a superseded load settles later', async () => {
         const { app, get } = await bootApp(`${SKY_ASSETS}<pc-scene><pc-sky asset="sky-a"></pc-sky></pc-scene>`);
         const sky = get<SkyElement>('pc-sky');

@@ -1,9 +1,13 @@
-import type { LightComponent } from 'playcanvas';
+import type { AppBase, Asset, LightComponent } from 'playcanvas';
 import {
+    BLUR_BOX,
+    BLUR_GAUSSIAN,
     BoundingBox,
     Color,
     Entity,
     LAYERID_WORLD,
+    LIGHTFALLOFF_INVERSESQUARED,
+    LIGHTFALLOFF_LINEAR,
     LIGHTSHAPE_DISK,
     LIGHTSHAPE_PUNCTUAL,
     LIGHTSHAPE_RECT,
@@ -11,10 +15,15 @@ import {
     SHADOW_PCF1_32F,
     SHADOW_PCF3_32F,
     SHADOW_VSM_16F,
+    SHADOWUPDATE_NONE,
+    SHADOWUPDATE_REALTIME,
+    Texture,
+    Vec2,
     Vec3
 } from 'playcanvas';
 import { describe, expect, it } from 'vitest';
 
+import type { AssetElement } from '../../../src/asset';
 import type { LightComponentElement } from '../../../src/components/light-component';
 import { bootApp } from '../../helpers/app';
 import { useGuard } from '../../helpers/guard';
@@ -34,12 +43,22 @@ const engineValue = (component: LightComponent, property: string) =>
  * which is what `matches a light the engine built itself` below now holds them to.
  */
 const cases: [attribute: string, property: string, value: string, expected: unknown, restored: unknown][] = [
+    ['affect-specularity', 'affectSpecularity', 'false', false, true],
     ['cascade-blend', 'cascadeBlend', '0.1', 0.1, 0],
     ['cascade-distribution', 'cascadeDistribution', '0.7', 0.7, 0.5],
     ['cast-shadows', 'castShadows', '', true, false],
     ['color', 'color', '1 0 0', new Color(1, 0, 0), new Color(1, 1, 1)],
+    ['cookie-angle', 'cookieAngle', '30', 30, 0],
+    // The engine keeps one channel as that channel three times over
+    ['cookie-channel', 'cookieChannel', 'r', 'rrr', 'rgb'],
+    ['cookie-falloff', 'cookieFalloff', 'false', false, true],
+    ['cookie-intensity', 'cookieIntensity', '0.5', 0.5, 1],
+    ['cookie-offset', 'cookieOffset', '0.25 0.5', new Vec2(0.25, 0.5), null],
+    ['cookie-scale', 'cookieScale', '2 3', new Vec2(2, 3), null],
+    ['falloff-mode', 'falloffMode', 'inverse-squared', LIGHTFALLOFF_INVERSESQUARED, LIGHTFALLOFF_LINEAR],
     ['inner-cone-angle', 'innerConeAngle', '20', 20, 40],
     ['intensity', 'intensity', '2', 2, 1],
+    ['luminance', 'luminance', '800', 800, 0],
     ['normal-offset-bias', 'normalOffsetBias', '0.1', 0.1, 0],
     ['num-cascades', 'numCascades', '4', 4, 1],
     ['outer-cone-angle', 'outerConeAngle', '30', 30, 45],
@@ -54,12 +73,33 @@ const cases: [attribute: string, property: string, value: string, expected: unkn
     ['shadow-resolution', 'shadowResolution', '2048', 2048, 1024],
     ['shadow-samples', 'shadowSamples', '8', 8, 16],
     ['shadow-type', 'shadowType', 'pcf1-32f', SHADOW_PCF1_32F, SHADOW_PCF3_32F],
+    // Not this-frame, which the engine switches to none once it has rendered the shadow
+    ['shadow-update-mode', 'shadowUpdateMode', 'none', SHADOWUPDATE_NONE, SHADOWUPDATE_REALTIME],
     ['shape', 'shape', 'rect', LIGHTSHAPE_RECT, LIGHTSHAPE_PUNCTUAL],
     ['type', 'type', 'omni', 'omni', 'directional'],
     ['volumetric-scattering', 'volumetricScattering', '0.5', 0.5, 1],
     ['vsm-bias', 'vsmBias', '0.01', 0.01, 0.0025],
+    ['vsm-blur-mode', 'vsmBlurMode', 'box', BLUR_BOX, BLUR_GAUSSIAN],
     ['vsm-blur-size', 'vsmBlurSize', '5', 5, 11]
 ];
+
+/** A lazy texture for a cookie. jsdom never completes image loads, so a test completes it by hand. */
+const COOKIE_ASSET = '<pc-asset id="cookie" src="cookie.png" lazy></pc-asset>';
+
+/**
+ * Completes a texture asset's load by hand, firing its real `load` event.
+ *
+ * @param asset - The pending texture asset.
+ * @param app - The booted application, for its graphics device.
+ * @returns The texture the asset now holds.
+ */
+const finishTextureLoad = (asset: Asset, app: AppBase) => {
+    const texture = new Texture(app.graphicsDevice, { width: 4, height: 4 });
+    asset.resource = texture;
+    asset.loaded = true;
+    asset.fire('load', asset);
+    return texture;
+};
 
 describe('<pc-light>', () => {
     const { warnings } = useGuard();
@@ -106,6 +146,40 @@ describe('<pc-light>', () => {
 
             element.removeAttribute('enabled');
             expect(world.hasLight(element.component!.light), 'lighting once enabled').toBe(true);
+        });
+    });
+
+    describe('[cookie-asset]', () => {
+        it('projects the texture of the asset it names once it loads', async () => {
+            const { app, get } = await bootApp(`${COOKIE_ASSET}${scene('type="spot" cookie-asset="cookie"')}`);
+            const component = get<LightComponentElement>('pc-light').component!;
+            const asset = get<AssetElement>('pc-asset').asset!;
+
+            expect(component.cookieAsset, 'the engine is given the asset').toBe(asset.id);
+            expect(component.cookie, 'and has no texture until it loads').toBeNull();
+
+            const texture = finishTextureLoad(asset, app);
+            expect(component.cookie).toBe(texture);
+        });
+
+        it('takes a cookie written after boot, and drops it when the attribute is removed', async () => {
+            const { app, get } = await bootApp(`${COOKIE_ASSET}${scene('type="spot"')}`);
+            const light = get<LightComponentElement>('pc-light');
+            const asset = get<AssetElement>('pc-asset').asset!;
+
+            light.setAttribute('cookie-asset', 'cookie');
+            const texture = finishTextureLoad(asset, app);
+            expect(light.component!.cookie).toBe(texture);
+
+            light.removeAttribute('cookie-asset');
+            expect(light.component!.cookieAsset).toBeNull();
+            expect(light.component!.cookie).toBeNull();
+        });
+
+        it('gives the engine no cookie for an id that names no asset', async () => {
+            const { get } = await bootApp(scene('type="spot" cookie-asset="missing"'));
+
+            expect(get<LightComponentElement>('pc-light').component!.cookieAsset).toBeNull();
         });
     });
 

@@ -2,7 +2,7 @@ import type { AppBase, Scene } from 'playcanvas';
 import { Color, Vec3 } from 'playcanvas';
 
 import { AsyncElement } from './async-element';
-import { applyAttribute, attr, attributeNames, defineAttributes } from './attributes';
+import { applyAttribute, attr, attributeNames, defineAttributes, engineData } from './attributes';
 import type { OpacityDither } from './material';
 import { parseBool, parseColor, parseEnum, parseNumber, parseVec3 } from './parse';
 import { ListenerRegistry } from './pointer-events';
@@ -30,7 +30,8 @@ const gsplatDithers: Exclude<OpacityDither, 'none'>[] = [
  * delegated listener for the whole scene: read `event.target` to find the entity element hit.
  *
  * @elementSummary The `<pc-scene>` element holds the entity hierarchy the application renders,
- * along with scene-wide fog, exposure, Gaussian splat, clustered lighting and gravity settings.
+ * along with scene-wide fog, exposure, physical units, Gaussian splat, clustered lighting and
+ * gravity settings.
  * Must be a direct child of `<pc-app>`.
  *
  * @category Application
@@ -41,6 +42,14 @@ class SceneElement extends AsyncElement {
      * the scene is using physical units. Defaults to 1.
      */
     declare exposure: number;
+
+    /**
+     * Whether the scene is lit and exposed in physical units: lights by their `luminance` in
+     * lumens in place of their `intensity`, the sky by its `luminance`, and each camera by its
+     * `aperture`, `shutter` and `sensitivity` in place of the scene's `exposure`. Defaults to
+     * false.
+     */
+    declare physicalUnits: boolean;
 
     /**
      * The fog type of the scene.
@@ -101,6 +110,11 @@ class SceneElement extends AsyncElement {
      * The gravity of the scene.
      */
     private _gravity = new Vec3(0, -9.81, 0);
+
+    /**
+     * Whether clustered lighting draws light cookies.
+     */
+    private _lightingCookiesEnabled = false;
 
     /**
      * The maximum number of lights clustered lighting uses in a frame.
@@ -246,7 +260,7 @@ class SceneElement extends AsyncElement {
 
     private _updateSceneSettings() {
         if (this._scene) {
-            this._scene.exposure = this.exposure;
+            Object.assign(this._scene, engineData(this));
 
             this._scene.fog.type = this._fog;
             this._scene.fog.color = this._fogColor;
@@ -261,6 +275,7 @@ class SceneElement extends AsyncElement {
             this._scene.gsplat.useFog = this._gsplatUseFog;
             this._scene.gsplat.useTonemap = this._gsplatUseTonemap;
 
+            this._scene.lighting.cookiesEnabled = this._lightingCookiesEnabled;
             this._scene.lighting.maxLights = this._lightingMaxLights;
 
             this._applyGravity(this._gravity);
@@ -523,6 +538,28 @@ class SceneElement extends AsyncElement {
     }
 
     /**
+     * Sets whether clustered lighting, which is the default, draws the cookies of `<pc-light>`
+     * elements that have a `cookie-asset`. They are left out until it is set, since drawing them
+     * takes a texture atlas the lights' cookies are copied to. Defaults to false.
+     * @param value - Whether light cookies are drawn.
+     */
+    set lightingCookiesEnabled(value: boolean) {
+        this._lightingCookiesEnabled = value;
+        if (this.scene) {
+            this.scene.lighting.cookiesEnabled = value;
+        }
+    }
+
+    /**
+     * Gets whether clustered lighting, which is the default, draws the cookies of `<pc-light>`
+     * elements that have a `cookie-asset`.
+     * @returns Whether light cookies are drawn.
+     */
+    get lightingCookiesEnabled() {
+        return this._lightingCookiesEnabled;
+    }
+
+    /**
      * Sets the maximum number of lights clustered lighting uses in a frame, from 1 to 65535;
      * lights over the limit are ignored with a warning. Values above 255 double the memory of
      * the light grid. Defaults to 255.
@@ -558,6 +595,7 @@ class SceneElement extends AsyncElement {
             'gsplat-use-fog',
             'gsplat-use-tonemap',
             'gravity',
+            'lighting-cookies-enabled',
             'lighting-max-lights'
         ];
     }
@@ -602,6 +640,9 @@ class SceneElement extends AsyncElement {
             case 'gravity':
                 this.gravity = parseVec3(newValue, new Vec3(0, -9.81, 0), name);
                 break;
+            case 'lighting-cookies-enabled':
+                this.lightingCookiesEnabled = parseBool(newValue, false);
+                break;
             case 'lighting-max-lights':
                 this.lightingMaxLights = parseNumber(newValue, 255, name);
                 break;
@@ -611,7 +652,8 @@ class SceneElement extends AsyncElement {
 }
 
 defineAttributes(SceneElement, 'scene', {
-    exposure: attr.number(1)
+    exposure: attr.number(1),
+    physicalUnits: attr.bool(false)
 });
 
 globalThis.customElements?.define('pc-scene', SceneElement);

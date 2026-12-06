@@ -4,7 +4,7 @@ import { EnvLighting, Quat, Vec3 } from 'playcanvas';
 import type { AppElement } from './app';
 import { AssetBinding, useAsset } from './asset-binding';
 import { AsyncElement } from './async-element';
-import { applyAttribute, attr, attributeNames, defineAttributes } from './attributes';
+import { applyAttribute, attr, attributeNames, defineAttributes, engineData } from './attributes';
 import { parseBool, parseEnum, parseVec3 } from './parse';
 
 /**
@@ -20,9 +20,18 @@ import { parseBool, parseEnum, parseVec3 } from './parse';
  */
 class SkyElement extends AsyncElement {
     /**
-     * The intensity of the skybox.
+     * The intensity of the skybox. Not used while the scene uses physical units, where `luminance`
+     * takes its place.
      */
     declare intensity: number;
+
+    /**
+     * The luminance of the skybox in candelas per square meter, which is used in place of
+     * `intensity` while `physical-units` is set on `<pc-scene>`, for the skybox and for the
+     * lighting it gives the scene. A clear daytime sky is around 20000. Defaults to 0, which
+     * leaves the skybox black in physical units.
+     */
+    declare luminance: number;
 
     /**
      * The mip level of the skybox. 0 is the sharpest: raising it selects a blurrier mip, which is
@@ -109,9 +118,8 @@ class SkyElement extends AsyncElement {
         this._scene.sky.type = this._type;
         this._scene.sky.node.setLocalScale(this._scale);
         this._scene.sky.center = this._center;
-        this._scene.skyboxIntensity = this.intensity;
-        this._scene.skyboxMip = this.mipLevel;
-        this._scene.skyboxRotation = new Quat().setFromEulerAngles(this.rotation);
+        // The values written to the element, not the properties, which read the scene back
+        Object.assign(this._scene, engineData(this));
     }
 
     private async _loadSkybox() {
@@ -316,6 +324,7 @@ class SkyElement extends AsyncElement {
 
 defineAttributes(SkyElement, '_scene', {
     intensity: attr.number(1).as('skyboxIntensity'),
+    luminance: attr.number(0).as('skyboxLuminance'),
     mipLevel: attr.number(0).as('skyboxMip'),
     rotation: attr
         .vec3(Vec3.ZERO)

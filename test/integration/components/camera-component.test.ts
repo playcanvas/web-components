@@ -1,5 +1,7 @@
 import type { AppBase, CameraComponent } from 'playcanvas';
 import {
+    ASPECT_AUTO,
+    ASPECT_MANUAL,
     Color,
     Plane,
     Vec2,
@@ -63,6 +65,9 @@ const engineValue = (component: CameraComponent, property: string) =>
  * renders what a bare engine camera renders.
  */
 const cases: [attribute: string, property: string, value: string, expected: unknown, restored: unknown][] = [
+    ['aperture', 'aperture', '2.8', 2.8, 16],
+    // aspect-ratio has a test of its own: the engine computes it in the default mode
+    ['aspect-ratio-mode', 'aspectRatioMode', 'manual', ASPECT_MANUAL, ASPECT_AUTO],
     ['clear-color', 'clearColor', '1 0 0 1', new Color(1, 0, 0, 1), new Color(0.75, 0.75, 0.75, 1)],
     ['clear-color-buffer', 'clearColorBuffer', 'false', false, true],
     ['clear-depth', 'clearDepth', '0.5', 0.5, 1],
@@ -91,6 +96,8 @@ const cases: [attribute: string, property: string, value: string, expected: unkn
     ['rect', 'rect', '0 0 0.5 1', new Vec4(0, 0, 0.5, 1), new Vec4(0, 0, 1, 1)],
     ['scene-color-map', 'renderSceneColorMap', '', true, false],
     ['scissor-rect', 'scissorRect', '0 0 0.5 0.5', new Vec4(0, 0, 0.5, 0.5), new Vec4(0, 0, 1, 1)],
+    ['sensitivity', 'sensitivity', '100', 100, 1000],
+    ['shutter', 'shutter', '0.01', 0.01, 1 / 1000],
     // Used to be the one exception, writing TONEMAP_NONE: the two only differ once the scene
     // exposure leaves 1, which no attribute could reach at the time. pc-scene[exposure] can now,
     // and TONEMAP_NONE would ignore it, so the engine default holds here too.
@@ -182,6 +189,29 @@ describe('<pc-camera>', () => {
             expect(component.toneMapping).toBe(TONEMAP_LINEAR);
             expect(component.rect).toEqual(new Vec4(0, 0, 1, 1));
             expect(component.clearDepth).toBe(1);
+        });
+    });
+
+    describe('[aspect-ratio]', () => {
+        it('sets the aspect ratio in manual mode, and restores the engine default on removal', async () => {
+            const { get } = await bootApp(scene('aspect-ratio-mode="manual" aspect-ratio="2"'));
+            const camera = get<CameraComponentElement>('pc-camera');
+
+            expect(camera.component!.aspectRatio).toBe(2);
+
+            camera.setAttribute('aspect-ratio', '0.5');
+            expect(camera.component!.aspectRatio).toBe(0.5);
+
+            camera.removeAttribute('aspect-ratio');
+            expect(camera.component!.aspectRatio).toBe(16 / 9);
+        });
+
+        it('is replaced by the aspect ratio of the render target in auto mode', async () => {
+            const { get } = await bootApp(scene('aspect-ratio="2"'));
+            const component = get<CameraComponentElement>('pc-camera').component!;
+
+            expect(component.aspectRatio).toBe(component.calculateAspectRatio());
+            expect(component.aspectRatio).not.toBe(2);
         });
     });
 

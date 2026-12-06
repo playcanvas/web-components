@@ -248,6 +248,31 @@ if (manifest) {
     check((attribute('pc-light', 'shape')?.description ?? '').includes('area-light-luts'),
         `pc-light[shape] does not mention 'area-light-luts': ${JSON.stringify(attribute('pc-light', 'shape')?.description)}`);
 
+    // Enums of engine constants for a light's cookie, falloff and shadow updates, and a camera's
+    // aspect ratio
+    expectEnum('pc-light', 'cookie-channel', 5, 'rgb');
+    expectEnum('pc-light', 'falloff-mode', 2, 'linear');
+    expectEnum('pc-light', 'shadow-update-mode', 3, 'realtime');
+    expectEnum('pc-light', 'vsm-blur-mode', 2, 'gaussian');
+    expectEnum('pc-camera', 'aspect-ratio-mode', 2, 'auto');
+    expectAttribute('pc-camera', 'aspect-ratio', { type: 'number', default: '1.7777777777777777', fieldName: 'aspectRatio' });
+    expectAttribute('pc-camera', 'shutter', { type: 'number', default: '0.001', fieldName: 'shutter' });
+
+    // Each of these does nothing without another attribute, so its tooltip has to name that one:
+    // physical units on the scene, manual aspect ratio, and cookies in clustered lighting
+    for (const [tag, name, needs] of [
+        ['pc-light', 'luminance', 'physical-units'],
+        ['pc-sky', 'luminance', 'physical-units'],
+        ['pc-camera', 'aperture', 'physical-units'],
+        ['pc-camera', 'sensitivity', 'physical-units'],
+        ['pc-camera', 'shutter', 'physical-units'],
+        ['pc-camera', 'aspect-ratio', 'aspect-ratio-mode'],
+        ['pc-light', 'cookie-asset', 'lighting-cookies-enabled']
+    ]) {
+        check((attribute(tag, name)?.description ?? '').includes(needs),
+            `${tag}[${name}] does not mention '${needs}': ${JSON.stringify(attribute(tag, name)?.description)}`);
+    }
+
     // Two-value enums that replaced booleans. Both are named for the engine property they drive, so
     // the description has to survive as well - the old names ('blend', 'orthographic') are what made
     // pc-screen[blend] publish a description claiming it enabled alpha blending.
