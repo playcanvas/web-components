@@ -1718,20 +1718,22 @@ export const PALM_SHAPES = {
  * A coconut palm: a slender ringed trunk, swollen at its foot into a boss of roots that push out
  * into the sand, leaning and curving back up toward the light; a crown of drooping fronds; a few dead ones hanging down the trunk, dry and gray
  * brown; and bunches of coconuts beneath the crown. Its trunk leans toward +x; its frame's origin
- * is the trunk's foot.
+ * is the trunk's foot. It is grown twice over from the same numbers: in full, and coarse, for far
+ * off, with fewer rings and sides, half the joints along each frond, plainer nuts and no roots.
  *
  * @param {() => number} rng - The random numbers to grow it by.
  * @param {{ length: number[], lean: number, curl: number, young?: boolean }} shape - The shape to
  * grow it in, one of PALM_SHAPES.
- * @returns {{ trunk: Geo, fronds: Geo, dead: Geo, nuts: Geo, height: number, top: number[], reach: number }}
- * The trunk, the green fronds, the dead ones, the coconuts, how tall it stands (for its sway),
- * where its crown is, and how far from its foot any of it reaches.
+ * @returns {{ trunk: Geo, fronds: Geo, dead: Geo, nuts: Geo, far: { trunk: Geo, fronds: Geo, dead: Geo, nuts: Geo }, height: number, top: number[], reach: number }}
+ * The trunk, the green fronds, the dead ones, the coconuts, all four again coarse, how tall it
+ * stands (for its sway), where its crown is, and how far from its foot any of it reaches.
  */
 export const buildPalm = (rng, shape) => {
     const trunk = new Geo();
     const fronds = new Geo();
     const dead = new Geo();
     const nuts = new Geo();
+    const far = { trunk: new Geo(), fronds: new Geo(), dead: new Geo(), nuts: new Geo() };
     const young = !!shape.young;
     const length = shape.length[0] + rng() * (shape.length[1] - shape.length[0]);
     const lean = (shape.lean + (rng() - 0.5) * 6) * (Math.PI / 180);
@@ -1772,32 +1774,41 @@ export const buildPalm = (rng, shape) => {
         const w = math.smoothstep(0, joint, a);
         return { center: lerp([0, a, 0], scale(leaning, a), w), tangent: normalize(lerp([0, 1, 0], leaning, w)) };
     };
+    // (the coarse trunk keeps every other joint, and of the foot's rings only the middle one)
+    rings.forEach((ring, i) => {
+        ring.coarse = i % 2 === 0 || i === segments;
+    });
     if (!young) {
-        const foot = [0.06, 0.14, 0.25, 0.4, 0.6].filter(a => a < joint * 0.8).map(a => ({ ...footAt(a), s: a / length, along: a }));
+        const foot = [0.06, 0.14, 0.25, 0.4, 0.6].filter(a => a < joint * 0.8).map(a => ({ ...footAt(a), s: a / length, along: a, coarse: a === 0.25 }));
         rings[0].tangent = [0, 1, 0];
         rings.splice(1, 0, ...foot);
     }
-    for (const { center, tangent, s, along: at } of rings) {
-        const side = normalize(cross(tangent, [0, 0, 1]));
-        const other = cross(side, tangent);
-        // darker at the foot, where the sand and the spray reach it, and brown in its roots
-        const g = 0.72 + 0.28 * Math.min(at / 1.4, 1);
-        const roots = (1 - math.smoothstep(0.15, 0.45, at)) * (young ? 0 : 0.8);
-        const color = mix3([g, g, g], [0.62, 0.52, 0.42], roots);
-        const radius = radiusAt(s) + flare(at);
-        for (let k = 0; k <= sides; k++) {
-            const a = (k / sides) * Math.PI * 2;
-            const n = add(scale(side, Math.cos(a)), scale(other, Math.sin(a)));
-            trunk.vertex(add(center, scale(n, radius)), n, k / sides, at / 1.6, color);
+    const trunkTube = (geo, list, sides) => {
+        const first = geo.count;
+        for (const { center, tangent, s, along: at } of list) {
+            const side = normalize(cross(tangent, [0, 0, 1]));
+            const other = cross(side, tangent);
+            // darker at the foot, where the sand and the spray reach it, and brown in its roots
+            const g = 0.72 + 0.28 * Math.min(at / 1.4, 1);
+            const roots = (1 - math.smoothstep(0.15, 0.45, at)) * (young ? 0 : 0.8);
+            const color = mix3([g, g, g], [0.62, 0.52, 0.42], roots);
+            const radius = radiusAt(s) + flare(at);
+            for (let k = 0; k <= sides; k++) {
+                const a = (k / sides) * Math.PI * 2;
+                const n = add(scale(side, Math.cos(a)), scale(other, Math.sin(a)));
+                geo.vertex(add(center, scale(n, radius)), n, k / sides, at / 1.6, color);
+            }
         }
-    }
-    for (let i = 0; i < rings.length - 1; i++) {
-        for (let k = 0; k < sides; k++) {
-            const a = i * (sides + 1) + k;
-            const b = a + sides + 1;
-            trunk.quad(a, b, b + 1, a + 1);
+        for (let i = 0; i < list.length - 1; i++) {
+            for (let k = 0; k < sides; k++) {
+                const a = first + i * (sides + 1) + k;
+                const b = a + sides + 1;
+                geo.quad(a, b, b + 1, a + 1);
+            }
         }
-    }
+    };
+    trunkTube(trunk, rings, sides);
+    trunkTube(far.trunk, rings.filter(ring => ring.coarse), 5);
 
     // A grown palm's roots: a mat of them about its foot, pushing out and down into the sand,
     // which lies 0.15 m above the foot (each grown from its own numbers, so the rest of the
@@ -1823,12 +1834,15 @@ export const buildPalm = (rng, shape) => {
     // The crown: a knob of leaf bases, the fronds springing from it
     const top = spine[segments];
     // a young palm's leaf bases, green brown and half in the sand
-    trunk.sphere(add(top, [0, young ? 0 : 0.1, 0]), young ? [0.17, 0.2, 0.17] : [0.28, 0.32, 0.28], 8, 5, young ? [0.42, 0.46, 0.28, 1] : [0.55, 0.5, 0.36, 1]);
+    const knob = [add(top, [0, young ? 0 : 0.1, 0]), young ? [0.17, 0.2, 0.17] : [0.28, 0.32, 0.28]];
+    const knobColor = young ? [0.42, 0.46, 0.28, 1] : [0.55, 0.5, 0.36, 1];
+    trunk.sphere(...knob, 8, 5, knobColor);
+    far.trunk.sphere(...knob, 5, 3, knobColor);
     const golden = Math.PI * (3 - Math.sqrt(5));
     const crown = add(top, [0, -0.6, 0]);
     // a frond springing from the trunk's side, `below` meters under its top: the crown spans the
-    // last meter of the trunk, its oldest fronds lowest
-    const frond = (azimuth, elevation, len, droop, color, below = 0, geo = fronds, narrow = 1) => {
+    // last meter of the trunk, its oldest fronds lowest; the coarse one has every other joint
+    const frond = (azimuth, elevation, len, droop, color, below = 0, [full, coarse] = [fronds, far.fronds], narrow = 1) => {
         const d0 = [Math.cos(elevation) * Math.cos(azimuth), Math.sin(elevation), Math.cos(elevation) * Math.sin(azimuth)];
         const steps = 10;
         const points = [];
@@ -1839,26 +1853,28 @@ export const buildPalm = (rng, shape) => {
             points.push(p);
             p = add(p, scale(dir, len / steps));
         }
-        for (const wing of [-1, 1]) {
-            const first = geo.count;
-            for (let i = 0; i <= steps; i++) {
-                const t = i / steps;
-                const tangent = normalize(sub(points[Math.min(i + 1, steps)], points[Math.max(i - 1, 0)]));
-                const side = normalize(cross(tangent, [0, 1, 0]));
-                // the leaflets hang down from the midrib, forming a keel
-                const hang = normalize(add(add(scale(side, wing), [0, -0.5, 0]), scale(tangent, 0.25)));
-                const width = narrow * (len / 4.8) * 1.15 * Math.pow(Math.sin(Math.PI * (0.06 + 0.9 * t)), 0.6);
-                const rib = points[i];
-                const tip = add(rib, scale(hang, width));
-                const outward = normalize(add(scale(normalize(sub(rib, crown)), 0.7), [0, 0.6, 0]));
-                const outTip = normalize(add(scale(normalize(sub(tip, crown)), 0.7), [0, 0.5, 0]));
-                geo.vertex(rib, outward, 0, t, color);
-                geo.vertex(tip, outTip, 1, t, color);
-            }
-            for (let i = 0; i < steps; i++) {
-                const a = first + i * 2;
-                if (wing > 0) geo.quad(a, a + 2, a + 3, a + 1);
-                else geo.quad(a, a + 1, a + 3, a + 2);
+        for (const [geo, stride] of [[full, 1], [coarse, 2]]) {
+            for (const wing of [-1, 1]) {
+                const first = geo.count;
+                for (let i = 0; i <= steps; i += stride) {
+                    const t = i / steps;
+                    const tangent = normalize(sub(points[Math.min(i + 1, steps)], points[Math.max(i - 1, 0)]));
+                    const side = normalize(cross(tangent, [0, 1, 0]));
+                    // the leaflets hang down from the midrib, forming a keel
+                    const hang = normalize(add(add(scale(side, wing), [0, -0.5, 0]), scale(tangent, 0.25)));
+                    const width = narrow * (len / 4.8) * 1.15 * Math.pow(Math.sin(Math.PI * (0.06 + 0.9 * t)), 0.6);
+                    const rib = points[i];
+                    const tip = add(rib, scale(hang, width));
+                    const outward = normalize(add(scale(normalize(sub(rib, crown)), 0.7), [0, 0.6, 0]));
+                    const outTip = normalize(add(scale(normalize(sub(tip, crown)), 0.7), [0, 0.5, 0]));
+                    geo.vertex(rib, outward, 0, t, color);
+                    geo.vertex(tip, outTip, 1, t, color);
+                }
+                for (let i = 0; i < steps / stride; i++) {
+                    const a = first + i * 2;
+                    if (wing > 0) geo.quad(a, a + 2, a + 3, a + 1);
+                    else geo.quad(a, a + 1, a + 3, a + 2);
+                }
             }
         }
     };
@@ -1887,7 +1903,7 @@ export const buildPalm = (rng, shape) => {
         // tint cannot turn the green one brown)
         for (let i = 0; i < 2 + Math.floor(rng() * 3); i++) {
             const g = 0.82 + rng() * 0.18;
-            frond(rng() * Math.PI * 2, -0.95 - rng() * 0.3, 3.4 + rng() * 1.0, 0.05, [g, g, g, 1], 0.85 + rng() * 0.15, dead, 0.6);
+            frond(rng() * Math.PI * 2, -0.95 - rng() * 0.3, 3.4 + rng() * 1.0, 0.05, [g, g, g, 1], 0.85 + rng() * 0.15, [dead, far.dead], 0.6);
         }
 
         // The coconuts, in bunches under the crown, each bunch ripening together
@@ -1904,17 +1920,20 @@ export const buildPalm = (rng, shape) => {
                 const c = add(hub, [Math.cos(ka) * kr, -rng() * 0.3, Math.sin(ka) * kr]);
                 const size = 0.9 + rng() * 0.25;
                 nuts.sphere(c, [0.12 * size, 0.15 * size, 0.12 * size], 8, 6, color);
+                far.nuts.sphere(c, [0.12 * size, 0.15 * size, 0.12 * size], 4, 3, color);
             }
         }
         // the nuts take the bark texture: sample it between two rings, so they stay plain
-        for (let k = 0; k < nuts.uvs.length; k += 2) {
-            nuts.uvs[k] = 0.5;
-            nuts.uvs[k + 1] = 0.035;
+        for (const geo of [nuts, far.nuts]) {
+            for (let k = 0; k < geo.uvs.length; k += 2) {
+                geo.uvs[k] = 0.5;
+                geo.uvs[k + 1] = 0.035;
+            }
         }
     }
     const height = Math.max(top[1] + (young ? 2 : 0.5), 3);
     const reach = Math.max(Math.hypot(top[0], top[2]) + longest + 0.5, (height + 1.5) / 1.6);
-    return { trunk, fronds, dead, nuts, height, top, reach };
+    return { trunk, fronds, dead, nuts, far, height, top, reach };
 };
 
 /**
@@ -2045,16 +2064,19 @@ const tube = (geo, spine, radiusAt, sides, color, circumference) => {
  * a limb here and there. Each card faces partly out from the crown's heart, so the crown is lit
  * as one rounded mass, and partly its own way, so the light breaks up leaf by leaf; and cards are
  * darker the deeper and lower in the crown they lie, the way the leaves inside a real crown are in
- * each other's shade. Cheap enough to plant by the thousand.
+ * each other's shade. Cheap enough to plant by the thousand. The trunk and limbs are grown coarse
+ * too, for far off: half the rings and sides.
  *
  * @param {() => number} rng - The random numbers to grow it by.
  * @param {number} size - Its rough height, in meters.
  * @param {boolean} [bush] - A bush instead: no trunk, a few low clumps.
- * @returns {{ bark: Geo, leaves: Geo, roots: Geo, spread: number }} The trunk and limbs, the leaf
- * cards, the surface roots (none for a bush), and how far the crown spreads from the trunk.
+ * @returns {{ bark: Geo, farBark: Geo, leaves: Geo, roots: Geo, spread: number }} The trunk and
+ * limbs, again coarse, the leaf cards, the surface roots (none for a bush), and how far the crown
+ * spreads from the trunk.
  */
 export const growTree = (rng, size, bush = false) => {
     const bark = new Geo();
+    const farBark = new Geo();
     const leaves = new Geo();
     const roots = new Geo();
     const clumps = [];
@@ -2081,12 +2103,14 @@ export const growTree = (rng, size, bush = false) => {
         };
         const spine = [];
         for (let i = 0; i <= 12; i++) spine.push(trunkAt(i / 12));
-        tube(bark, spine, (t, a, p) => {
+        const trunkRadius = (t, a, p) => {
             const above = Math.max(p[1], 0);
             const buttress = Math.exp(-above / 0.07);
             const lobe = Math.pow(Math.max(Math.cos(fins * a + finPhase), 0), 3);
             return 0.03 * (1 - 0.55 * (p[1] / leaderTop)) * (1 + buttress * (0.35 + finSize * 2.2 * lobe));
-        }, 14, barkColor, 0.19);
+        };
+        tube(bark, spine, trunkRadius, 14, barkColor, 0.19);
+        tube(farBark, spine.filter((p, i) => i % 2 === 0), trunkRadius, 8, barkColor, 0.19);
 
         // The surface roots, running on from the buttresses' feet across the ground, snaking,
         // tapering, half sunk in it, forking; a few more between the buttresses. Their heights
@@ -2146,7 +2170,9 @@ export const growTree = (rng, size, bush = false) => {
             const rise = 0.1 + rng() * 0.12;
             const limbAt = s => add(start, add(scale(dir, out * s), [Math.sin(s * 5 + i) * 0.008, rise * (1.4 * s - 0.4 * s * s), Math.cos(s * 4 + i) * 0.008]));
             const points = [0, 0.25, 0.5, 0.75, 1].map(limbAt);
-            tube(bark, points, t => 0.016 * (1 - 0.65 * t), 6, barkColor, 0.1);
+            const limbRadius = t => 0.016 * (1 - 0.65 * t);
+            tube(bark, points, limbRadius, 6, barkColor, 0.1);
+            tube(farBark, [points[0], points[2], points[4]], limbRadius, 4, barkColor, 0.1);
             clumps.push([limbAt(1.05), 0.15 + rng() * 0.07]);
             clumps.push([add(limbAt(0.55), [0, 0.05, 0]), 0.11 + rng() * 0.04]);
             // a side branch from the limb's middle
@@ -2154,7 +2180,9 @@ export const growTree = (rng, size, bush = false) => {
                 const b = a + (rng() < 0.5 ? -1 : 1) * (0.7 + rng() * 0.5);
                 const from = limbAt(0.5);
                 const twigAt = s => add(from, add(scale([Math.cos(b), 0, Math.sin(b)], out * 0.5 * s), [0, 0.09 * s, 0]));
-                tube(bark, [0, 0.5, 1].map(twigAt), t => 0.008 * (1 - 0.6 * t), 4, barkColor, 0.05);
+                const twigRadius = t => 0.008 * (1 - 0.6 * t);
+                tube(bark, [0, 0.5, 1].map(twigAt), twigRadius, 4, barkColor, 0.05);
+                tube(farBark, [twigAt(0), twigAt(1)], twigRadius, 3, barkColor, 0.05);
                 clumps.push([twigAt(1.1), 0.11 + rng() * 0.04]);
             }
         }
@@ -2200,7 +2228,7 @@ export const growTree = (rng, size, bush = false) => {
             leaves.indices.push(first, first + 1, first + 3, first, first + 3, first + 2);
         }
     }
-    return { bark, leaves, roots, spread };
+    return { bark, farBark, leaves, roots, spread };
 };
 
 /**

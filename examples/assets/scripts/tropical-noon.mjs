@@ -1436,6 +1436,15 @@ export class NoonReef extends Script {
 const PALM_CELL = 40;
 const TREE_CELL = 60;
 
+/**
+ * Beyond this many meters from the eye, the palms and the jungle's trees are drawn with their
+ * coarse meshes, where a trunk is a few pixels wide.
+ */
+const FAR_DETAIL = 100;
+
+/** Where the eye last looked from, so the sun's shadow cameras choose the same detail it does. */
+const lastEye = new Vec3();
+
 /** Each batch's bounds, kept for addBatches to give back after its render component clears them. */
 const batchBounds = new WeakMap();
 
@@ -1456,7 +1465,8 @@ const addBatches = (entity, meshInstances) => {
 /**
  * Draws many copies of one mesh with hardware instancing, in batches by quarter of the island, or
  * by squares of the ground, so a batch out of view of the eye, or of a cascade of the sun's
- * shadows, is culled.
+ * shadows, is culled. Given a coarse mesh too, each batch draws the coarse one once every copy in
+ * it is FAR_DETAIL or more from the eye, in its shadows as well.
  *
  * @param {import('playcanvas').GraphicsDevice} device - The device.
  * @param {Mesh} mesh - The mesh.
@@ -1465,9 +1475,10 @@ const addBatches = (entity, meshInstances) => {
  * @param {number} [cell] - Batch by squares of the ground this many meters a side instead.
  * @param {number} [farthest] - Skip a batch whose every copy is farther than this from the eye,
  * or 0 to draw it at any distance.
+ * @param {Mesh} [coarse] - The mesh to draw far off instead.
  * @returns {MeshInstance[]} The batches.
  */
-const instanceBatches = (device, mesh, material, transforms, cell = 0, farthest = 0) => {
+const instanceBatches = (device, mesh, material, transforms, cell = 0, farthest = 0, coarse = null) => {
     const groups = new Map();
     for (const m of transforms) {
         const t = m.getTranslation();
@@ -1489,26 +1500,33 @@ const instanceBatches = (device, mesh, material, transforms, cell = 0, farthest 
         });
         aabb.halfExtents.add(new Vec3(1, 1, 1));
         const vb = new VertexBuffer(device, VertexFormat.getDefaultInstancingFormat(device), list.length, { data });
-        const mi = new MeshInstance(mesh, material);
-        // (instances are not culled unless asked)
-        mi.setInstancing(vb, true);
-        batchBounds.set(mi, aabb);
-        if (farthest > 0) {
-            const nearest = new Vec3();
-            mi.isVisibleFunc = (camera) => {
-                if (!camera.frustum.containsAabb(aabb)) return false;
-                // a shadow camera stands far up the sunbeam: only the eye's distance counts
-                if (camera.projection === PROJECTION_ORTHOGRAPHIC) return true;
-                const eye = camera.node.getPosition();
-                nearest.set(
-                    math.clamp(eye.x, aabb.getMin().x, aabb.getMax().x),
-                    math.clamp(eye.y, aabb.getMin().y, aabb.getMax().y),
-                    math.clamp(eye.z, aabb.getMin().z, aabb.getMax().z)
-                );
-                return nearest.distance(eye) < farthest;
-            };
+        // how far the eye is from the nearest of the batch's copies, at the least; a shadow
+        // camera stands far up the sunbeam, so it goes by where the eye last was
+        const nearest = new Vec3();
+        const eyeDistance = (camera) => {
+            if (camera.projection !== PROJECTION_ORTHOGRAPHIC) lastEye.copy(camera.node.getPosition());
+            const min = aabb.getMin();
+            const max = aabb.getMax();
+            nearest.set(math.clamp(lastEye.x, min.x, max.x), math.clamp(lastEye.y, min.y, max.y), math.clamp(lastEye.z, min.z, max.z));
+            return nearest.distance(lastEye);
+        };
+        const batch = (m, visible) => {
+            const mi = new MeshInstance(m, material);
+            // (instances are not culled unless asked)
+            mi.setInstancing(vb, true);
+            batchBounds.set(mi, aabb);
+            if (visible) mi.isVisibleFunc = camera => camera.frustum.containsAabb(aabb) && visible(camera);
+            batches.push(mi);
+        };
+        if (coarse) {
+            batch(mesh, camera => eyeDistance(camera) < FAR_DETAIL);
+            batch(coarse, camera => eyeDistance(camera) >= FAR_DETAIL);
+        } else if (farthest > 0) {
+            // the shadows are drawn at any distance
+            batch(mesh, camera => camera.projection === PROJECTION_ORTHOGRAPHIC || eyeDistance(camera) < farthest);
+        } else {
+            batch(mesh, null);
         }
-        batches.push(mi);
     }
     return batches;
 };
@@ -1830,14 +1848,17 @@ export class NoonVegetation extends Script {
         }
         palmKinds.forEach((kind, i) => {
             if (!palmPlacements[i].length) return;
-            const trunk = new Geo();
-            appendGeo(trunk, kind.trunk);
-            appendGeo(trunk, kind.nuts);
+            const [trunk, farTrunk] = [[kind.trunk, kind.nuts], [kind.far.trunk, kind.far.nuts]].map((parts) => {
+                const geo = new Geo();
+                for (const part of parts) appendGeo(geo, part);
+                return make(geo);
+            });
             const sway = kind.young ? 0.2 : 0.55;
-            meshInstances.push(...instanceBatches(device, make(trunk), trunkMaterial(kind.height), palmPlacements[i], PALM_CELL));
-            meshInstances.push(...instanceBatches(device, make(kind.fronds), leafMaterial('palm-fronds', frond, kind.height, sway, 1, new Color(1, 1, 1), 0.3), palmPlacements[i], PALM_CELL));
+            const placed = palmPlacements[i];
+            meshInstances.push(...instanceBatches(device, trunk, trunkMaterial(kind.height), placed, PALM_CELL, 0, farTrunk));
+            meshInstances.push(...instanceBatches(device, make(kind.fronds), leafMaterial('palm-fronds', frond, kind.height, sway, 1, new Color(1, 1, 1), 0.3), placed, PALM_CELL, 0, make(kind.far.fronds)));
             if (kind.dead.count) {
-                meshInstances.push(...instanceBatches(device, make(kind.dead), leafMaterial('palm-dead-fronds', deadFrond, kind.height, sway * 0.7, 0.5, new Color(1, 1, 1), 0.2), palmPlacements[i], PALM_CELL));
+                meshInstances.push(...instanceBatches(device, make(kind.dead), leafMaterial('palm-dead-fronds', deadFrond, kind.height, sway * 0.7, 0.5, new Color(1, 1, 1), 0.2), placed, PALM_CELL, 0, make(kind.far.dead)));
             }
         });
 
@@ -1884,7 +1905,7 @@ export class NoonVegetation extends Script {
         const rootMaterial = islandMaterial({ name: 'jungle-roots', diffuseMap: jungleBark, diffuseVertexColor: true, gloss: 0.15, aoMap: shade }, rootChunks);
         rootMaterial.setParameter('swayParams', [1, 0, 0, ROOT_FADE]);
         treeKinds.forEach((kind, i) => {
-            meshInstances.push(...instanceBatches(device, make(kind.bark), trunkMaterial(1, 'jungle-bark', jungleBark), treePlacements[i], TREE_CELL));
+            meshInstances.push(...instanceBatches(device, make(kind.bark), trunkMaterial(1, 'jungle-bark', jungleBark), treePlacements[i], TREE_CELL, 0, make(kind.farBark)));
             meshInstances.push(...instanceBatches(device, make(kind.roots), rootMaterial, treePlacements[i], TREE_CELL, ROOT_FADE));
             meshInstances.push(...instanceBatches(device, make(kind.leaves), leafMaterial('jungle-leaves', leaves, 1, 0.3, 0.6, leafTints[i], 0.2), treePlacements[i], TREE_CELL));
         });
