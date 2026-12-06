@@ -97,11 +97,6 @@ const standingGLSL = /* glsl */ `
                islandSegmentHitsBox(p, q, vec3(${f(JETTY.length - 0.2)}, ${f(JETTY.deck - 0.23)}, ${f(-JETTY.headWidth * 0.5 - 0.3)}), vec3(${f(JETTY.length + JETTY.headDepth + 0.3)}, ${f(JETTY.deck)}, ${f(JETTY.headWidth * 0.5 + 0.3)})) ||
                islandSegmentHitsHull(p - vec3(${f(mooringAlong)}, 0.0, ${f(mooringAcross)}), q - vec3(${f(mooringAlong)}, 0.0, ${f(mooringAcross)}));
     }
-
-    // Whether the jetty or the boat stands between the eye and a point on the water
-    bool islandHidden(vec3 point) {
-        return islandBlocked(islandEye, point);
-    }
 `;
 
 /** The jetty's piles, where buildJetty drives them: pairs along the walkway, a grid under the head. */
@@ -743,6 +738,58 @@ const cloudShadeGLSL = /* glsl */ `
 // ---------------------------------------------------------------------------------------------
 
 /**
+ * How far the view of a point under the water is bent aside by the ripples on the surface it is
+ * seen through, across the screen, in shares of its width and height. The light from the point
+ * leaves the water through a tilted patch of the surface, and so reaches the eye from a little to
+ * one side, the more the deeper the water there (in a few centimeters of it, the floor barely
+ * wavers): so the ripples, as they run, set the whole view through the water wavering, the floor,
+ * the corals and the piles together. None with the eye under the water. Far off, where the
+ * ripples are finer than a pixel, a little of it stays, as in the water's shader. Needs
+ * islandEye, islandWater, islandWind, islandRippleMap, islandHeightMap and islandHeightParams.
+ */
+const bentGLSL = /* glsl */ `
+    vec2 islandBent(vec3 position) {
+        float level = islandWater.x;
+        if (position.y >= level || islandWater.z > 0.5) {
+            return vec2(0.0);
+        }
+        // where the view crosses the surface, and how deep the water is there
+        float t = (islandEye.y - level) / (islandEye.y - position.y);
+        vec2 crossing = islandEye.xz + (position.xz - islandEye.xz) * t;
+        float dist = distance(islandEye, position) * t;
+        float depth = level - textureLod(islandHeightMap, (crossing - islandHeightParams.xy) * islandHeightParams.z, 0.0).r;
+        // the ripples' slopes there (see the water's shader), which die in a film of water
+        mat2 turn = mat2(0.8, -0.6, 0.6, 0.8);
+        vec2 slope1 = textureLod(islandRippleMap, crossing * (1.0 / 9.0), 0.0).rg - 0.5;
+        vec2 slope2 = (textureLod(islandRippleMap, turn * crossing * (1.0 / 3.7), 0.0).ba - 0.5) * turn;
+        vec2 ripple = (slope1 * 0.55 + slope2 * 0.35) * islandWind.z * smoothstep(0.02, 0.5, depth) * mix(0.25, 1.0, 1.0 - smoothstep(120.0, 900.0, dist));
+        return ripple * 0.045 * clamp(depth * 0.6, 0.0, 1.0) / max(dist * 0.08, 1.0);
+    }
+`;
+
+/** What the vertex shaders of the island's lit materials share: the bend's uniforms and it. */
+const vertexGLSL = /* glsl */ `
+    uniform vec3 islandEye;
+    uniform vec4 islandWater;
+    uniform vec4 islandWind;
+    uniform sampler2D islandRippleMap;
+    uniform highp sampler2D islandHeightMap;
+    uniform vec4 islandHeightParams;
+
+    ${bentGLSL}
+`;
+
+/**
+ * The end of a lit material's vertex shader: under the water, a point is drawn where the ripples
+ * bend the view of it to (see islandBent).
+ */
+const bendVertexGLSL = /* glsl */ `
+    #ifdef FORWARD_PASS
+        gl_Position.xy += islandBent(vPositionW) * 2.0 * gl_Position.w;
+    #endif
+`;
+
+/**
  * Declarations and functions every lit material on the island shares. The uniforms are global,
  * set once a frame by the noonLight script through the device's scope.
  */
@@ -763,8 +810,16 @@ const mediumGLSL = /* glsl */ `
     uniform highp sampler2D islandHeightMap;
     uniform vec4 islandHeightParams;    // xy: the heightfield's corner; z: one over its size
     uniform vec3 islandBounce;          // the sunlit sand's light, bounced back up
+    uniform vec4 islandWind;            // z: the ripples' strength
+    uniform sampler2D islandRippleMap;
+    #if !defined(SCREENSIZE) && !defined(LIT_SCREEN_SIZE)
+        #define SCREENSIZE
+        uniform vec4 screen_size;       // the engine's: width, height, and one over each, in pixels
+    #endif
 
     ${cloudShadeGLSL}
+
+    ${bentGLSL}
 
     // The sunlight the ground bounces back up onto whatever faces sideways or down above it: on a
     // white beach at noon, the brightest light on the shaded side of a trunk, a pile or a hull.
@@ -942,9 +997,10 @@ const bounceGLSL = (leaves = false) => /* glsl */ `
 /**
  * Chunk overrides for a surface below sea level that stays dry, inside the boat's hull: it takes
  * the air between it and the eye as if it lay at the surface, with none of the sea's dimming,
- * glow or caustics.
+ * glow, caustics or bend.
  */
 export const dryChunks = {
+    litUserMainEndVS: '',
     fogPS: /* glsl */ `
         float dBlendModeFogFactor = 1.0;
 
@@ -997,13 +1053,21 @@ export const farIslandChunks = {
 };
 
 /**
- * The chunks every lit material on the island takes: the medium, the fog and the caustics.
+ * The chunks every lit material on the island takes: the medium, the fog and the caustics, and
+ * under the water, the ripples' bend of the view.
  *
  * @param {string} [declarations] - The material's own declarations, after the shared ones.
+ * @param {object} [options] - Options.
+ * @param {string} [options.vertexDeclarations] - Its vertex shader's own declarations.
+ * @param {string} [options.vertexEnd] - Its own end to its vertex shader.
+ * @param {boolean} [options.bends] - Whether its points are moved where the ripples bend the view
+ * of them to; a surface that bends what it shows instead takes false.
  * @returns {Record<string, string>} The chunks.
  */
-export const litChunks = (declarations = '') => ({
+export const litChunks = (declarations = '', { vertexDeclarations = '', vertexEnd = '', bends = true } = {}) => ({
     litUserDeclarationPS: mediumGLSL + declarations,
+    litUserDeclarationVS: vertexGLSL + vertexDeclarations,
+    litUserMainEndVS: (bends ? bendVertexGLSL : '') + vertexEnd,
     fogPS: fogGLSL,
     lightDiffuseLambertPS: causticDiffuseGLSL,
     aoPS: occlusionGLSL,
@@ -1096,6 +1160,15 @@ const swashLipGLSL = /* glsl */ `
  */
 export const terrainChunks = {
     ...litChunks(/* glsl */ `
+        // Under the water, the ground's points lie too far apart to carry the ripples' bend (see
+        // islandBent), so each pixel shows the ground from the pixel the bend brings it from, its
+        // sand, its caustics and its shadows alike: everything after this reads the position
+        // there in place of the one the pixel is at (see litUserMainStartPS below)
+        #ifdef FORWARD_PASS
+            vec3 terrainSeenW;
+            #define vPositionW terrainSeenW
+        #endif
+
         uniform sampler2D islandNoiseMap;
         uniform sampler2D islandSeaMap;
         uniform vec4 islandSeaParams;
@@ -1451,7 +1524,15 @@ export const terrainChunks = {
         }
 
         #endif
-    `),
+    `, { bends: false }),
+    litUserMainStartPS: /* glsl */ `
+        #ifdef FORWARD_PASS
+            #undef vPositionW
+            vec2 pixels = -islandBent(vPositionW) * screen_size.xy;
+            terrainSeenW = vPositionW + dFdx(vPositionW) * pixels.x + dFdy(vPositionW) * pixels.y;
+            #define vPositionW terrainSeenW
+        #endif
+    `,
     diffusePS: /* glsl */ `
         void getAlbedo() {
             terrainPrepare();
@@ -1655,7 +1736,6 @@ const waterCommonGLSL = /* glsl */ `
     uniform vec4 islandSeaParams;       // xy: the sea map's corner; z: one over its size
     varying vec3 vWorldPos;
     varying vec2 vRestXZ;
-    varying vec4 vClipPos;
     #ifdef ISLAND_BAND
     // the breaker at the strip's points: its height, slope and peak (see islandBreaker); and what
     // their bearings go by (see islandBreakerBearing)
@@ -1721,7 +1801,6 @@ export const waterVertexGLSL = /* glsl */ `
         vWorldPos = world;
         vRestXZ = xz;
         gl_Position = matrix_viewProjection * vec4(world, 1.0);
-        vClipPos = gl_Position;
     }
 `;
 
@@ -1889,19 +1968,19 @@ const ringsGLSL = /* glsl */ `
 `;
 
 /**
- * The water's surface. From above: the view through it, bent by its slopes, and the sky it
- * reflects, in the share the Fresnel equations give each - nearly all view looking straight
+ * The water's surface, blended over the scene beneath it. From above: the view through it, and
+ * the sky it reflects, in the share the Fresnel equations give each - nearly all view looking straight
  * down, nearly all sky toward the horizon - with the sun's glitter on top, a glow in the crests
  * of the waves where the light comes through them, and foam where the swell breaks on the reef and
  * where the ripples run up the beach. From below: the bright disc of Snell's window overhead,
- * with the world above squeezed into it, and outside it the sea's own color, mirrored. With
+ * through which the world above shows, and outside it the sea's own color, mirrored. With
  * ISLAND_BAND defined, it draws the strip along the reef, and the breakers that stand up in it;
- * without, it leaves the strip to that.
+ * without, it leaves the strip to that. With ISLAND_DEPTH defined, it only lays the surface's
+ * depth, for it to be shaded only where it is the nearest water (see NoonWater).
  */
 export const waterFragmentGLSL = /* glsl */ `
     #include "gammaPS"
 
-    uniform sampler2D uSceneColorMap;
     uniform sampler2D islandRippleMap;
     uniform sampler2D islandNoiseMap;
     uniform highp sampler2D islandHeightMap;
@@ -1941,10 +2020,6 @@ export const waterFragmentGLSL = /* glsl */ `
 
     #include "dynamicSkyHazePS"
 
-    vec3 islandAir(vec3 color, vec3 position, float air) {
-        return dynamicSkyHaze(color, islandEye, position);
-    }
-
     ${standingGLSL}
 
     ${mirrorGLSL}
@@ -1967,6 +2042,11 @@ export const waterFragmentGLSL = /* glsl */ `
                 discard;
             }
         }
+        #endif
+
+        #ifdef ISLAND_DEPTH
+        gl_FragColor = vec4(0.0);
+        return;
         #endif
 
         // The sea floor beneath, from the heightfield: how deep the water is here
@@ -2018,7 +2098,10 @@ export const waterFragmentGLSL = /* glsl */ `
         float dist = length(toEye);
         vec3 V = toEye / dist;
 
-        vec2 screen = (vClipPos.xy / vClipPos.w) * 0.5 + 0.5;
+        // The water is drawn over the scene beneath it, blended: it adds its own light (color, the
+        // light it sends the eye) and lets a share of what lies behind it show through (clear),
+        // so the scene need not be captured for it. Its share is one number for all three
+        // colors: the sea floor's own shader has already dimmed and blued it for the water over it
 
         if (islandWater.z > 0.5) {
             // Seen from below. Sunlight crossing into the water bends toward the vertical, so the
@@ -2031,9 +2114,6 @@ export const waterFragmentGLSL = /* glsl */ `
             float window = dot(refracted, refracted) > 0.0 ? 1.0 : 0.0;
             float f0 = 0.02;
             float fresnel = window > 0.0 ? f0 + (1.0 - f0) * pow(1.0 - abs(dot(refracted, normal)), 5.0) : 1.0;
-            vec2 bent = screen + normal.xz * 0.06;
-            // the sky, and the sun in it, are the brightest things under the water
-            vec3 above = texture(uSceneColorMap, bent).rgb * 1.35;
             // the edge of the window is a bright, rainbow tinted ring, then the mirror
             float edge = smoothstep(0.0, 0.15, dot(refracted, refracted));
             // what the mirror shows is the sea floor below, sunlit and blued by the water twice
@@ -2041,46 +2121,19 @@ export const waterFragmentGLSL = /* glsl */ `
             vec3 floorLight = (islandSunColor * max(islandSunDirection.y, 0.0) * 0.55 * cloud + islandAmbient * 0.5) * vec3(0.8, 0.77, 0.66);
             floorLight *= exp(-islandDownwelling * max(depth, 0.0) * 2.0);
             vec3 mirror = mix(islandScatter * islandCloudGlow(vWorldPos), floorLight, exp(-max(depth, 0.0) / 6.0));
-            vec3 color = mix(mirror, above, (1.0 - fresnel) * edge);
+            // the world above shows through the window
+            float open = (1.0 - fresnel) * edge;
             vec3 through = exp(-islandExtinction * dist);
             vec3 glow = islandScatter * exp(-islandDownwelling * max(islandWater.x - islandEye.y, 0.0) * 0.7) * islandCloudGlow(islandEye);
-            color = color * through + glow * (1.0 - through);
-            gl_FragColor = vec4(gammaCorrectOutput(color), 1.0);
+            vec3 color = mirror * (1.0 - open) * through + glow * (1.0 - through);
+            float clear = open * dot(through, vec3(0.2126, 0.7152, 0.0722));
+            gl_FragColor = vec4(gammaCorrectOutput(color), 1.0 - clear);
             return;
         }
 
-        // Seen from above. The view through the water, bent by the surface's slopes, less where
-        // it is shallow: in a few centimeters of water the floor barely wavers
-        float bendScale = clamp(depth * 0.6, 0.0, 1.0) / max(dist * 0.08, 1.0);
-        vec2 shift = normal.xz * 0.045 * bendScale;
-        // The bent view shows the scene a little way off on the screen. Beside the jetty or the
-        // boat, that can be the jetty or the boat themselves, standing in front of the water: so
-        // work out which point of the surface the bent view would show (from how the surface and
-        // the screen change from pixel to pixel), and where they stand between it and the eye,
-        // bend the view only as far as it can go before they get in the way: so it bends less
-        // and less toward their edges, without a seam
-        mat2 toScreen = mat2(dFdx(screen), dFdy(screen));
-        vec3 alongX = dFdx(vWorldPos);
-        vec3 alongY = dFdy(vWorldPos);
-        if (abs(determinant(toScreen)) > 1e-14) {
-            vec2 pixels = inverse(toScreen) * shift;
-            vec3 reach = alongX * pixels.x + alongY * pixels.y;
-            if (islandHidden(vWorldPos + reach)) {
-                float clear = 0.0;
-                float blocked = 1.0;
-                for (int i = 0; i < 5; i++) {
-                    float mid = 0.5 * (clear + blocked);
-                    if (islandHidden(vWorldPos + reach * mid)) {
-                        blocked = mid;
-                    } else {
-                        clear = mid;
-                    }
-                }
-                shift *= clear;
-            }
-        }
-        vec2 bent = screen + shift;
-        vec3 below = texture(uSceneColorMap, bent).rgb;
+        // Seen from above. The view through the water, and what it adds
+        vec3 color = vec3(0.0);
+        float clear = 1.0;
         // The water a breaker lifts is seen into: low on its face, through meters of it, so the
         // floor fades into the sea's own deep glow; toward its top, where it thins, the light comes
         // through it, turquoise
@@ -2089,7 +2142,8 @@ export const waterFragmentGLSL = /* glsl */ `
             vec3 lit = (islandSunColor * max(islandSunDirection.y, 0.0) * cloud + islandAmbient) * exp(-islandExtinction * 3.0) * 0.08;
             float thin = clamp(breaker / breakerPeak, 0.0, 1.0);
             vec3 body = mix(islandScatter * islandCloudGlow(vWorldPos), lit, thin * thin);
-            below = below * through + body * (1.0 - through);
+            color = body * (1.0 - through);
+            clear = dot(through, vec3(0.2126, 0.7152, 0.0722));
         }
 
         // The sky, mirrored, blurred as the ripples roughen the surface; below the horizon the
@@ -2120,7 +2174,8 @@ export const waterFragmentGLSL = /* glsl */ `
             mirrored = mirror.a * smoothstep(0.03, 0.06, fresnel) * (1.0 - 0.5 * unseen);
             sky = mix(sky, mirror.rgb, mirrored);
         }
-        vec3 color = mix(below, sky, fresnel);
+        color = mix(color, sky, fresnel);
+        clear *= 1.0 - fresnel;
 
         // The glitter of the sun: a sharp highlight, spread by the slopes the surface's
         // roughness stands for, and the moon's own path at night; none in the jetty's shadow, or
@@ -2205,12 +2260,18 @@ export const waterFragmentGLSL = /* glsl */ `
         // foam last
         float shallow = depth - scallop;
         float edge = smoothstep(0.0, 0.01, shallow);
-        color = mix(texture(uSceneColorMap, screen).rgb, color, edge);
+        color *= edge;
+        clear = mix(1.0, clear, edge);
         // (the white water standing on a breaker hides all behind it)
-        color = mix(color, foamLight * 0.85, foam * mix(0.9, 1.0, smoothstep(0.05, 0.3, breaker)) * smoothstep(0.0, 0.0015, shallow));
+        float covered = foam * mix(0.9, 1.0, smoothstep(0.05, 0.3, breaker)) * smoothstep(0.0, 0.0015, shallow);
+        color = mix(color, foamLight * 0.85, covered);
+        clear *= 1.0 - covered;
 
-        color = islandAir(color, vWorldPos, dist);
-        gl_FragColor = vec4(gammaCorrectOutput(color), 1.0);
+        // and the air between it and the eye hazes all of it
+        float haze = dynamicSkyHazeAmount(islandEye, vWorldPos);
+        color = mix(color, dynamicSkyHazeColor(vWorldPos - islandEye), haze);
+        clear *= 1.0 - haze;
+        gl_FragColor = vec4(gammaCorrectOutput(color), 1.0 - clear);
     }
 `;
 
@@ -2252,7 +2313,6 @@ export const sprayVertexGLSL = /* glsl */ `
         vWorldPos = world;
         vRestXZ = xz;
         gl_Position = matrix_viewProjection * vec4(world, 1.0);
-        vClipPos = gl_Position;
     }
 `;
 
@@ -2303,7 +2363,6 @@ export const sprayFragmentGLSL = /* glsl */ `
 const swayGLSL = /* glsl */ `
     uniform vec4 islandBreeze;      // xy: the way the wind blows; z: its strength; w: time
     uniform vec4 swayParams;        // x: the plant's height; y: how far it sways; z: how its leaves flutter; w: how far off it shrinks away, or 0
-    uniform vec3 islandEye;
 
     vec4 getPosition() {
         dModelMatrix = getModelMatrix();
@@ -2364,9 +2423,6 @@ export const barkChunks = { ...litChunks(), transformVS: swayGLSL };
  */
 const rootGLSL = /* glsl */ `
     uniform vec4 swayParams;
-    uniform vec3 islandEye;
-    uniform highp sampler2D islandHeightMap;
-    uniform vec4 islandHeightParams;
 
     vec4 getPosition() {
         dModelMatrix = getModelMatrix();
@@ -2425,7 +2481,6 @@ const coralInstancingGLSL = /* glsl */ `
     attribute vec4 instance_line3;
     attribute vec4 instance_line4;
     attribute vec4 instance_color;
-    uniform vec3 islandEye;
 
     mat4 getModelMatrix() {
         mat4 m = matrix_model * mat4(instance_line1, instance_line2, instance_line3, instance_line4);
@@ -2481,6 +2536,7 @@ const coralSurfaceGLSL = /* glsl */ `
     // (only the forward pass has the surface's normal)
     #ifdef FORWARD_PASS
     float coralHeight;
+    vec2 coralSlope;
     float coralShade;
     bool coralReady = false;
 
@@ -2501,12 +2557,18 @@ const coralSurfaceGLSL = /* glsl */ `
         // the lobes: where the noise crosses its middle runs a network of creases, and between
         // them it rises into rounded knobs a hand or two across (only its broad octaves, so the
         // creases run smoothly)
-        float crease = min(abs(coralNoise(p, w, 1.0 / 0.9, vec2(0.0), 2.5).r - 0.5) * 3.5, 1.0);
+        float rise = (coralNoise(p, w, 1.0 / 0.9, vec2(0.0), 2.5).r - 0.5) * 3.5;
+        float crease = min(abs(rise), 1.0);
         float lobes = 1.0 - (1.0 - crease) * (1.0 - crease);
+        // (creases finer than a few pixels would only bump the normal into noise: their shading stays)
+        float relief = CORAL_RELIEF * 0.05 * (1.0 - smoothstep(0.015, 0.04, footprint));
+        // how the lobes rise to the next pixel across and down: the noise's own change, which is
+        // smooth, through the creases' V at this very pixel (the V's change read off the block of
+        // pixels the GPU shades together would step along the creases like stairs)
+        coralSlope = vec2(dFdx(rise), dFdy(rise)) * 2.0 * (1.0 - crease) * sign(rise) * relief;
         float polyps = mix(0.5, coralNoise(p, w, 1.0 / 0.045, vec2(0.53, 0.19), 0.0).g, 1.0 - smoothstep(0.004, 0.012, footprint));
         float patches = coralNoise(p, w, 1.0 / 1.3, vec2(0.29, 0.83), 0.0).b;
-        // (creases finer than a few pixels would only bump the normal into noise: their shading stays)
-        coralHeight = CORAL_RELIEF * (lobes * 0.05 * (1.0 - smoothstep(0.015, 0.04, footprint)) + polyps * 0.003);
+        coralHeight = CORAL_RELIEF * polyps * 0.003;
         // the knobs' tops paler, the creases between them dark
         coralShade = mix(1.0, mix(0.6, 1.1, lobes), min(CORAL_RELIEF * 1.5, 1.0)) * mix(0.8, 1.12, patches) * mix(0.94, 1.04, polyps);
     }
@@ -2526,18 +2588,19 @@ export const coralChunks = (sway, textured, relief, reach) => ({
     ...litChunks(/* glsl */ `
         #define CORAL_RELIEF ${relief.toFixed(3)}
         ${coralSurfaceGLSL}
-    `),
+    `, {
+        vertexDeclarations: /* glsl */ `
+            varying vec4 vCoralTint;
+        `,
+        vertexEnd: /* glsl */ `
+            #ifdef INSTANCING
+                vCoralTint = instance_color;
+            #else
+                vCoralTint = vec4(1.0);
+            #endif
+        `
+    }),
     transformInstancingVS: `#define CORAL_REACH ${reach.toFixed(1)}\n${coralInstancingGLSL}`,
-    litUserDeclarationVS: /* glsl */ `
-        varying vec4 vCoralTint;
-    `,
-    litUserMainEndVS: /* glsl */ `
-        #ifdef INSTANCING
-            vCoralTint = instance_color;
-        #else
-            vCoralTint = vec4(1.0);
-        #endif
-    `,
     ...(textured ? {} : {
         diffusePS: /* glsl */ `
             void getAlbedo() {
@@ -2559,7 +2622,7 @@ export const coralChunks = (sway, textured, relief, reach) => ({
                 vec3 r1 = cross(dpdy, n);
                 vec3 r2 = cross(n, dpdx);
                 float det = dot(dpdx, r1);
-                vec3 grad = sign(det) * (dFdx(coralHeight) * r1 + dFdy(coralHeight) * r2);
+                vec3 grad = sign(det) * ((dFdx(coralHeight) + coralSlope.x) * r1 + (dFdy(coralHeight) + coralSlope.y) * r2);
                 dNormalW = normalize(abs(det) * n - grad);
             }
         `
@@ -2642,19 +2705,20 @@ export const hullChunks = ({ length, draft, sheer }) => ({
             hullStain = max(stain, slime);
         }
         #endif
-    `),
-    litUserDeclarationVS: /* glsl */ `
-        varying vec3 vHullPosition;
-        varying vec3 vHullNormal;
-    `,
-    litUserMainEndVS: /* glsl */ `
-        vHullPosition = vertex_position.xyz;
-        #ifdef NORMALS
-            vHullNormal = vertex_normal;
-        #else
-            vHullNormal = vec3(1.0, 0.0, 0.0);
-        #endif
-    `,
+    `, {
+        vertexDeclarations: /* glsl */ `
+            varying vec3 vHullPosition;
+            varying vec3 vHullNormal;
+        `,
+        vertexEnd: /* glsl */ `
+            vHullPosition = vertex_position.xyz;
+            #ifdef NORMALS
+                vHullNormal = vertex_normal;
+            #else
+                vHullNormal = vec3(1.0, 0.0, 0.0);
+            #endif
+        `
+    }),
     diffusePS: /* glsl */ `
         void getAlbedo() {
             hullPrepare();

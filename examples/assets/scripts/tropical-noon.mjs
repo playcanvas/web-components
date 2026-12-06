@@ -1,6 +1,7 @@
 import {
     ADDRESS_CLAMP_TO_EDGE,
     BLEND_NORMAL,
+    BLEND_PREMULTIPLIED,
     BoundingBox,
     CLOUDTYPE_VOLUMETRIC,
     CULLFACE_NONE,
@@ -10,6 +11,7 @@ import {
     Entity,
     FILTER_LINEAR,
     FILTER_NEAREST,
+    FUNC_EQUAL,
     Mat4,
     Mesh,
     MeshInstance,
@@ -26,11 +28,13 @@ import {
     SEMANTIC_POSITION,
     SHADERLANGUAGE_GLSL,
     SORTMODE_FRONT2BACK,
+    STENCILOP_INCREMENT,
     Script,
     ShaderChunks,
     ShaderMaterial,
     ShaderUtils,
     StandardMaterial,
+    StencilParameters,
     TYPE_FLOAT32,
     Texture,
     Vec3,
@@ -1038,7 +1042,7 @@ const buildSpray = (device) => {
 
 /**
  * The sea's surface: a polar grid around the camera, out past the horizon, which the waves move,
- * drawn with a shader of its own after everything beneath it, which it bends the view of.
+ * drawn with a shader of its own over everything beneath it, which shows through it.
  */
 export class NoonWater extends Script {
     static scriptName = 'noonWater';
@@ -1083,9 +1087,16 @@ export class NoonWater extends Script {
         mesh.update();
         mesh.aabb = new BoundingBox(new Vec3(0, 0, 0), new Vec3(30000, 10, 30000));
 
-        const makeMaterial = (band) => {
+        // The water is drawn with the transparent things, over the scene beneath it: it adds its
+        // own light and lets a share of what is under it show through (premultiplied by that
+        // share). Seen through, one stretch of it would show another behind it, a wave's back
+        // behind its crest, or the hanging skirts of the strip's pieces, or the sea where the strip
+        // overlaps it: so it is drawn twice, first its depth alone, then shaded only where it is
+        // the nearest water, and only once there (where two stretches cross, far off, the depth
+        // cannot tell them apart; the stencil keeps the first)
+        const makeMaterial = (band, depth) => {
             const material = new ShaderMaterial({
-                uniqueName: band ? 'NoonWaterBand' : 'NoonWater',
+                uniqueName: `NoonWater${band ? 'Band' : ''}${depth ? 'Depth' : ''}`,
                 vertexGLSL: waterVertexGLSL,
                 fragmentGLSL: waterFragmentGLSL,
                 attributes: {
@@ -1096,30 +1107,41 @@ export class NoonWater extends Script {
             if (band) {
                 material.setDefine('ISLAND_BAND', true);
             }
-            // Drawn with the transparent things, after the scene beneath has been captured for it
-            // to bend, but it covers what it is drawn over completely, and hides what is under it
-            material.blendType = BLEND_NORMAL;
-            material.depthWrite = true;
+            if (depth) {
+                material.setDefine('ISLAND_DEPTH', true);
+                material.redWrite = material.greenWrite = material.blueWrite = material.alphaWrite = false;
+            } else {
+                material.blendType = BLEND_PREMULTIPLIED;
+                material.depthWrite = false;
+                material.stencilFront = material.stencilBack = new StencilParameters({
+                    func: FUNC_EQUAL,
+                    ref: 0,
+                    zpass: STENCILOP_INCREMENT,
+                    readMask: 1,
+                    writeMask: 1
+                });
+            }
             material.cull = CULLFACE_NONE;
             material.update();
             return material;
         };
-        const material = makeMaterial(false);
-        this.material = material;
-
-        const mi = new MeshInstance(mesh, material);
-        mi.cull = false;
-        // first of the transparent things, so whatever floats over the water is drawn over it
-        mi.calculateSortDistance = () => 1e9;
+        // (the depth first: the transparent things are drawn farthest first, and the water first
+        // of them, so whatever floats over it is drawn over it)
+        const drawTwice = (piece, shaded, depth) => [[depth, 2e9], [shaded, 1e9]].map(([material, order]) => {
+            const meshInstance = new MeshInstance(piece, material);
+            meshInstance.calculateSortDistance = () => order;
+            return meshInstance;
+        });
+        this._materials = [makeMaterial(false, false), makeMaterial(false, true)];
+        const sea = drawTwice(mesh, ...this._materials);
+        sea.forEach((meshInstance) => {
+            meshInstance.cull = false;
+        });
         // and the strip along the reef, with the breakers in it: each piece at each of its grids,
         // the one its distance needs shown each frame (see postUpdate)
-        const bandMaterial = makeMaterial(true);
-        this._band = BAND_LODS.map(grid => buildReefBand(device, grid).map((piece) => {
-            const bandMi = new MeshInstance(piece, bandMaterial);
-            bandMi.calculateSortDistance = () => 1e9;
-            return bandMi;
-        }));
-        const band = this._band.flat();
+        const bandMaterials = [makeMaterial(true, false), makeMaterial(true, true)];
+        this._band = BAND_LODS.map(grid => buildReefBand(device, grid).map(piece => drawTwice(piece, ...bandMaterials)));
+        const band = this._band.flat(2);
         // and the spray the breakers throw up, drawn over the water, see through
         const sprayMaterial = new ShaderMaterial({
             uniqueName: 'NoonSpray',
@@ -1140,7 +1162,7 @@ export class NoonWater extends Script {
             return sprayMi;
         });
         this.entity.addComponent('render', {
-            meshInstances: [mi, ...band, ...spray],
+            meshInstances: [...sea, ...band, ...spray],
             castShadows: false,
             receiveShadows: false
         });
@@ -1151,17 +1173,21 @@ export class NoonWater extends Script {
         const eye = this.camera.getPosition();
         this._center[0] = eye.x;
         this._center[1] = eye.z;
-        this.material.setParameter('waterCenter', this._center);
+        for (const material of this._materials) {
+            material.setParameter('waterCenter', this._center);
+        }
         // each of the strip's pieces at the grid its distance needs
         const height = eye.y - SEA_LEVEL;
         for (let p = 0; p < BAND_PIECES; p++) {
-            const box = this._band[0][p].mesh.aabb;
+            const box = this._band[0][p][0].mesh.aabb;
             const dx = Math.max(Math.abs(eye.x - box.center.x) - box.halfExtents.x, 0);
             const dz = Math.max(Math.abs(eye.z - box.center.z) - box.halfExtents.z, 0);
             const distance = Math.sqrt(dx * dx + dz * dz + height * height);
             const lod = BAND_LODS.findIndex(grid => distance < grid.reach);
             for (let l = 0; l < BAND_LODS.length; l++) {
-                this._band[l][p].visible = l === lod;
+                for (const meshInstance of this._band[l][p]) {
+                    meshInstance.visible = l === lod;
+                }
             }
         }
     }

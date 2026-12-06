@@ -121,18 +121,18 @@
             <pc-asset src="../node_modules/playcanvas/scripts/esm/first-person-controller.mjs"></pc-asset>
             <pc-asset src="assets/scripts/tropical-noon.mjs"></pc-asset>
             <pc-scene>
-                <!-- The camera. Its camera frame keeps a capture of the scene for the water to
-                     bend the view of, smooths the fronds' edges with 4x multisampling, and draws
-                     the engine's dynamic sky: the atmosphere at noon, the trade wind's cumulus,
-                     the sun's light kept in step with it, the scene's lighting from the sky, and
-                     the haze that fades the distance into it. Its view flies it round the island,
+                <!-- The camera. Its camera frame smooths the fronds' edges with 4x multisampling,
+                     keeps a stencil for the water to be drawn once at each point, and draws the
+                     engine's dynamic sky: the atmosphere at noon, the trade wind's cumulus, the
+                     sun's light kept in step with it, the scene's lighting from the sky, and the
+                     haze that fades the distance into it. Its view flies it round the island,
                      hands it to the camera controls, or lends it to the walker. -->
                 <pc-entity name="camera">
                     <pc-camera fov="50" near-clip="0.1" far-clip="30000"></pc-camera>
                     <pc-script>
                         <pc-script-instance name="cameraControls" move-speed="8" move-fast-speed="24" move-slow-speed="2" zoom-range="1 400"></pc-script-instance>
                         <pc-script-instance name="cameraFrame" attributes='{
-                            "rendering": { "toneMapping": "aces", "renderFormat": "rg11b10", "renderFormatFallback0": "rgba16", "samples": 4, "sceneColorMap": true },
+                            "rendering": { "toneMapping": "aces", "renderFormat": "rg11b10", "renderFormatFallback0": "rgba16", "samples": 4, "stencil": true },
                             "bloom": { "enabled": true, "intensity": 0.008, "blurLevel": 8 }
                         }'></pc-script-instance>
                         <pc-script-instance name="dynamicSkyEffect" attributes='{
