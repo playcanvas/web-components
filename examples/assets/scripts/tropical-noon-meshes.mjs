@@ -2065,19 +2065,21 @@ const tube = (geo, spine, radiusAt, sides, color, circumference) => {
  * as one rounded mass, and partly its own way, so the light breaks up leaf by leaf; and cards are
  * darker the deeper and lower in the crown they lie, the way the leaves inside a real crown are in
  * each other's shade. Cheap enough to plant by the thousand. The trunk and limbs are grown coarse
- * too, for far off: half the rings and sides.
+ * too, for far off: half the rings and sides; and the leaves, a third of the cards, larger, all
+ * from the outside of the crown.
  *
  * @param {() => number} rng - The random numbers to grow it by.
  * @param {number} size - Its rough height, in meters.
  * @param {boolean} [bush] - A bush instead: no trunk, a few low clumps.
- * @returns {{ bark: Geo, farBark: Geo, leaves: Geo, roots: Geo, spread: number }} The trunk and
- * limbs, again coarse, the leaf cards, the surface roots (none for a bush), and how far the crown
- * spreads from the trunk.
+ * @returns {{ bark: Geo, farBark: Geo, leaves: Geo, farLeaves: Geo, roots: Geo, spread: number }}
+ * The trunk and limbs, again coarse, the leaf cards, again coarse, the surface roots (none for a
+ * bush), and how far the crown spreads from the trunk.
  */
 export const growTree = (rng, size, bush = false) => {
     const bark = new Geo();
     const farBark = new Geo();
     const leaves = new Geo();
+    const farLeaves = new Geo();
     const roots = new Geo();
     const clumps = [];
     const barkColor = [1, 1, 1, 1];
@@ -2200,6 +2202,7 @@ export const growTree = (rng, size, bush = false) => {
         reachOfCrown = Math.max(reachOfCrown, distance(c, heart) + radius);
         spread = Math.max(spread, Math.hypot(c[0], c[2]) + radius);
     }
+    let outer = 0;
     for (const [c, radius] of clumps) {
         const cards = bush ? 12 : Math.round(8 + radius * 36);
         for (let q = 0; q < cards; q++) {
@@ -2215,20 +2218,26 @@ export const growTree = (rng, size, bush = false) => {
             const depth = distance(center, heart) / reachOfCrown;
             const height = (center[1] - heart[1]) / reachOfCrown;
             const shade = Math.min(Math.max(0.3 + 0.55 * depth + 0.25 * height, 0.28), 1.05) * (0.85 + rng() * 0.25);
-            const first = leaves.count;
-            for (let k = 0; k < 4; k++) {
-                const su = k & 1 ? 1 : -1;
-                const sv = k & 2 ? 1 : -1;
-                const corner = add(center, add(scale(u, su * half), scale(v, sv * half)));
-                const round = normalize(add(scale(normalize(sub(corner, heart)), 0.7), scale(normalize(sub(corner, c)), 0.3)));
-                const own = dot(n, round) < 0 ? scale(n, -1) : n;
-                const out = normalize(add(scale(round, 0.6), scale(own, 0.4)));
-                leaves.vertex(corner, out, k & 1 ? 1 : 0, k & 2 ? 1 : 0, [shade, shade, shade * 0.95, 1]);
-            }
-            leaves.indices.push(first, first + 1, first + 3, first, first + 3, first + 2);
+            const card = (geo, size) => {
+                const first = geo.count;
+                for (let k = 0; k < 4; k++) {
+                    const su = k & 1 ? 1 : -1;
+                    const sv = k & 2 ? 1 : -1;
+                    const corner = add(center, add(scale(u, su * size), scale(v, sv * size)));
+                    const round = normalize(add(scale(normalize(sub(corner, heart)), 0.7), scale(normalize(sub(corner, c)), 0.3)));
+                    const own = dot(n, round) < 0 ? scale(n, -1) : n;
+                    const out = normalize(add(scale(round, 0.6), scale(own, 0.4)));
+                    geo.vertex(corner, out, k & 1 ? 1 : 0, k & 2 ? 1 : 0, [shade, shade, shade * 0.95, 1]);
+                }
+                geo.indices.push(first, first + 1, first + 3, first, first + 3, first + 2);
+            };
+            card(leaves, half);
+            // far off, where only a crown's outside shows, every other card out on the clump's
+            // surface, larger, stands in for the rest
+            if (reach > 0.75 && outer++ % 2 === 0) card(farLeaves, half * 1.15);
         }
     }
-    return { bark, farBark, leaves, roots, spread };
+    return { bark, farBark, leaves, farLeaves, roots, spread };
 };
 
 /**

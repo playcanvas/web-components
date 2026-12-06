@@ -2425,9 +2425,17 @@ const coralInstancingGLSL = /* glsl */ `
     attribute vec4 instance_line3;
     attribute vec4 instance_line4;
     attribute vec4 instance_color;
+    uniform vec3 islandEye;
 
     mat4 getModelMatrix() {
-        return matrix_model * mat4(instance_line1, instance_line2, instance_line3, instance_line4);
+        mat4 m = matrix_model * mat4(instance_line1, instance_line2, instance_line3, instance_line4);
+        // far off, a colony shrinks into the sea floor before its square of the reef stops being
+        // drawn, so the reef fades out of the view rather than pops
+        float s = max(1.0 - smoothstep(CORAL_REACH * 0.6, CORAL_REACH, distance(m[3].xyz, islandEye)), 1e-3);
+        m[0].xyz *= s;
+        m[1].xyz *= s;
+        m[2].xyz *= s;
+        return m;
     }
 `;
 
@@ -2510,15 +2518,16 @@ const coralSurfaceGLSL = /* glsl */ `
  *
  * @param {boolean} sway - Whether it rocks in the surge.
  * @param {boolean} textured - Whether its color comes from its texture rather than its vertices.
- * @param {number} [relief] - How far its lobes stand out of its mesh, a share of 5 cm; 0 for none.
+ * @param {number} relief - How far its lobes stand out of its mesh, a share of 5 cm; 0 for none.
+ * @param {number} reach - How far from the eye it is drawn, in meters: it shrinks away toward it.
  * @returns {Record<string, string>} The chunks.
  */
-export const coralChunks = (sway, textured, relief = 0) => ({
+export const coralChunks = (sway, textured, relief, reach) => ({
     ...litChunks(/* glsl */ `
         #define CORAL_RELIEF ${relief.toFixed(3)}
         ${coralSurfaceGLSL}
     `),
-    transformInstancingVS: coralInstancingGLSL,
+    transformInstancingVS: `#define CORAL_REACH ${reach.toFixed(1)}\n${coralInstancingGLSL}`,
     litUserDeclarationVS: /* glsl */ `
         varying vec4 vCoralTint;
     `,
