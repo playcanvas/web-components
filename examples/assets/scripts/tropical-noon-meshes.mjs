@@ -1520,19 +1520,38 @@ export const buildBoat = () => {
 // Palms, trees and bushes
 // ---------------------------------------------------------------------------------------------
 
+/** How wide the frond textures are, in texels, and the strip down their left edge the stem takes. */
+const FROND_TEXELS = 128;
+const FROND_STEM_TEXELS = 3;
+
+/**
+ * Where across a frond's texture its stem is drawn from: the middle of its strip (see paintFrond),
+ * at the texture's left edge, where the leaflets spring from the midrib.
+ */
+const FROND_STEM_U = FROND_STEM_TEXELS * 0.5 / FROND_TEXELS;
+
 /**
  * A coconut palm's frond, one side of it: leaflets springing from the midrib along the texture's
  * left edge and reaching across it toward its tip, longest at the middle of the frond. Alpha marks
  * the leaflets. A dead frond's are dry, tan to gray brown, narrower, hanging closer to the midrib,
- * and some torn away.
+ * and some torn away. Down the left edge runs a strip of the stem's color, pale and yellow at the
+ * frond's foot and greener toward its tip, which the stem itself is drawn with (see buildPalm), so
+ * it sways and flutters with the leaflets, as one mesh with them.
  *
  * @param {boolean} [dead] - Paint a dead frond.
  * @returns {HTMLCanvasElement} The canvas.
  */
 export const paintFrond = (dead = false) => {
-    const W = 128;
+    const W = FROND_TEXELS;
     const H = 512;
     const { canvas, ctx } = makeCanvas(W, H);
+    const stem = () => {
+        const gradient = ctx.createLinearGradient(0, 0, 0, H);
+        gradient.addColorStop(0, dead ? 'rgb(150, 128, 94)' : 'rgb(172, 164, 92)');
+        gradient.addColorStop(1, dead ? 'rgb(126, 110, 84)' : 'rgb(118, 136, 66)');
+        ctx.fillStyle = gradient;
+        ctx.fillRect(0, 0, FROND_STEM_TEXELS, H);
+    };
     if (dead) {
         const rng = random(19);
         ctx.clearRect(0, 0, W, H);
@@ -1561,6 +1580,7 @@ export const paintFrond = (dead = false) => {
             ctx.fill();
             ctx.restore();
         }
+        stem();
         return canvas;
     }
     const rng = random(17);
@@ -1592,6 +1612,7 @@ export const paintFrond = (dead = false) => {
         ctx.stroke();
         ctx.restore();
     }
+    stem();
     return canvas;
 };
 
@@ -1853,7 +1874,13 @@ export const buildPalm = (rng, shape) => {
     const golden = Math.PI * (3 - Math.sqrt(5));
     const crown = add(top, [0, -0.6, 0]);
     // a frond springing from the trunk's side, `below` meters under its top: the crown spans the
-    // last meter of the trunk, its oldest fronds lowest; the coarse one has every other joint
+    // last meter of the trunk, its oldest fronds lowest; the coarse one has every other joint.
+    // Its stem runs the whole length, a bare stalk for its first STALK of it and then the midrib
+    // its leaflets spring from, thick where it leaves the crown and thin at the tip; it is drawn
+    // with the frond's texture, from the stem's strip down its edge (see paintFrond). The coarse
+    // frond has none: as far off as it is drawn, the stem would be a pixel wide, and the strip
+    // along the leaflets' edge stands in for it
+    const STALK = 0.15;
     const frond = (azimuth, elevation, len, droop, color, below = 0, [full, coarse] = [fronds, far.fronds], narrow = 1) => {
         const d0 = [Math.cos(elevation) * Math.cos(azimuth), Math.sin(elevation), Math.cos(elevation) * Math.sin(azimuth)];
         const steps = 10;
@@ -1865,17 +1892,28 @@ export const buildPalm = (rng, shape) => {
             points.push(p);
             p = add(p, scale(dir, len / steps));
         }
+        // a point along it, a share t of the way from its foot
+        const at = (t) => {
+            const f = Math.min(t * steps, steps - 1e-6);
+            const i = Math.floor(f);
+            return lerp(points[i], points[i + 1], f - i);
+        };
+        const thickness = t => len * (0.0085 - 0.0068 * Math.pow(t, 0.6));
+        const stemUV = t => [FROND_STEM_U, Math.max(t - STALK, 0) / (1 - STALK)];
+        tube(full, points, thickness, 4, color, 1, stemUV);
         for (const [geo, stride] of [[full, 1], [coarse, 2]]) {
             for (const wing of [-1, 1]) {
                 const first = geo.count;
                 for (let i = 0; i <= steps; i += stride) {
+                    // (t, how far along the leaflets, from the end of the stalk to the tip)
                     const t = i / steps;
-                    const tangent = normalize(sub(points[Math.min(i + 1, steps)], points[Math.max(i - 1, 0)]));
+                    const s = STALK + (1 - STALK) * t;
+                    const tangent = normalize(sub(at(Math.min(s + 0.05, 1)), at(Math.max(s - 0.05, 0))));
                     const side = normalize(cross(tangent, [0, 1, 0]));
                     // the leaflets hang down from the midrib, forming a keel
                     const hang = normalize(add(add(scale(side, wing), [0, -0.5, 0]), scale(tangent, 0.25)));
                     const width = narrow * (len / 4.8) * 1.15 * Math.pow(Math.sin(Math.PI * (0.06 + 0.9 * t)), 0.6);
-                    const rib = points[i];
+                    const rib = at(s);
                     const tip = add(rib, scale(hang, width));
                     const outward = normalize(add(scale(normalize(sub(rib, crown)), 0.7), [0, 0.6, 0]));
                     const outTip = normalize(add(scale(normalize(sub(tip, crown)), 0.7), [0, 0.5, 0]));
@@ -2023,8 +2061,10 @@ export const paintJungleBark = () => {
  * @param {number} sides - Sides around it.
  * @param {number[]} color - Its color.
  * @param {number} circumference - Meters (in the tree's units) per texture repeat along it.
+ * @param {((t: number) => number[])|null} [uvAt] - Its texture coordinates a share of the way along
+ * it, the same all round, in place of ones that run round and along it.
  */
-const tube = (geo, spine, radiusAt, sides, color, circumference) => {
+const tube = (geo, spine, radiusAt, sides, color, circumference, uvAt = null) => {
     const rings = spine.length - 1;
     const grid = [];
     const radials = [];
@@ -2056,7 +2096,8 @@ const tube = (geo, spine, radiusAt, sides, color, circumference) => {
             const dv = sub(grid[Math.min(i + 1, rings)].ring[k], grid[Math.max(i - 1, 0)].ring[k]);
             let n = normalize(cross(du, dv));
             if (dot(n, radials[i][k]) < 0) n = scale(n, -1);
-            geo.vertex(ring[k], n, k / sides, grid[i].along / circumference, color);
+            const [u, v] = uvAt ? uvAt(i / rings) : [k / sides, grid[i].along / circumference];
+            geo.vertex(ring[k], n, u, v, color);
         }
     }
     for (let i = 0; i < rings; i++) {

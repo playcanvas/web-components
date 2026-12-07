@@ -2644,19 +2644,16 @@ const demoShots = (island) => {
 /** The ways round the island: filmed in the demo, flown freely, and on foot. */
 const MODES = ['demo', 'explore', 'walk'];
 
-/** The keys that move the camera, which take over from the demo as a drag does. */
-const MOVE_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
-
 /**
  * The camera's ways round the island, and the switch between them, its `mode`. In the demo, as
  * the page opens, the camera films the island shot by shot (see demoShots), round and round, until
- * a drag, the wheel or a move key takes over; the page's `shot` query parameter, a shot's name or
- * number, holds it on that one shot, for a closer look or a recording. The app fires `noon:cut`
- * with the shot at each cut, so what follows the camera by easing can jump with it. Exploring,
- * the camera controls fly it, from wherever it was. Walking, the walker carries it (see
- * NoonWalk). Number keys 1 to 6 put the camera at the island's viewpoints, as the page's `cam`
- * query parameter does, to explore from there. The app fires `noon:mode` with the mode whenever
- * it changes.
+ * the mode is set to another: a click on the view, as wakes the page's sound, leaves it filming.
+ * The page's `shot` query parameter, a shot's name or number, holds it on that one shot, for a
+ * closer look or a recording. The app fires `noon:cut` with the shot at each cut, so what follows
+ * the camera by easing can jump with it. Exploring, the camera controls fly it, from wherever it
+ * was. Walking, the walker carries it (see NoonWalk). Out of the demo, number keys 1 to 6 put the
+ * camera at the island's viewpoints, as the page's `cam` query parameter does, to explore from
+ * there. The app fires `noon:mode` with the mode whenever it changes.
  */
 export class NoonView extends Script {
     static scriptName = 'noonView';
@@ -2730,30 +2727,15 @@ export class NoonView extends Script {
         // the page's lens, for every mode but the demo, which changes it shot by shot
         this._fov = this.entity.camera.fov;
 
-        // A drag, the wheel or a move key takes over from the demo: heard before the camera
-        // controls hear it, so that they are already on, and start moving with it
-        const canvas = this.app.graphicsDevice.canvas;
-        const takeOver = (e) => {
-            if (this._mode === 'demo' && (e.type === 'keydown' ? MOVE_KEYS.has(e.code) : e.target === canvas)) {
-                this.mode = 'explore';
-            }
-        };
         const onKey = (e) => {
-            if (e.target instanceof HTMLInputElement || e.repeat) return;
+            if (this._mode === 'demo' || e.target instanceof HTMLInputElement || e.repeat) return;
             const index = Number(e.key) - 1;
             if (index >= 0 && index < this.names.length) {
                 this.go(this.names[index]);
             }
         };
-        const capture = { capture: true, passive: true };
-        window.addEventListener('pointerdown', takeOver, capture);
-        window.addEventListener('wheel', takeOver, capture);
-        window.addEventListener('keydown', takeOver, capture);
         window.addEventListener('keydown', onKey);
         this.on('destroy', () => {
-            window.removeEventListener('pointerdown', takeOver, capture);
-            window.removeEventListener('wheel', takeOver, capture);
-            window.removeEventListener('keydown', takeOver, capture);
             window.removeEventListener('keydown', onKey);
         });
     }
@@ -3249,7 +3231,9 @@ export class NoonWalk extends Script {
  * The island's sound, made with Web Audio: the lagoon lapping on the sand, the far roar of the
  * surf on the reef, the trade wind in the palms rising and falling with its gusts, and now and
  * then a bird. It starts at the first click or key press, as browsers ask, and swells or fades
- * with how near the camera is to the beach.
+ * with how near the camera is to the beach. It pauses while the page is hidden, in a tab in the
+ * background or a minimized window, and goes on when it is shown again; and it fades out while
+ * it is `muted`, as the page's sound switch sets it, and back in when it is not.
  */
 export class NoonAudio extends Script {
     static scriptName = 'noonAudio';
@@ -3270,16 +3254,53 @@ export class NoonAudio extends Script {
      */
     volume = 0.6;
 
+    /** @private */
+    _muted = false;
+
+    /**
+     * Whether the sound is off.
+     *
+     * @attribute
+     * @type {boolean}
+     */
+    set muted(value) {
+        this._muted = value;
+        this._fade();
+    }
+
+    get muted() {
+        return this._muted;
+    }
+
     initialize() {
         this.island = getIsland(this.app);
         const start = () => this._start();
+        const visibility = () => {
+            if (document.hidden) {
+                this.context?.suspend();
+            } else {
+                this.context?.resume();
+            }
+        };
         window.addEventListener('pointerdown', start, { once: true });
         window.addEventListener('keydown', start, { once: true });
+        document.addEventListener('visibilitychange', visibility);
         this.on('destroy', () => {
             window.removeEventListener('pointerdown', start);
             window.removeEventListener('keydown', start);
+            document.removeEventListener('visibilitychange', visibility);
             this.context?.close();
         });
+    }
+
+    /**
+     * Fades the sound in to its volume, or out while it is muted: it never cuts in or out.
+     *
+     * @private
+     */
+    _fade() {
+        if (!this.master) return;
+        this.master.gain.setTargetAtTime(this._muted ? 0 : this.volume, this.context.currentTime, 0.12);
     }
 
     _start() {
@@ -3287,9 +3308,10 @@ export class NoonAudio extends Script {
         const ctx = new AudioContext();
         this.context = ctx;
         const master = ctx.createGain();
-        master.gain.value = this.volume;
+        master.gain.setValueAtTime(0, ctx.currentTime);
         master.connect(ctx.destination);
         this.master = master;
+        this._fade();
 
         // two seconds of brown noise, looped, for the sea and the wind to be made from
         const noise = ctx.createBuffer(1, ctx.sampleRate * 4, ctx.sampleRate);
