@@ -192,10 +192,10 @@ const mirrorGLSL = /* glsl */ `
         return ground + textureLod(islandMirrorCanopy, (xz - islandMirrorParams.xy) * islandMirrorParams.z, 0.0).r;
     }
 
-    // A surface lit as the island's are: the sun, less where it faces away and in the clouds'
-    // shadow, and the sky, more on what faces up
+    // A surface lit as the island's are: the sun, less where it faces away, and the sky, more on
+    // what faces up
     vec3 islandMirrorLight(vec3 albedo, vec3 n, vec3 p, float sunShare) {
-        float sun = max(dot(n, islandSunDirection), 0.0) * islandCloudShade(p) * sunShare;
+        float sun = max(dot(n, islandSunDirection), 0.0) * sunShare;
         return albedo * (islandSunColor * sun + islandAmbient * (0.3 + 0.2 * n.y));
     }
 
@@ -344,15 +344,14 @@ const mirrorGLSL = /* glsl */ `
         vec2 uv = (p.xz - lo) * islandMirrorParams.z;
         vec4 m = textureLod(islandMirrorMap, uv, 0.0);
         if (crown) {
-            float cloud = islandCloudShade(p);
             float vary = mix(0.8, 1.2, texture(islandNoiseMap, p.xz * (1.0 / 5.0)).g);
             if (p.y > crownTop - 0.3) {
                 // its top, in the sun
-                return vec3(0.1, 0.14, 0.04) * vary * (islandSunColor * 0.7 * cloud + islandAmbient * 0.5);
+                return vec3(0.1, 0.14, 0.04) * vary * (islandSunColor * 0.7 + islandAmbient * 0.5);
             }
             // the fronds' undersides, glowing yellow green with the sun through them, as they
             // look from the beach
-            return vec3(0.14, 0.2, 0.06) * vary * (islandSunColor * 0.22 * cloud + islandAmbient * 0.35);
+            return vec3(0.14, 0.2, 0.06) * vary * (islandSunColor * 0.22 + islandAmbient * 0.35);
         }
         float texel = 1.0 / (islandMirrorParams.z * float(textureSize(islandMirrorMap, 0).x));
         float hl = islandMirrorSolid(p.xz - vec2(texel, 0.0));
@@ -617,68 +616,8 @@ const mirrorGLSL = /* glsl */ `
 `;
 
 // ---------------------------------------------------------------------------------------------
-// The clouds' shadows
+// The ripples
 // ---------------------------------------------------------------------------------------------
-
-/**
- * The cloud shadow map: for each point of a square of sea level around the eye, how much of the
- * sun's light gets through the clouds overhead to reach it. It is the engine's own clouds, the
- * dynamic sky's: the same density field (its dynamicSkyCloudsPS chunk), drifting on the same wind
- * (its uniforms, which the sky sets every frame), marched along the sunbeam from the point up
- * through the cloud layer. Only the clouds' broad shapes: the fine detail that frays their edges
- * in the sky never shows in a shadow, blurred out by the sun's width and the light scattered
- * sideways inside the cloud. The sunbeam dims through the cloud by Beer's law, as in the sky, but
- * four times faster: the sky's clouds are soft, while a real cumulus is so thick that its shadow
- * is its outline, a few tens of meters soft at the edge. Under it the ground keeps the whole sky's
- * light, and a little of the sun's, scattered down from the cloud's sunlit sides, so a cloud's
- * shadow is a little lighter than the shade under a palm.
- *
- * The square is anchored to the world, not to the eye, so the shadows never move with the eye:
- * from the island, the clouds overhead are those of the sky to within the eye's distance from the
- * middle of the island, a few hundred meters, small beside the clouds.
- */
-export const cloudShadowGLSL = /* glsl */ `
-    #include "dynamicSkyCloudsPS"
-
-    // how much thicker a real cumulus is to the sun than the sky's softened clouds, and how much
-    // of the sun's light a cloud's shadow still gets, scattered down from the cloud's sunlit sides
-    #define CLOUD_THICKNESS 4.0
-    #define CLOUD_SCATTERED 0.15
-
-    varying vec2 uv0;
-    uniform mat3 dynSkyRotation;
-    uniform vec4 islandCloudMapArea;    // xy: the map's corner, in meters; z: its size
-
-    void main(void) {
-        // the point of sea level, in the sky's frame, in kilometers (the sky mirrors x)
-        vec2 xz = islandCloudMapArea.xy + uv0 * islandCloudMapArea.z;
-        vec3 ground = (vec3(xz.x, 0.0, xz.y) * dynSkyRotation) * vec3(-0.001, 0.001, 0.001);
-
-        // the sunbeam's stretch through the cloud layer
-        vec3 L = normalize(dynSkyCloudLightDir);
-        float up = max(L.y, 0.05);
-        float t0 = dynSkyCloudVolume.x / up;
-        float t1 = dynSkyCloudVolume.y / up;
-        const int STEPS = 16;
-        float ds = (t1 - t0) / float(STEPS);
-        float scale = dynSkyCloudParams.z;
-
-        // the weather there: how much cloud, and how tall (it changes over tens of kilometers)
-        vec3 middle = ground + L * (0.5 * (t0 + t1));
-        vec4 weather = textureLod(dynSkyCloudMap, (middle.xz * scale + dynSkyCloudOffset.xy) * DYNSKY_WEATHER_SCALE, 0.0);
-        float coverage = dynSkyFieldCoverage(weather.a);
-        float kind = mix(0.5, 1.0, weather.r);
-
-        float density = 0.0;
-        for (int i = 0; i < STEPS; i++) {
-            vec3 pos = ground + L * (t0 + (float(i) + 0.5) * ds);
-            density += dynSkyVolumeDensity(pos * scale, dynSkyHeightFraction(pos), coverage, kind, false);
-        }
-        float depth = DYNSKY_EXTINCTION * density * ds;
-        float light = mix(CLOUD_SCATTERED, 1.0, exp(-depth * CLOUD_THICKNESS));
-        gl_FragColor = vec4(light, light, light, 1.0);
-    }
-`;
 
 /**
  * The ripple map, drawn every frame: each texel the slopes of the ripples' two fields at that
@@ -706,30 +645,6 @@ export const rippleGLSL = /* glsl */ `
         vec2 a = rippleSlope(0);
         vec2 b = rippleSlope(RIPPLE_WAVES);
         gl_FragColor = clamp(vec4(a, b) + 0.5, 0.0, 1.0);
-    }
-`;
-
-/**
- * How much of the sun's light the clouds let through to a point, from the cloud shadow map:
- * followed down the sunbeam to sea level, where the map is drawn. Toward the map's edges, kilometers
- * off, the shadows fade out.
- */
-const cloudShadeGLSL = /* glsl */ `
-    uniform sampler2D islandCloudMap;
-    uniform vec4 islandCloudParams;     // xy: the cloud shadow map's corner; z: one over its size; w: the sky's share of the light from above
-
-    float islandCloudShade(vec3 position) {
-        vec2 xz = position.xz - islandSunDirection.xz * ((position.y - islandWater.x) / max(islandSunDirection.y, 0.05));
-        vec2 uv = (xz - islandCloudParams.xy) * islandCloudParams.z;
-        float shade = texture(islandCloudMap, uv).r;
-        float off = max(abs(uv.x - 0.5), abs(uv.y - 0.5));
-        return mix(shade, 1.0, smoothstep(0.38, 0.48, off));
-    }
-
-    // The light the sea scatters back from inside it, or that lights the floor through it: the
-    // sun's share goes in a cloud's shadow, the sky's stays
-    float islandCloudGlow(vec3 position) {
-        return mix(islandCloudParams.w, 1.0, islandCloudShade(position));
     }
 `;
 
@@ -817,8 +732,6 @@ const mediumGLSL = /* glsl */ `
         uniform vec4 screen_size;       // the engine's: width, height, and one over each, in pixels
     #endif
 
-    ${cloudShadeGLSL}
-
     ${bentGLSL}
 
     // The sunlight the ground bounces back up onto whatever faces sideways or down above it: on a
@@ -831,7 +744,7 @@ const mediumGLSL = /* glsl */ `
         float cover = texture(islandCanopyMap, (position.xz - islandCanopyParams.xy) * islandCanopyParams.z).r;
         float near = 1.0 - smoothstep(2.0, 12.0, position.y - ground);
         float shore = smoothstep(-1.5, 0.3, ground - islandWater.x) * smoothstep(-0.1, 0.1, position.y - islandWater.x);
-        return islandBounce * (0.5 - 0.5 * normal.y) * near * shore * (1.0 - 0.85 * cover) * islandCloudShade(position);
+        return islandBounce * (0.5 - 0.5 * normal.y) * near * shore * (1.0 - 0.85 * cover);
     }
 
     // How much of the sky the jungle's crowns hide from a point: none at the top of the canopy,
@@ -886,7 +799,7 @@ const mediumGLSL = /* glsl */ `
                 vec3 through = exp(-islandExtinction * dist);
                 // the water's glow, mostly that of the water around the eye, so the view fades
                 // into one blue in every direction
-                vec3 glow = islandScatter * exp(-islandDownwelling * mix(eyeBelow, below, 0.12) * 0.7) * islandCloudGlow(islandEye);
+                vec3 glow = islandScatter * exp(-islandDownwelling * mix(eyeBelow, below, 0.12) * 0.7);
                 return color * through + glow * (1.0 - through);
             }
             float air = dist * (-below) / max(eyeBelow - below, 1e-4);
@@ -896,7 +809,7 @@ const mediumGLSL = /* glsl */ `
             float water = dist * below / max(below - eyeBelow, 1e-4);
             color *= exp(-islandDownwelling * below);
             vec3 through = exp(-islandExtinction * water);
-            vec3 glow = islandScatter * exp(-islandDownwelling * min(below, 8.0) * 0.2) * islandCloudGlow(position);
+            vec3 glow = islandScatter * exp(-islandDownwelling * min(below, 8.0) * 0.2);
             return color * through + glow * (1.0 - through);
         }
         return islandAir(color, position, dist);
@@ -938,7 +851,7 @@ const fogGLSL = /* glsl */ `
 /** Diffuse lighting with the caustics in it: the sun's light, focused by the waves. */
 const causticDiffuseGLSL = /* glsl */ `
     float getLightDiffuse(vec3 worldNormal, vec3 viewDir, vec3 lightDirNorm) {
-        return max(dot(worldNormal, -lightDirNorm), 0.0) * islandCaustic(vPositionW) * islandCloudShade(vPositionW);
+        return max(dot(worldNormal, -lightDirNorm), 0.0) * islandCaustic(vPositionW);
     }
 `;
 
@@ -983,7 +896,7 @@ const bounceGLSL = (leaves = false) => /* glsl */ `
 
     void getEmission() {
         #ifdef FORWARD_PASS
-            vec3 light = islandGroundBounce(vPositionW, dNormalW)${leaves ? ' + islandLeafFill * islandCloudShade(vPositionW)' : ''};
+            vec3 light = islandGroundBounce(vPositionW, dNormalW)${leaves ? ' + islandLeafFill' : ''};
             #ifdef STD_AO
                 light *= dAo;
             #endif
@@ -1016,7 +929,7 @@ export const dryChunks = {
     `,
     lightDiffuseLambertPS: /* glsl */ `
         float getLightDiffuse(vec3 worldNormal, vec3 viewDir, vec3 lightDirNorm) {
-            return max(dot(worldNormal, -lightDirNorm), 0.0) * islandCloudShade(vPositionW);
+            return max(dot(worldNormal, -lightDirNorm), 0.0);
         }
     `
 };
@@ -1996,8 +1909,6 @@ export const waterFragmentGLSL = /* glsl */ `
 
     ${waterCommonGLSL}
 
-    ${cloudShadeGLSL}
-
     // The engine's own reads of an environment atlas: its RGBP decoding, its rectangle for each
     // level of roughness, and its equirectangular mapping
     #include "decodePS"
@@ -2052,8 +1963,6 @@ export const waterFragmentGLSL = /* glsl */ `
         // The sea floor beneath, from the heightfield: how deep the water is here
         float floorHeight = texture(islandHeightMap, (xz - islandHeightParams.xy) * islandHeightParams.z).r;
         float depth = vWorldPos.y - floorHeight;
-        // how much of the sun the clouds let through here
-        float cloud = islandCloudShade(vWorldPos);
         // a film of water a few centimeters deep is glassy: the waves and ripples die in it
         float glassy = smoothstep(0.02, 0.5, depth);
 
@@ -2118,13 +2027,13 @@ export const waterFragmentGLSL = /* glsl */ `
             float edge = smoothstep(0.0, 0.15, dot(refracted, refracted));
             // what the mirror shows is the sea floor below, sunlit and blued by the water twice
             // over, or in deep water the sea's own glow
-            vec3 floorLight = (islandSunColor * max(islandSunDirection.y, 0.0) * 0.55 * cloud + islandAmbient * 0.5) * vec3(0.8, 0.77, 0.66);
+            vec3 floorLight = (islandSunColor * max(islandSunDirection.y, 0.0) * 0.55 + islandAmbient * 0.5) * vec3(0.8, 0.77, 0.66);
             floorLight *= exp(-islandDownwelling * max(depth, 0.0) * 2.0);
-            vec3 mirror = mix(islandScatter * islandCloudGlow(vWorldPos), floorLight, exp(-max(depth, 0.0) / 6.0));
+            vec3 mirror = mix(islandScatter, floorLight, exp(-max(depth, 0.0) / 6.0));
             // the world above shows through the window
             float open = (1.0 - fresnel) * edge;
             vec3 through = exp(-islandExtinction * dist);
-            vec3 glow = islandScatter * exp(-islandDownwelling * max(islandWater.x - islandEye.y, 0.0) * 0.7) * islandCloudGlow(islandEye);
+            vec3 glow = islandScatter * exp(-islandDownwelling * max(islandWater.x - islandEye.y, 0.0) * 0.7);
             vec3 color = mirror * (1.0 - open) * through + glow * (1.0 - through);
             float clear = open * dot(through, vec3(0.2126, 0.7152, 0.0722));
             gl_FragColor = vec4(gammaCorrectOutput(color), 1.0 - clear);
@@ -2139,9 +2048,9 @@ export const waterFragmentGLSL = /* glsl */ `
         // through it, turquoise
         if (breaker > 0.01) {
             vec3 through = exp(-islandExtinction * breaker * 3.0);
-            vec3 lit = (islandSunColor * max(islandSunDirection.y, 0.0) * cloud + islandAmbient) * exp(-islandExtinction * 3.0) * 0.08;
+            vec3 lit = (islandSunColor * max(islandSunDirection.y, 0.0) + islandAmbient) * exp(-islandExtinction * 3.0) * 0.08;
             float thin = clamp(breaker / breakerPeak, 0.0, 1.0);
-            vec3 body = mix(islandScatter * islandCloudGlow(vWorldPos), lit, thin * thin);
+            vec3 body = mix(islandScatter, lit, thin * thin);
             color = body * (1.0 - through);
             clear = dot(through, vec3(0.2126, 0.7152, 0.0722));
         }
@@ -2186,7 +2095,7 @@ export const waterFragmentGLSL = /* glsl */ `
         float dd = nh * nh * (a2 - 1.0) + 1.0;
         float ggx = a2 / (3.14159 * dd * dd);
         float visible = smoothstep(-0.02, 0.06, islandSunDirection.y);
-        float glitter = ggx * fresnel * 0.25 * visible * cloud * (1.0 - mirrored);
+        float glitter = ggx * fresnel * 0.25 * visible * (1.0 - mirrored);
         if (glitter > 1e-4 && islandBlocked(vWorldPos + islandSunDirection * 8.0, vWorldPos)) {
             glitter = 0.0;
         }
@@ -2196,7 +2105,7 @@ export const waterFragmentGLSL = /* glsl */ `
         // turquoise
         float crest = max(disp.y, 0.0) * smoothstep(0.0, 4.0, sea.w);
         float back = pow(max(dot(-V, islandSunDirection) * 0.5 + 0.5, 0.0), 3.0);
-        color += islandScatter * crest * back * 3.5 * cloud;
+        color += islandScatter * crest * back * 3.5;
 
         // Foam. Where the swell breaks on the reef, and along the beach, a lacy edge where the
         // surge runs up the sand and slides back
@@ -2254,7 +2163,7 @@ export const waterFragmentGLSL = /* glsl */ `
         float foam = clamp(surf + edgeFoam, 0.0, 1.0);
         // (lit as the breaker's slopes face the sun and the sky)
         vec3 foamNormal = normalize(vec3(breakerSlope * bearing.x, 1.0, breakerSlope * bearing.y));
-        vec3 foamLight = islandSunColor * max(dot(foamNormal, islandSunDirection), 0.0) * 0.9 * cloud + islandAmbient * (0.6 + 0.4 * foamNormal.y);
+        vec3 foamLight = islandSunColor * max(dot(foamNormal, islandSunDirection), 0.0) * 0.9 + islandAmbient * (0.6 + 0.4 * foamNormal.y);
 
         // Where the water thins to nothing on the sand, the surface fades into the floor, the
         // foam last
@@ -2327,8 +2236,6 @@ export const sprayFragmentGLSL = /* glsl */ `
 
     ${waterCommonGLSL}
 
-    ${cloudShadeGLSL}
-
     #include "dynamicSkyHazePS"
 
     varying vec3 vSpray;
@@ -2343,7 +2250,7 @@ export const sprayFragmentGLSL = /* glsl */ `
         if (alpha < 0.004) {
             discard;
         }
-        vec3 color = islandSunColor * max(islandSunDirection.y, 0.0) * 0.85 * islandCloudShade(vWorldPos) + islandAmbient;
+        vec3 color = islandSunColor * max(islandSunDirection.y, 0.0) * 0.85 + islandAmbient;
         color = dynamicSkyHaze(color, islandEye, vWorldPos);
         gl_FragColor = vec4(gammaCorrectOutput(color), alpha);
     }
@@ -2408,7 +2315,7 @@ const foliageDiffuseGLSL = /* glsl */ `
         float nDotL = dot(worldNormal, -lightDirNorm);
         float wrap = max((nDotL + 0.45) / 1.45, 0.0);
         float through = pow(max(dot(dViewDirW, lightDirNorm), 0.0), 4.0) * 0.7;
-        return (wrap * 0.9 + through) * islandCloudShade(vPositionW);
+        return wrap * 0.9 + through;
     }
 `;
 

@@ -3,20 +3,17 @@ import {
     BLEND_NORMAL,
     BLEND_PREMULTIPLIED,
     BoundingBox,
-    CLOUDTYPE_VOLUMETRIC,
     CULLFACE_NONE,
     CURVE_SPLINE,
     Color,
     CurveSet,
     Entity,
-    FILTER_LINEAR,
     FILTER_NEAREST,
     FUNC_EQUAL,
     Mat4,
     Mesh,
     MeshInstance,
     PIXELFORMAT_RGBA32F,
-    PIXELFORMAT_RGBA8,
     Quat,
     RenderPassShaderQuad,
     RenderTarget,
@@ -76,7 +73,6 @@ import {
     RING_SAMPLES,
     RING_SOURCES,
     RING_STEP,
-    cloudShadowGLSL,
     coralChunks,
     hullChunks,
     dryChunks,
@@ -271,14 +267,6 @@ const DOWNWELLING = [0.3, 0.052, 0.03];
 const SCATTER = [0.0, 0.016, 0.095];
 
 /**
- * The cloud shadow map's texels along each side, and the size of the square of sea level they
- * cover, in meters, around the eye: 24 m texels, finer than the clouds' own softest edges, and
- * 6 km to the map's edges, beyond which the sea is a sliver under the horizon.
- */
-const CLOUD_MAP_TEXELS = 512;
-const CLOUD_MAP_SIZE = 12288;
-
-/**
  * Where a solid draw goes in the order the island's are drawn in: nearest first, so what stands in
  * front hides what lies behind it before that is shaded, above all the jungle's layered crowns,
  * whose cut out leaves the GPU cannot otherwise skip. Strictly nearest first, though, it would
@@ -390,9 +378,7 @@ export class NoonLight extends Script {
         caustics: [0, 0, 0, 0],
         refracted: [0, -1, 0],
         wind: [0, 0, 0, 0],
-        breeze: [0, 0, 0, 0],
-        cloudArea: [0, 0, CLOUD_MAP_SIZE, 0],
-        cloud: [0, 0, 0, 1]
+        breeze: [0, 0, 0, 0]
     };
 
     initialize() {
@@ -423,24 +409,6 @@ export class NoonLight extends Script {
         scope.resolve('islandContactMap').setValue(island.contactMap);
         scope.resolve('islandExtinction').setValue(EXTINCTION);
         scope.resolve('islandDownwelling').setValue(DOWNWELLING);
-
-        // The clouds' shadows, drawn into a map around the eye every frame (see drawCloudShadows);
-        // until the first, the map's size is 0, which leaves everything in the sun
-        this._cloudMap = new Texture(this.app.graphicsDevice, {
-            name: 'island-cloud-shadows',
-            width: CLOUD_MAP_TEXELS,
-            height: CLOUD_MAP_TEXELS,
-            format: PIXELFORMAT_RGBA8,
-            mipmaps: false,
-            minFilter: FILTER_LINEAR,
-            magFilter: FILTER_LINEAR,
-            addressU: ADDRESS_CLAMP_TO_EDGE,
-            addressV: ADDRESS_CLAMP_TO_EDGE
-        });
-        this._cloudTarget = new RenderTarget({ name: 'island-cloud-shadows', colorBuffer: this._cloudMap, depth: false });
-        this._cloudPass = null;
-        this._cloudFrame = 0;
-        scope.resolve('islandCloudMap').setValue(this._cloudMap);
 
         // The ripples, drawn into the ripple map every frame (see drawRipples)
         this._ripples = makeRippleWaves();
@@ -482,68 +450,12 @@ export class NoonLight extends Script {
 
         this.on('destroy', () => {
             this.app.off('prerender', chooseFromEye);
-            this._cloudPass?.destroy();
-            this._cloudTarget.destroy();
-            this._cloudMap.destroy();
             this._ripplePass?.destroy();
             this._rippleTarget.destroy();
             this._ringFlows.destroy();
         });
 
         this._time = 0;
-    }
-
-    /**
-     * Draws the clouds' shadows into the cloud shadow map, over a square of sea level around the
-     * eye, from the dynamic sky's own clouds (see cloudShadowGLSL in the shaders). The square
-     * moves with the eye a whole texel at a time, so each texel always stands for the same point
-     * of the world, and the shadows hold still under the eye but for the wind. The wind moves
-     * them a few centimeters a frame, against texels 24 m across, so every fourth frame is enough.
-     *
-     * @param {import('playcanvas').DynamicSkyEffect|undefined} sky - The dynamic sky.
-     * @param {Vec3} eye - Where the eye is.
-     * @param {number} skyShare - The sky's share of the light falling on the sea, which a cloud's
-     * shadow leaves.
-     */
-    drawCloudShadows(sky, eye, skyShare) {
-        const device = this.app.graphicsDevice;
-        const scope = device.scope;
-        const { cloud, cloudArea } = this._arrays;
-        // the sky sets its clouds' textures and drift as globals for its own shaders, from its
-        // first frame
-        const ready = sky?.enabled && sky.cloudType === CLOUDTYPE_VOLUMETRIC &&
-            scope.resolve('dynSkyCloudShapeMap').value && scope.resolve('dynSkyCloudDetailMap').value && scope.resolve('dynSkyCloudMap').value;
-        if (!ready) {
-            cloud[2] = 0;
-            scope.resolve('islandCloudParams').setValue(cloud);
-            return;
-        }
-        if (this._cloudFrame++ % 4 !== 0) {
-            return;
-        }
-        if (!this._cloudPass) {
-            const pass = new RenderPassShaderQuad(device);
-            pass.name = 'IslandCloudShadows';
-            pass.shader = ShaderUtils.createShader(device, {
-                uniqueName: 'IslandCloudShadows',
-                attributes: { aPosition: SEMANTIC_POSITION },
-                vertexChunk: 'quadVS',
-                fragmentGLSL: cloudShadowGLSL,
-                fragmentDefines: new Map([['DYNSKY_CLOUDS_VOLUMETRIC', '']])
-            });
-            pass.init(this._cloudTarget);
-            this._cloudPass = pass;
-        }
-        const texel = CLOUD_MAP_SIZE / CLOUD_MAP_TEXELS;
-        cloudArea[0] = Math.floor((eye.x - CLOUD_MAP_SIZE / 2) / texel) * texel;
-        cloudArea[1] = Math.floor((eye.z - CLOUD_MAP_SIZE / 2) / texel) * texel;
-        scope.resolve('islandCloudMapArea').setValue(cloudArea);
-        this._cloudPass.render();
-        cloud[0] = cloudArea[0];
-        cloud[1] = cloudArea[1];
-        cloud[2] = 1 / CLOUD_MAP_SIZE;
-        cloud[3] = skyShare;
-        scope.resolve('islandCloudParams').setValue(cloud);
     }
 
     /**
@@ -675,9 +587,6 @@ export class NoonLight extends Script {
         for (let i = 0; i < 3; i++) {
             a.scatter[i] = SCATTER[i] * fromAbove * shallow;
         }
-
-        // The clouds' shadows, which take the sun's share of that light and leave the sky's
-        this.drawCloudShadows(sky, eye, skyLight / Math.max(fromAbove, 1e-4));
 
         // The water: its level, its clock, which side of it the eye is, and the caustics' frame
         a.water[0] = SEA_LEVEL;
