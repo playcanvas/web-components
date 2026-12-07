@@ -5,12 +5,11 @@ import {
     BoundingBox,
     BoundingSphere,
     CULLFACE_NONE,
-    CURVE_SPLINE,
     Color,
-    CurveSet,
     Entity,
     FILTER_NEAREST,
     FUNC_EQUAL,
+    Frustum,
     Mat4,
     Mesh,
     MeshInstance,
@@ -130,7 +129,7 @@ import {
  * light, the air and the sea, from the engine's dynamic sky; NoonTerrain raises the island and
  * the reef; NoonWater lays the sea over them; NoonReef grows the corals; NoonVegetation plants
  * the palms, the jungle and the bushes; NoonJetty and NoonBoat build the jetty and float the boat
- * moored at its head. NoonView flies the camera round the island on a tour, or hands it to the
+ * moored at its head. NoonView films the island in a demo of cut shots, or hands the camera to the
  * camera controls or to NoonWalk, which walks the island with the engine's first person
  * controller; and NoonAudio plays the surf, the breeze and the birds.
  *
@@ -385,13 +384,26 @@ export class NoonLight extends Script {
         const scope = this.app.graphicsDevice.scope;
         const { island } = this;
 
-        // Points round the island's shore, a little above it, for how far the island reaches into
-        // the view (see postUpdate)
-        this._shore = [];
+        // Points round the island's shore, a little above it, and across it on the ground, for
+        // how far the island reaches into the view (see postUpdate): a view up the mountain's
+        // slopes may hold none of its shore
+        this._land = [];
+        this._frustum = new Frustum();
+        this._view = new Mat4();
+        this._viewProjection = new Mat4();
+        let widest = 0;
         for (let i = 0; i < 48; i++) {
             const angle = (i / 48) * Math.PI * 2;
             const r = shoreRadius(angle);
-            this._shore.push(new BoundingSphere(new Vec3(Math.cos(angle) * r, 10, Math.sin(angle) * r), 40));
+            widest = Math.max(widest, r);
+            this._land.push(new BoundingSphere(new Vec3(Math.cos(angle) * r, 10, Math.sin(angle) * r), 40));
+        }
+        for (let x = -widest; x <= widest; x += 40) {
+            for (let z = -widest; z <= widest; z += 40) {
+                if (Math.hypot(x, z) < shoreRadius(Math.atan2(z, x))) {
+                    this._land.push(new BoundingSphere(new Vec3(x, island.heightAt(x, z) + 10, z), 35));
+                }
+            }
         }
 
         // The world's solid draws nearest first, by sortDistance
@@ -452,8 +464,16 @@ export class NoonLight extends Script {
         const chooseFromEye = () => chooseBatches(this.camera.getPosition());
         this.app.on('prerender', chooseFromEye);
 
+        // a cut in the demo moves the eye at once, and the shadows' reach jumps with it rather
+        // than easing in after it (see postUpdate)
+        const cut = () => {
+            this._shadowReach = undefined;
+        };
+        this.app.on('noon:cut', cut);
+
         this.on('destroy', () => {
             this.app.off('prerender', chooseFromEye);
+            this.app.off('noon:cut', cut);
             this._ripplePass?.destroy();
             this._rippleTarget.destroy();
             this._ringFlows.destroy();
@@ -570,9 +590,13 @@ export class NoonLight extends Script {
         this._shadowSpread ??= light.cascadeDistribution;
         const camera = this.camera.camera;
         const forward = this.camera.forward;
+        // the view as the camera stands now: the camera's own frustum is only brought up to date
+        // as it renders, a frame behind a cut in the demo
+        this._view.copy(this.camera.getWorldTransform()).invert();
+        this._frustum.setFromMat4(this._viewProjection.mul2(camera.projectionMatrix, this._view));
         let reach = this._shadowNear;
-        for (const point of this._shore) {
-            if (camera.frustum.containsSphere(point)) {
+        for (const point of this._land) {
+            if (this._frustum.containsSphere(point)) {
                 const c = point.center;
                 reach = Math.max(reach, (c.x - eye.x) * forward.x + (c.y - eye.y) * forward.y + (c.z - eye.z) * forward.z + point.radius);
             }
@@ -2515,97 +2539,124 @@ const viewpoints = (island) => {
 };
 
 /**
- * The tour: a loop round the island, as the points the camera passes through, each with the point
- * it looks at there and how fast it goes, in meters a second. It opens far out to sea in the west,
- * comes down over the reef and in low across the lagoon to the boat moored at the jetty's head,
- * runs in alongside the jetty and away up the beach, cranes up over the palms and climbs the
- * jungle to pass the summit, drops down the windward side to the surf on the reef, and sweeps
- * back round the south, out at sea, to where it began.
+ * The demo: a film of the island in shots, cut one to the next. Each shot is a straight, steady
+ * move of the camera from where it starts to where it ends, as its position and the point it
+ * looks at, through its own lens, a vertical field of view in degrees. It opens out at sea, cuts
+ * in to the breakers on the reef, the lagoon, the jetty and the boat moored at its head, then
+ * along the beach and into the palms, up the mountain and back out to sea, wide shots and close
+ * ones in turn, so each cut changes the scale.
  *
- * @returns {{ position: number[], target: number[], speed: number }[]} The keys, in order.
+ * @param {object} island - The island.
+ * @returns {{ name: string, seconds: number, fov: number, from: { position: number[], target: number[] }, to: { position: number[], target: number[] } }[]} The shots, in order.
  */
-const tourKeys = () => {
+const demoShots = (island) => {
+    const ground = (x, z, above) => Math.max(island.heightAt(x, z), SEA_LEVEL) + above;
     const at = (xz, y) => [xz[0], y, xz[1]];
     const out = (angle, r) => [Math.cos(angle) * r, Math.sin(angle) * r];
-    const boat = [MOORING.x, 0.8, MOORING.z];
+    const deckEye = JETTY.deck + 1.65;
     const summit = [42, 150, -14];
+    // a point in the boat's own frame, its bow to -z, from where it floats
+    const onBoat = (x, y, z) => {
+        const c = Math.cos(MOORING.heading);
+        const s = Math.sin(MOORING.heading);
+        return [MOORING.x + x * c + z * s, SEA_LEVEL + y, MOORING.z - x * s + z * c];
+    };
+    // a point on the beach, a height above the sand
+    const onSand = (angle, inland, above) => {
+        const [x, z] = onShore(angle, inland);
+        return [x, ground(x, z, above), z];
+    };
+    const swashEye = onShore(2.79, 3.2);
+    const swashTarget = onShore(2.95, -3);
     return [
-        // far out to sea in the west, the whole island ahead
-        { position: at(out(2.74, 430), 70), target: [-40, 25, 10], speed: 30 },
-        // down over the reef, and low over the lagoon to the jetty's head and the boat
-        { position: at(out(2.86, 330), 22), target: at(onJetty(58), 2), speed: 22 },
-        { position: at(out(2.95, 245), 6), target: boat, speed: 12 },
-        { position: at(onJetty(64, 14), 3), target: boat, speed: 7 },
-        // in alongside the jetty, and away up the beach to the north, just off the sand
-        { position: at(onJetty(34, 8), 4), target: at(onJetty(-12, 4), 6), speed: 6 },
-        { position: at(onShore(2.98, -4), 2.6), target: at(onShore(3.1, 6), 4), speed: 7 },
-        { position: at(onShore(3.1, -4), 2.8), target: at(onShore(3.22, 6), 5), speed: 7 },
-        // a crane up, looking up the mountain, then over the palms and the jungle up its flank
-        { position: at(onShore(3.2, -6), 5), target: [20, 90, -30], speed: 6 },
-        { position: at(onShore(3.25, 8), 16.5), target: [30, 120, -20], speed: 10 },
-        { position: at(onShore(3.3, 70), 61.5), target: summit, speed: 16 },
-        { position: [-40, 90, -50], target: summit, speed: 16 },
-        // past the summit to its north, and down the windward side to the surf on the reef
-        { position: [45, 185, -95], target: summit, speed: 20 },
-        { position: [150, 49, -40], target: at(out(0.1, 340), 0), speed: 25 },
-        { position: at(out(0.25, 395), 10), target: at(out(0.6, 360), 1), speed: 18 },
-        // round the south, out at sea
-        { position: at(out(1.15, 380), 25), target: [0, 25, 0], speed: 30 },
-        { position: at(out(1.95, 450), 45), target: [-30, 30, 0], speed: 35 }
+        // low over the sea far out to the west, pushing in on the whole island
+        {
+            name: 'sea', seconds: 7, fov: 40,
+            from: { position: at(out(2.74, 560), 28), target: [-30, 30, 10] },
+            to: { position: at(out(2.74, 470), 24), target: [-30, 30, 10] }
+        },
+        // just off the reef, along the breakers standing on it and the foam they leave
+        {
+            name: 'breakers', seconds: 6, fov: 26,
+            from: { position: at(out(0.25, breakRadius(0.25) + 14), 2), target: at(out(0.33, breakRadius(0.33) - 12), 0.6) },
+            to: { position: at(out(0.27, breakRadius(0.27) + 14), 2), target: at(out(0.35, breakRadius(0.35) - 12), 0.6) }
+        },
+        // a meter above the lagoon, sliding past the coral heads in the clear shallows south of
+        // the jetty
+        {
+            name: 'lagoon', seconds: 6, fov: 50,
+            from: { position: at(onJetty(JETTY.length - 30, -5), 1.2), target: at(onJetty(JETTY.length - 24, -16), -2.6) },
+            to: { position: at(onJetty(JETTY.length - 22, -5), 1.2), target: at(onJetty(JETTY.length - 16, -16), -2.6) }
+        },
+        // at the water, alongside the jetty's piles and the rings where the water meets them
+        {
+            name: 'piles', seconds: 6, fov: 45,
+            from: { position: at(onJetty(18, 6), 0.6), target: at(onJetty(24, 0), 1) },
+            to: { position: at(onJetty(30, 6), 0.6), target: at(onJetty(36, 0), 1) }
+        },
+        // close on the boat, turning round behind its outboard to the open sea
+        {
+            name: 'boat', seconds: 6, fov: 45,
+            from: { position: onBoat(2.6, 1.4, 3.4), target: onBoat(0, 0.6, 1.4) },
+            to: { position: onBoat(-1.6, 1.6, 3.9), target: onBoat(0, 0.6, 1.4) }
+        },
+        // the hero: from the jetty's head back along it to the beach, the palms and the peak
+        {
+            name: 'hero', seconds: 7, fov: 50,
+            from: { position: at(onJetty(JETTY.length + 3, -1.6), deckEye), target: [12, 56, -12] },
+            to: { position: at(onJetty(JETTY.length - 2, -1.6), deckEye), target: [12, 56, -12] }
+        },
+        // at the water's edge south of the jetty, the swash running up the sand
+        {
+            name: 'swash', seconds: 6, fov: 45,
+            from: { position: at(swashEye, ground(...swashEye, 1.3)), target: at(swashTarget, 0.2) },
+            to: { position: at(swashEye, ground(...swashEye, 1.1)), target: at(swashTarget, 0.2) }
+        },
+        // low along the beach to the west-northwest, round from the jetty's cove, over the wrack
+        // the last tide left, the palms well back from the camera
+        {
+            name: 'wrack', seconds: 6, fov: 50,
+            from: { position: onSand(3.603, 4.6, 0.45), target: onSand(3.648, 7.6, 0.05) },
+            to: { position: onSand(3.615, 4.6, 0.45), target: onSand(3.66, 7.6, 0.05) }
+        },
+        // up into a palm's crown against the sky, its fronds moving in the wind
+        {
+            name: 'palm', seconds: 6, fov: 55,
+            from: { position: onSand(3.12, 6, 1.25), target: at(onShore(3.12, 4), 14) },
+            to: { position: onSand(3.125, 6, 1.25), target: at(onShore(3.125, 4), 14) }
+        },
+        // a long lens from out over the lagoon, craning up the jungle to the mountain's crown
+        {
+            name: 'mountain', seconds: 7, fov: 22,
+            from: { position: at(out(2.9, 330), 18), target: [-10, 50, 0] },
+            to: { position: at(out(2.9, 330), 60), target: summit }
+        },
+        // high and far out to the east, pulling back from the island, its reef and the islands
+        // beyond
+        {
+            name: 'closing', seconds: 7, fov: 45,
+            from: { position: at(out(0.4, 380), 120), target: [0, 30, 0] },
+            to: { position: at(out(0.4, 500), 160), target: [0, 30, 0] }
+        }
     ];
 };
 
-/**
- * The tour's path, a closed loop through its keys: splines, the engine's CURVE_SPLINE, for where
- * the camera is and for the point it looks at, each key timed by how far it is from the last at
- * the speeds the two of them ask for. The last key is repeated before the first and the first two
- * after the last, so the curves run on through the loop's ends as smoothly as through any key.
- *
- * @param {{ position: number[], target: number[], speed: number }[]} keys - The keys.
- * @returns {{ period: number, position: CurveSet, target: CurveSet }} The path, and how long it
- * takes to fly, in seconds.
- */
-const tourPath = (keys) => {
-    const n = keys.length;
-    const times = [0];
-    for (let i = 0; i < n; i++) {
-        const a = keys[i];
-        const b = keys[(i + 1) % n];
-        const length = Math.hypot(b.position[0] - a.position[0], b.position[1] - a.position[1], b.position[2] - a.position[2]);
-        times.push(times[i] + length / ((a.speed + b.speed) * 0.5));
-    }
-    const period = times[n];
-    const curves = (field) => {
-        const data = [[], [], []];
-        const add = (time, key) => {
-            for (let c = 0; c < 3; c++) {
-                data[c].push(time, key[field][c]);
-            }
-        };
-        add(times[n - 1] - period, keys[n - 1]);
-        keys.forEach((key, i) => add(times[i], key));
-        add(period, keys[0]);
-        add(times[1] + period, keys[1]);
-        const curveSet = new CurveSet(data);
-        curveSet.type = CURVE_SPLINE;
-        return curveSet;
-    };
-    return { period, position: curves('position'), target: curves('target') };
-};
+/** The ways round the island: filmed in the demo, flown freely, and on foot. */
+const MODES = ['demo', 'explore', 'walk'];
 
-/** The ways round the island: flown on the tour, flown freely, and on foot. */
-const MODES = ['tour', 'explore', 'walk'];
-
-/** The keys that move the camera, which take over from the tour as a drag does. */
+/** The keys that move the camera, which take over from the demo as a drag does. */
 const MOVE_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
 
 /**
- * The camera's ways round the island, and the switch between them, its `mode`. On the tour, as
- * the page opens, the camera flies a loop round the island (see tourKeys) until a drag, the wheel
- * or a move key takes over. Exploring, the camera controls fly it, from wherever it was. Walking,
- * the walker carries it (see NoonWalk). Number keys 1 to 6 put the camera at the island's
- * viewpoints, as the page's `cam` query parameter does, to explore from there. The app fires
- * `noon:mode` with the mode whenever it changes.
+ * The camera's ways round the island, and the switch between them, its `mode`. In the demo, as
+ * the page opens, the camera films the island shot by shot (see demoShots), round and round, until
+ * a drag, the wheel or a move key takes over; the page's `shot` query parameter, a shot's name or
+ * number, holds it on that one shot, for a closer look or a recording. The app fires `noon:cut`
+ * with the shot at each cut, so what follows the camera by easing can jump with it. Exploring,
+ * the camera controls fly it, from wherever it was. Walking, the walker carries it (see
+ * NoonWalk). Number keys 1 to 6 put the camera at the island's viewpoints, as the page's `cam`
+ * query parameter does, to explore from there. The app fires `noon:mode` with the mode whenever
+ * it changes.
  */
 export class NoonView extends Script {
     static scriptName = 'noonView';
@@ -2619,7 +2670,7 @@ export class NoonView extends Script {
     walker = null;
 
     /** @private */
-    _mode = 'tour';
+    _mode = 'demo';
 
     /**
      * Whether the mode is in force: it is only set going once every script has started, the
@@ -2630,14 +2681,28 @@ export class NoonView extends Script {
     _started = false;
 
     /**
-     * How far round the tour the camera is, in seconds.
+     * The demo's shot in progress, by its index.
      *
      * @private
      */
-    _tourTime = 0;
+    _shot = 0;
 
     /**
-     * How the camera goes round the island: 'tour', 'explore' or 'walk'.
+     * How far into the shot the camera is, in seconds.
+     *
+     * @private
+     */
+    _shotTime = 0;
+
+    /**
+     * The shot the demo is held on, by its index; -1 while it runs on from shot to shot.
+     *
+     * @private
+     */
+    _hold = -1;
+
+    /**
+     * How the camera goes round the island: 'demo', 'explore' or 'walk'.
      *
      * @attribute
      * @type {string}
@@ -2659,15 +2724,17 @@ export class NoonView extends Script {
         this.island = getIsland(this.app);
         this.views = viewpoints(this.island);
         this.names = Object.keys(this.views);
-        this.tour = tourPath(tourKeys());
+        this.shots = demoShots(this.island);
         this._target = new Vec3();
         this._point = [];
+        // the page's lens, for every mode but the demo, which changes it shot by shot
+        this._fov = this.entity.camera.fov;
 
-        // A drag, the wheel or a move key takes over from the tour: heard before the camera
+        // A drag, the wheel or a move key takes over from the demo: heard before the camera
         // controls hear it, so that they are already on, and start moving with it
         const canvas = this.app.graphicsDevice.canvas;
         const takeOver = (e) => {
-            if (this._mode === 'tour' && (e.type === 'keydown' ? MOVE_KEYS.has(e.code) : e.target === canvas)) {
+            if (this._mode === 'demo' && (e.type === 'keydown' ? MOVE_KEYS.has(e.code) : e.target === canvas)) {
                 this.mode = 'explore';
             }
         };
@@ -2693,13 +2760,23 @@ export class NoonView extends Script {
 
     postInitialize() {
         this._started = true;
-        const cam = new URLSearchParams(window.location.search).get('cam');
+        const query = new URLSearchParams(window.location.search);
+        const cam = query.get('cam');
         const view = cam && Object.hasOwn(this.views, cam) ? cam : null;
-        if (view) {
+        // a shot held, by its name or its number from 1
+        const shot = query.get('shot');
+        if (shot) {
+            const index = this.shots.findIndex((s, i) => s.name === shot || String(i + 1) === shot);
+            if (index >= 0) {
+                this._hold = index;
+                this._mode = 'demo';
+            }
+        }
+        if (view && this._hold < 0) {
             this._mode = 'explore';
         }
         this._switch(null);
-        if (view) {
+        if (view && this._hold < 0) {
             this.go(view);
         }
     }
@@ -2717,12 +2794,15 @@ export class NoonView extends Script {
         if (from === 'walk') {
             walk.stop();
         }
-        if (mode === 'tour') {
-            this._tourTime = 0;
-            this._fly(0);
-        } else if (mode === 'walk') {
-            walk.start();
+        if (mode === 'demo') {
+            this._cut(Math.max(this._hold, 0));
+            this._film();
         } else {
+            this.entity.camera.fov = this._fov;
+        }
+        if (mode === 'walk') {
+            walk.start();
+        } else if (mode === 'explore') {
             // the controls take over from where the camera is, turning about what it looks at
             controls.focusPoint = this._lookingAt();
         }
@@ -2752,22 +2832,44 @@ export class NoonView extends Script {
     }
 
     /**
-     * Puts the camera where the tour is at a moment.
+     * Cuts to a shot of the demo, from its start.
      *
-     * @param {number} time - Seconds round the tour.
+     * @param {number} index - The shot.
      * @private
      */
-    _fly(time) {
-        const p = this.tour.position.value(time, this._point);
+    _cut(index) {
+        this._shot = index;
+        this._shotTime = 0;
+        this.app.fire('noon:cut', this.shots[index]);
+    }
+
+    /**
+     * Puts the camera where the demo's shot in progress has it, as far into the shot as it is.
+     *
+     * @private
+     */
+    _film() {
+        const { fov, seconds, from, to } = this.shots[this._shot];
+        const t = Math.min(this._shotTime / seconds, 1);
+        const p = this._point;
+        for (let i = 0; i < 3; i++) {
+            p[i] = from.position[i] + (to.position[i] - from.position[i]) * t;
+        }
         this.entity.setPosition(p[0], p[1], p[2]);
-        const t = this.tour.target.value(time, this._point);
-        this.entity.lookAt(this._target.set(t[0], t[1], t[2]));
+        for (let i = 0; i < 3; i++) {
+            p[i] = from.target[i] + (to.target[i] - from.target[i]) * t;
+        }
+        this.entity.lookAt(this._target.set(p[0], p[1], p[2]));
+        this.entity.camera.fov = fov;
     }
 
     update(dt) {
-        if (this._mode === 'tour') {
-            this._tourTime = (this._tourTime + dt) % this.tour.period;
-            this._fly(this._tourTime);
+        if (this._mode === 'demo') {
+            this._shotTime += dt;
+            if (this._shotTime >= this.shots[this._shot].seconds) {
+                this._cut(this._hold >= 0 ? this._hold : (this._shot + 1) % this.shots.length);
+            }
+            this._film();
         }
     }
 
