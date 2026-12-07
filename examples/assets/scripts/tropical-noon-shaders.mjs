@@ -2521,6 +2521,263 @@ export const coralChunks = (sway, textured, relief, reach, detail, shadows) => (
 
 
 // ---------------------------------------------------------------------------------------------
+// The fish
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Where a fish is and which way it faces, worked out in its vertex shader from how it swims (see
+ * NoonFish), so the fish cost the CPU nothing as they swim. Its group's lead wanders the group's
+ * haunt on a loop that takes long to repeat; the fish keeps its place in the group, in the
+ * group's own frame, turning as the group turns, as a school's fish do, or about the group's
+ * middle, a little behind the lead, so a school follows its lead round its turns; it strays
+ * about its place on a loop of its own; it keeps clear of the floor and under the surface, and
+ * out of the way of the eye. It faces the way it swims, found from where it was a moment before,
+ * or when it barely moves, into the current; and as its heading swings, it bends into the turn.
+ * Far off, it shrinks away to nothing, and its shadow sooner.
+ */
+const fishPoseGLSL = /* glsl */ `
+    attribute vec4 fishHaunt;   // xz: the middle of the group's haunt; y: how far its lead roams; w: the group's own clock
+    attribute vec4 fishWays;    // x: how fast the group swims, m/s; y: how high above the floor; z: how far under the surface, at least; w: 1 to keep its place in the group's frame
+    attribute vec4 fishPlace;   // xyz: its place in the group; w: how far behind the lead it follows, in seconds
+    attribute vec4 fishOwn;     // x: its length; y: how far it strays from its place; z: how fast; w: its own phase
+    uniform vec4 fishSwim;      // x: its tail's beats a second; y: how far its tail sweeps, a share of its length; z: how far off it is drawn; w: how far off it casts a shadow
+    uniform vec4 fishHabit;     // x: how hard it heads into the current, as if swimming at so many m/s; y: how near the floor it comes
+
+    // the way into the current, for a fish that barely moves
+    const vec2 fishCurrent = vec2(0.96, -0.28);
+    // how near the eye a fish comes before it swims aside
+    const float fishKeep = 1.8;
+    // how hard a fish heads the way its group goes, as if swimming at so many m/s: so one that
+    // barely moves lines up with its group, rather than spinning about
+    const float fishAlign = 0.12;
+
+    // what the body's bend needs of the pose (see getPosition)
+    float fishBeat;
+    float fishSweep;
+    float fishTurn;
+
+    vec2 fishLead(float t) {
+        float u = t * fishWays.x / max(fishHaunt.y, 0.5) + fishHaunt.w;
+        vec2 loop = vec2(sin(u) + 0.35 * sin(2.3 * u + 1.7), cos(0.83 * u) + 0.35 * cos(1.9 * u + 0.4));
+        return fishHaunt.xz + loop * (fishHaunt.y * 0.74);
+    }
+
+    float fishSoftMin(float a, float b, float k) {
+        float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
+        return mix(b, a, h) - k * h * (1.0 - h);
+    }
+
+    vec3 fishPoint(float t, out vec2 ahead) {
+        float behind = t - fishPlace.w;
+        vec2 lead = fishLead(behind);
+        ahead = normalize(lead - fishLead(behind - 0.5) + vec2(1e-5, 0.0));
+        vec2 place = mix(fishPlace.xz, vec2(-ahead.y, ahead.x) * fishPlace.x + ahead * fishPlace.z, fishWays.w);
+        float a = t * fishOwn.z + fishOwn.w;
+        vec3 stray = fishOwn.y * vec3(sin(a), 0.4 * sin(1.31 * a + 2.0), sin(0.77 * a + 4.0));
+        vec2 xz = lead + place + stray.xz;
+        float ground = textureLod(islandHeightMap, (xz - islandHeightParams.xy) * islandHeightParams.z, 0.0).r;
+        float y = ground + fishWays.y + fishPlace.y + stray.y;
+        y = fishSoftMin(y, islandWater.x - fishWays.z, 0.3);
+        y = -fishSoftMin(-y, -(ground + fishHabit.y), 0.2);
+        vec3 p = vec3(xz.x, y, xz.y);
+        // aside from the eye: pushed out from it, by its whole distance close by and by nothing
+        // a few meters off, never past a fish farther out
+        vec3 away = p - islandEye;
+        float d = length(away);
+        return p + away * (fishKeep * exp(-(d * d) / (fishKeep * fishKeep)) / max(d, 1e-3));
+    }
+
+    mat4 getModelMatrix() {
+        // a fish whose whole group is out of reach, or in the shadow pass, out of reach of its
+        // shadow, is not worked out at all
+        #ifdef SHADOW_PASS
+            float reach = fishSwim.w;
+        #else
+            float reach = fishSwim.z;
+        #endif
+        if (distance(fishHaunt.xz, islandEye.xz) > reach + fishHaunt.y + 8.0) {
+            return mat4(0.0);
+        }
+        float t = islandWater.y;
+        vec2 ahead;
+        vec2 ahead1;
+        vec2 ahead2;
+        vec3 p = fishPoint(t, ahead);
+        vec3 p1 = fishPoint(t - 0.2, ahead1);
+        vec3 p2 = fishPoint(t - 0.4, ahead2);
+        vec3 v = (p - p1) * 5.0;
+        vec3 v1 = (p1 - p2) * 5.0;
+        float size = fishOwn.x;
+        // into the current, each fish a little differently, when it barely moves
+        float jitter = (fract(fishOwn.w * 0.159) - 0.5) * 1.2;
+        vec2 current = mat2(cos(jitter), sin(jitter), -sin(jitter), cos(jitter)) * fishCurrent * fishHabit.x;
+        vec2 bias = current + ahead * fishAlign;
+        vec3 heading = v + vec3(bias.x, 0.0, bias.y);
+        float level = length(heading.xz);
+        heading.y = clamp(heading.y, -0.6 * level, 0.6 * level);
+        vec3 back = -normalize(heading + vec3(1e-5, 0.0, 0.0));
+        vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), back));
+        vec3 up = cross(back, right);
+        // how fast its heading swings, to its right positive
+        vec2 was = normalize(v1.xz + current + ahead1 * fishAlign + 1e-5);
+        vec2 now = normalize(heading.xz + 1e-5);
+        fishTurn = clamp((was.x * now.y - was.y * now.x) * 5.0, -3.0, 3.0);
+        // banked into its turn, so its flank catches the light and flashes
+        float bank = clamp(fishTurn * 0.3, -0.5, 0.5);
+        vec3 side = right;
+        right = side * cos(bank) - up * sin(bank);
+        up = up * cos(bank) + side * sin(bank);
+        // the tail beats as often whatever the speed, but sweeps wider the faster the fish swims
+        fishSweep = fishSwim.y * clamp(0.3 + 0.5 * length(v) / size, 0.3, 1.5);
+        fishBeat = t * fishSwim.x * 6.2832 * (0.85 + 0.3 * fract(fishOwn.w * 0.37)) + fishOwn.w;
+        float d = distance(p, islandEye);
+        float s = size * max(1.0 - smoothstep(fishSwim.z * 0.7, fishSwim.z, d), 1e-3);
+        #ifdef SHADOW_PASS
+            s *= max(1.0 - smoothstep(fishSwim.w * 0.7, fishSwim.w, d), 1e-3);
+        #endif
+        return mat4(vec4(right * s, 0.0), vec4(up * s, 0.0), vec4(back * s, 0.0), vec4(p, 1.0));
+    }
+`;
+
+/**
+ * A fish's body, bent: the wave that runs back along it as its tail beats, small at the head and
+ * widest at the tail, and its bend into a turn, head and tail toward the side it turns to.
+ */
+const fishBodyGLSL = /* glsl */ `
+    vec4 getPosition() {
+        dModelMatrix = getModelMatrix();
+        vec3 local = vertex_position.xyz;
+        float back = local.z;
+        local.x += fishSweep * (0.03 + 1.5 * pow(max(back + 0.15, 0.0), 2.0)) * sin(fishBeat - 7.0 * back) + fishTurn * 0.12 * back * back;
+        vec4 posW = dModelMatrix * vec4(local, 1.0);
+        dPositionW = posW.xyz;
+        return matrix_viewProjection * posW;
+    }
+
+    vec3 getWorldPosition() {
+        return dPositionW;
+    }
+`;
+
+/**
+ * A fish's colors: darker on its back than its belly, as fish are, so they melt into the depths
+ * seen from above and into the bright surface seen from below; its markings, by the kind of its
+ * pattern (1, bars across it; 2, a stripe along it; 3, a mask through its eyes, a pale band
+ * behind, and a dark band at the root of its tail); dark spots, for some; its fins; and its eye.
+ * Silver fish are silver on their flanks and bellies: mirrors, as fish scales are.
+ */
+const fishColorGLSL = /* glsl */ `
+    uniform vec3 fishBack;
+    uniform vec3 fishBelly;
+    uniform vec3 fishFins;
+    uniform vec3 fishMark;
+    uniform vec4 fishPattern;   // x: its kind; y, z, w: as the kind needs (see getAlbedo)
+    uniform vec4 fishEye;       // x: how far back its eye is, a share of its length; y: how high; z: how big
+    uniform vec4 fishShine;     // x: how silver its flanks; y: how glossy its body; z: its fins; w: how spotted it is
+    uniform vec4 fishSheen;     // x: how iridescent its flanks; y: its fins; z: how thick the film, nm; w: how far that varies over it
+    varying vec3 vFishLocal;
+`;
+
+/** The albedo of the fish's colors (see fishColorGLSL), from where on the fish a point is. */
+const fishAlbedoGLSL = /* glsl */ `
+    void getAlbedo() {
+        vec3 local = vFishLocal;
+        float along = local.z + 0.5;
+        float up = vVertexColor.g;
+        float fin = vVertexColor.r;
+        float body = 1.0 - fin;
+        vec3 c = mix(fishBelly, fishBack, smoothstep(0.35, 0.8, up));
+        float kind = fishPattern.x;
+        float mark = 0.0;
+        if (kind == 1.0) {
+            // bars across it, one every y of its length from w on, z of each one dark, fading
+            // out low on its flanks
+            float x = (along - fishPattern.w) / fishPattern.y;
+            float edge = fwidth(x);
+            mark = smoothstep(fishPattern.z + edge, fishPattern.z - edge, fract(x)) * step(0.0, x) * step(along, 0.8) * smoothstep(0.1, 0.35, up);
+        } else if (kind == 2.0) {
+            // a stripe along it, y of the way up its side and z wide, from w of its length back
+            mark = smoothstep(fishPattern.z, fishPattern.z * 0.6, abs(up - fishPattern.y)) * smoothstep(fishPattern.w, fishPattern.w + 0.05, along) * step(along, 0.85);
+        } else if (kind == 3.0) {
+            // a mask through its eyes, a pale band behind it, a dark band at the root of its tail
+            float mask = smoothstep(0.035, 0.02, abs(along - fishEye.x - 0.01)) * step(0.25, up);
+            float band = smoothstep(0.03, 0.015, abs(along - fishEye.x - 0.075)) * step(0.45, up);
+            float root = smoothstep(0.03, 0.015, abs(along - 0.79));
+            c = mix(c, vec3(0.95, 0.94, 0.88), band * body);
+            mark = max(mask, root);
+        }
+        c = mix(c, fishMark, mark * (1.0 - fin * 0.5));
+        if (fishShine.w > 0.0) {
+            // small dark spots, scattered over its back and upper flanks
+            vec2 cell = local.zy * 38.0;
+            float pick = fract(sin(dot(floor(cell), vec2(12.9898, 78.233))) * 43758.5453);
+            float spot = smoothstep(0.32, 0.22, length(fract(cell) - 0.5)) * step(0.75, pick) * smoothstep(0.5, 0.75, up) * step(along, 0.75);
+            c = mix(c, fishBack * 0.25, spot * fishShine.w * body);
+        }
+        c = mix(c, fishFins, fin);
+        // its eye: dark, in a pale ring
+        float r = length(vec2(along - fishEye.x, local.y - fishEye.y));
+        c = mix(c, vec3(0.7, 0.66, 0.5), smoothstep(fishEye.z * 1.25, fishEye.z, r) * body);
+        c = mix(c, vec3(0.015), smoothstep(fishEye.z * 0.75, fishEye.z * 0.55, r) * body);
+        dAlbedo = c;
+    }
+`;
+
+/**
+ * Chunks for the fish: the medium, their pose and their bend, their colors, the silver of their
+ * flanks, and their iridescence: the thin film of the platelets in their skin, over their flanks
+ * more than their backs, thicker and thinner in bands along them, so that their colors run and
+ * shift as they bend and turn.
+ *
+ * @returns {Record<string, string>} The chunks.
+ */
+export const fishChunks = () => ({
+    ...litChunks(fishColorGLSL, {
+        vertexDeclarations: /* glsl */ `
+            varying vec3 vFishLocal;
+        `,
+        vertexEnd: /* glsl */ `
+            vFishLocal = vertex_position.xyz;
+        `
+    }),
+    transformInstancingVS: fishPoseGLSL,
+    transformVS: fishBodyGLSL,
+    diffusePS: fishAlbedoGLSL,
+    metalnessPS: /* glsl */ `
+        void getMetalness() {
+            dMetalness = fishShine.x * (1.0 - vVertexColor.r) * (1.0 - smoothstep(0.5, 0.8, vVertexColor.g));
+        }
+    `,
+    glossPS: /* glsl */ `
+        void getGlossiness() {
+            dGlossiness = mix(fishShine.y, fishShine.z, vVertexColor.r) + 0.0000001;
+        }
+    `,
+    iridescencePS: /* glsl */ `
+        void getIridescence() {
+            // over its flanks, and for a silver fish only where they are silver: the film's colors
+            // turn over where the silver gives way, so there it fades out first
+            float up = vVertexColor.g;
+            float fin = vVertexColor.r;
+            float flank = smoothstep(0.05, 0.3, up) * (1.0 - smoothstep(0.6, 0.9, up));
+            float silver = fishShine.x * (1.0 - fin) * (1.0 - smoothstep(0.5, 0.8, up));
+            flank *= fishShine.x > 0.0 ? smoothstep(0.08, 0.2, silver) : 1.0;
+            dIridescence = mix(fishSheen.x * flank, fishSheen.y, fin);
+        }
+    `,
+    iridescenceThicknessPS: /* glsl */ `
+        void getIridescenceThickness() {
+            // in bands along it, a little thicker and thinner; and on a silver fish's fins, which
+            // are not silver, thinner, for the same colors over them
+            vec3 local = vFishLocal;
+            float bands = 0.6 * sin(local.z * 11.0 + local.y * 7.0) + 0.4 * sin(local.z * 23.0 - local.y * 13.0);
+            dIridescenceThickness = fishSheen.z + fishSheen.w * bands - 80.0 * vVertexColor.r * step(0.001, fishShine.x);
+        }
+    `
+});
+
+
+// ---------------------------------------------------------------------------------------------
 // The boat's hull
 // ---------------------------------------------------------------------------------------------
 
