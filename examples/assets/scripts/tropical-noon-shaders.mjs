@@ -656,11 +656,12 @@ export const rippleGLSL = /* glsl */ `
  * How far the view of a point under the water is bent aside by the ripples on the surface it is
  * seen through, across the screen, in shares of its width and height. The light from the point
  * leaves the water through a tilted patch of the surface, and so reaches the eye from a little to
- * one side, the more the deeper the water there (in a few centimeters of it, the floor barely
- * wavers): so the ripples, as they run, set the whole view through the water wavering, the floor,
- * the corals and the piles together. None with the eye under the water. Far off, where the
- * ripples are finer than a pixel, a little of it stays, as in the water's shader. Needs
- * islandEye, islandWater, islandWind, islandRippleMap, islandHeightMap and islandHeightParams.
+ * one side, the more the deeper the point lies under it (in a few centimeters of water, the floor
+ * barely wavers, and a pile's foot wavers more than where it leaves the water): so the ripples,
+ * as they run, set the whole view through the water wavering, the floor, the corals and the
+ * piles together. None with the eye under the water. Far off, where the ripples are finer than a
+ * pixel, a little of it stays, as in the water's shader. Needs islandEye, islandWater,
+ * islandWind, islandRippleMap, islandHeightMap and islandHeightParams.
  */
 const bentGLSL = /* glsl */ `
     vec2 islandBent(vec3 position) {
@@ -678,7 +679,9 @@ const bentGLSL = /* glsl */ `
         vec2 slope1 = textureLod(islandRippleMap, crossing * (1.0 / 9.0), 0.0).rg - 0.5;
         vec2 slope2 = (textureLod(islandRippleMap, turn * crossing * (1.0 / 3.7), 0.0).ba - 0.5) * turn;
         vec2 ripple = (slope1 * 0.55 + slope2 * 0.35) * islandWind.z * smoothstep(0.02, 0.5, depth) * mix(0.25, 1.0, 1.0 - smoothstep(120.0, 900.0, dist));
-        return ripple * 0.045 * clamp(depth * 0.6, 0.0, 1.0) / max(dist * 0.08, 1.0);
+        // and the deeper the point lies under the surface, the further aside: none at the
+        // surface itself, so what stands up out of the water stays still above it
+        return ripple * 0.045 * clamp((level - position.y) * 0.6, 0.0, 1.0) / max(dist * 0.08, 1.0);
     }
 `;
 
@@ -2160,13 +2163,21 @@ export const sprayVertexGLSL = /* glsl */ `
         vec2 bearing = vec2(cos(angle), sin(angle));
         float radius = islandBreakRadius(angle);
         float share = islandSurfShare(bearing, radius);
-        vec2 timing = islandBreakTiming(bearing, radius, 0.0, angle, islandWater.y);
+        float cycles = islandBreakPhase(bearing * radius, angle, islandWater.y);
+        vec2 timing = islandPhaseTiming(cycles);
         float age = timing.y;
         float breaks = islandSurfBreaks(timing.x, angle, share);
         float height = islandBreakerHeight(breaks, share);
-        float amount = smoothstep(0.0, 0.12, age) * exp(-age * ${(1 / 0.75).toFixed(6)}) * breaks * smoothstep(0.0, 0.25, share);
+        // A wave breaks a stretch of the reef at a time, peeling along it, a few meters a second
+        // in places: how far behind the end of the stretch broken so far the column stands, in
+        // meters. The spray thickens and climbs in behind that end, rather than standing up there
+        // as a wall, as it would at once a column apart
+        float ahead = angle + 1.0 / radius;
+        float perMeter = abs(islandBreakPhase(vec2(cos(ahead), sin(ahead)) * islandBreakRadius(ahead), ahead, islandWater.y) - cycles);
+        float lead = smoothstep(0.0, 4.0, fract(cycles) / max(perMeter, 1e-4));
+        float amount = smoothstep(0.0, 0.12, age) * exp(-age * ${(1 / 0.75).toFixed(6)}) * breaks * smoothstep(0.0, 0.25, share) * lead;
         // it bursts up to half again the wave's height, leaning in with the wind
-        float rise = height * (0.4 + 1.2 * (1.0 - exp(-age * ${(1 / 0.3).toFixed(6)}))) * step(0.003, amount);
+        float rise = height * (0.4 + 1.2 * (1.0 - exp(-age * ${(1 / 0.3).toFixed(6)}))) * mix(0.3, 1.0, lead) * step(0.003, amount);
         float front = islandBoreFront(age, islandBoreReach(breaks, share));
         vec2 xz = bearing * (radius - front * 0.6 - up * rise * 0.35);
         float slope;

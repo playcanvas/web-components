@@ -729,11 +729,6 @@ export const breakerGLSL = () => {
         return vec2(last, (cycles - last) * ${f(period)});
     }
 
-    // the same where a bearing crosses the break (behind, how far in from there a point is)
-    vec2 islandBreakTiming(vec2 bearing, float r, float behind, float angle, float time) {
-        return islandPhaseTiming(islandBreakPhase(bearing * (r + behind), angle, time));
-    }
-
     // what the breakers along a bearing (a unit vector, at an angle) go by, time seconds in: x, its
     // angle; y, how far from the island's center its waves break; z, the share of the swell that
     // breaks there; w, the swell's phase there. All of it changes smoothly along the reef, so the

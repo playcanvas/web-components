@@ -53,7 +53,7 @@
                 color: #5fe1d4;
             }
 
-            /* The switch between the tour, exploring and walking */
+            /* The switch between the demo, exploring and walking */
             .noon-modes {
                 display: flex;
                 gap: 2px;
@@ -94,7 +94,7 @@
                 display: none;
             }
 
-            .noon-panel[data-mode="tour"] .noon-hint[data-mode="tour"],
+            .noon-panel[data-mode="demo"] .noon-hint[data-mode="demo"],
             .noon-panel[data-mode="explore"] .noon-hint[data-mode="explore"],
             .noon-panel[data-mode="walk"][data-mouse="captured"] .noon-hint[data-mouse="captured"],
             .noon-panel[data-mode="walk"]:not([data-mouse="captured"]) .noon-hint[data-mouse="free"] {
@@ -125,7 +125,7 @@
                      keeps a stencil for the water to be drawn once at each point, and draws the
                      engine's dynamic sky: the atmosphere at noon, the trade wind's cumulus, the
                      sun's light kept in step with it, the scene's lighting from the sky, and the
-                     haze that fades the distance into it. Its view flies it round the island,
+                     haze that fades the distance into it. Its view films the island in cut shots,
                      hands it to the camera controls, or lends it to the walker. -->
                 <pc-entity name="camera">
                     <pc-camera fov="50" near-clip="0.1" far-clip="30000"></pc-camera>
@@ -141,7 +141,7 @@
                             "clouds": { "type": "volumetric", "coverage": 0.3, "softness": 0.55, "brightness": 0.8, "size": 6000, "height": 1100, "thickness": 1400, "windSpeed": 6, "windDirection": 255, "quality": 0.5, "resolution": 0.5 },
                             "lighting": { "resolution": "256", "atlasSize": "512" }
                         }'></pc-script-instance>
-                        <pc-script-instance name="noonView" mode="tour" walker="entity:walker"></pc-script-instance>
+                        <pc-script-instance name="noonView" mode="demo" walker="entity:walker"></pc-script-instance>
                     </pc-script>
                 </pc-entity>
 
@@ -226,14 +226,14 @@
                 </pc-entity>
             </pc-scene>
         </pc-app>
-        <div class="noon-panel example-panel" data-mode="tour" data-mouse="free">
+        <div class="noon-panel example-panel" data-mode="demo" data-mouse="free">
             <h1>Tropical Noon</h1>
             <div class="noon-modes" role="group" aria-label="View">
-                <button type="button" class="noon-mode" data-mode="tour" aria-pressed="true">Tour</button>
+                <button type="button" class="noon-mode" data-mode="demo" aria-pressed="true">Demo</button>
                 <button type="button" class="noon-mode" data-mode="explore" aria-pressed="false">Explore</button>
                 <button type="button" class="noon-mode" data-mode="walk" aria-pressed="false">Walk</button>
             </div>
-            <p class="noon-hint" data-mode="tour">A flight round the island. Drag or press a key to take over.</p>
+            <p class="noon-hint" data-mode="demo">The island, shot by shot. Drag or press a key to take over.</p>
             <p class="noon-hint" data-mode="explore">Drag to look, <kbd>W A S D</kbd> to move, <kbd>1</kbd>&ndash;<kbd>6</kbd> for the viewpoints.</p>
             <p class="noon-hint" data-mode="walk" data-mouse="captured">The mouse looks, <kbd>W A S D</kbd> walk, <kbd>Shift</kbd> runs, <kbd>Space</kbd> jumps. <kbd>Esc</kbd> frees the mouse.</p>
             <p class="noon-hint" data-mode="walk" data-mouse="free">Drag to look, <kbd>W A S D</kbd> walk, <kbd>Shift</kbd> runs, <kbd>Space</kbd> jumps.<span class="noon-capture"> Click the view to capture the mouse.</span></p>

@@ -15,7 +15,7 @@ import {
     math
 } from 'playcanvas';
 
-import { JETTY, noise, random } from './tropical-noon-world.mjs';
+import { JETTY, SEA_LEVEL, noise, random } from './tropical-noon-world.mjs';
 
 /**
  * The island's things, made from code: a small kit for building meshes, the textures painted for
@@ -718,13 +718,17 @@ export const buildJetty = (heightAt) => {
         return mix3(c, [0.2, 0.26, 0.15], deep * 0.6);
     };
 
-    // A pile, driven well into the sand
+    // A pile, driven well into the sand. Its rings lie a step apart from the water's surface up
+    // and down, one of them on it: the view of the pile under the water wavers with the ripples
+    // and above it stands still (see islandBent), and a ring that straddled the surface would
+    // carry some of the wavering up out of the water
     const pile = (along, across, top, radius = 0.13) => {
         const [x, , z] = jettyPoint(along, across, 0);
         const floor = heightAt(x, z);
-        const base = [x, floor - 0.6, z];
+        const step = (top - SEA_LEVEL) / Math.max(1, Math.ceil((top - SEA_LEVEL) / 0.35));
+        const base = [x, SEA_LEVEL - step * Math.ceil((SEA_LEVEL - floor + 0.6) / step), z];
         const tip = [x, top, z];
-        const rings = Math.max(2, Math.ceil((top - base[1]) / 0.35));
+        const rings = Math.max(2, Math.round((top - base[1]) / step));
         wood.cylinder(base, tip, radius * 1.05, radius, 10, rings, timber(0.72 + rng() * 0.12), true);
         piles.push([x, z, radius + 0.05]);
     };

@@ -1,9 +1,9 @@
 /**
- * Page glue for tropical-noon.html: the panel's switch between the tour, exploring and walking.
+ * Page glue for tropical-noon.html: the panel's switch between the demo, exploring and walking.
  *
  * The switch sets the view's mode attribute, as the page's own markup does. The app fires
  * noon:mode whenever the mode changes, from the switch or from within the view, when a drag or a
- * key takes over from the tour or a number key goes to a viewpoint, and the panel and the
+ * key takes over from the demo or a number key goes to a viewpoint, and the panel and the
  * attribute follow it. The walk's hint follows the mouse as well: captured, free, or refused by the
  * browser, as embedded browsers do.
  */
