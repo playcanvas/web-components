@@ -1106,7 +1106,7 @@ export class NoonWater extends Script {
  */
 const CORAL_REACH = 250;
 
-/** How far from the eye the big corals cast shadows, in meters. */
+/** How far from the eye the big corals cast shadows, in meters: they grow in over the last fifth. */
 const CORAL_SHADOWS = 100;
 
 /** Beyond this many meters from the eye, through the water, the corals are drawn coarse. */
@@ -1277,6 +1277,8 @@ export class NoonReef extends Script {
             const textured = kind === 'fan';
             const reach = CORAL_KINDS[kind].reach ?? CORAL_REACH;
             const sway = kind in sways;
+            // the big colonies throw shade on the sand; the small ones' shadows are not worth drawing
+            const casts = ['table', 'boulder', 'brain'].includes(kind);
             // (the ao map switches ambient occlusion on, for the shade low among the colonies)
             const material = islandMaterial({
                 name: `coral-${kind}`,
@@ -1291,7 +1293,7 @@ export class NoonReef extends Script {
                     alphaToCoverage: true,
                     cull: CULLFACE_NONE
                 } : {})
-            }, coralChunks(sway, textured, CORAL_KINDS[kind].relief ?? 0, reach));
+            }, coralChunks(sway, textured, CORAL_KINDS[kind].relief ?? 0, reach, CORAL_DETAIL, casts ? CORAL_SHADOWS : reach));
             // a material with an attribute of its own maps the instance's matrix itself
             material.setAttribute('instance_line1', SEMANTIC_ATTR11);
             material.setAttribute('instance_line2', SEMANTIC_ATTR12);
@@ -1299,16 +1301,16 @@ export class NoonReef extends Script {
             material.setAttribute('instance_line4', SEMANTIC_ATTR15);
             material.setAttribute('instance_color', SEMANTIC_ATTR13);
             if (sway) material.setParameter('swayParams', sways[kind]);
+            material.setParameter('coralDetailSide', 0);
             material.update();
 
-            // the big colonies throw shade on the sand; the small ones' shadows are not worth drawing
-            const casts = ['table', 'boulder', 'brain'].includes(kind);
             const coarse = shapes.coarse[kind];
             const batches = instanceBatches(device, buildMesh(device, shapes.full[kind]), material, list.map(c => c.matrix), {
                 cell: CORAL_CELL,
                 farthest: reach,
                 coarse: coarse ? buildMesh(device, coarse) : null,
                 detail: CORAL_DETAIL,
+                eachCopy: true,
                 shadows: casts ? CORAL_SHADOWS : Infinity,
                 tints: list.map(c => c.tint),
                 format
@@ -1369,11 +1371,15 @@ const chooseBatches = (eye) => {
     if (chosenFrom.distance(eye) < 0.25) return;
     chosenFrom.copy(eye);
     const nearest = new Vec3();
-    for (const { min, max, near, far, detail, reach, shadows } of reachBatches) {
+    for (const { min, max, near, far, detail, reach, shadows, eachCopy } of reachBatches) {
         nearest.set(math.clamp(eye.x, min.x, max.x), math.clamp(eye.y, min.y, max.y), math.clamp(eye.z, min.z, max.z));
         const d = nearest.distance(eye);
         near.visible = d < Math.min(detail, reach);
-        if (far) far.visible = d >= detail && d < reach;
+        if (far) {
+            // where each copy picks its own mesh, both draw while any copy might be on either side
+            const farthest = eachCopy ? Math.hypot(Math.max(eye.x - min.x, max.x - eye.x), Math.max(eye.y - min.y, max.y - eye.y), Math.max(eye.z - min.z, max.z - eye.z)) : d;
+            far.visible = farthest >= detail && d < reach;
+        }
         if (shadows !== null) {
             near.castShadows = d < shadows;
             if (far) far.castShadows = d < shadows;
@@ -1414,13 +1420,15 @@ const addBatches = (entity, meshInstances) => {
  * the eye, or 0 to draw it at any distance.
  * @param {Mesh} [options.coarse] - The mesh to draw far off instead.
  * @param {number} [options.detail] - How far off, in meters.
+ * @param {boolean} [options.eachCopy] - Whether the material picks the mesh for each copy by its
+ * own distance (as the corals' does, by coralDetailSide), rather than the batch for all of them.
  * @param {number} [options.shadows] - How far from the eye a batch casts shadows, in meters, if
  * not as far as it is drawn.
  * @param {number[][]} [options.tints] - A tint for each copy, after its matrix in the format.
  * @param {VertexFormat} [options.format] - The copies' format, if not the engine's own.
  * @returns {MeshInstance[]} The batches.
  */
-const instanceBatches = (device, mesh, material, transforms, { cell = 0, farthest = 0, coarse = null, detail = FAR_DETAIL, shadows = Infinity, tints = null, format = null } = {}) => {
+const instanceBatches = (device, mesh, material, transforms, { cell = 0, farthest = 0, coarse = null, detail = FAR_DETAIL, eachCopy = false, shadows = Infinity, tints = null, format = null } = {}) => {
     const groups = new Map();
     const t = new Vec3();
     transforms.forEach((m, i) => {
@@ -1455,6 +1463,10 @@ const instanceBatches = (device, mesh, material, transforms, { cell = 0, farthes
         };
         const near = batch(mesh);
         const far = coarse ? batch(coarse) : null;
+        if (far && eachCopy) {
+            near.setParameter('coralDetailSide', 1);
+            far.setParameter('coralDetailSide', -1);
+        }
         if (far || farthest || shadows < Infinity) {
             reachBatches.push({
                 min: aabb.getMin().clone(),
@@ -1463,7 +1475,8 @@ const instanceBatches = (device, mesh, material, transforms, { cell = 0, farthes
                 far,
                 detail: far ? detail : Infinity,
                 reach: farthest || Infinity,
-                shadows: shadows < Infinity ? shadows : null
+                shadows: shadows < Infinity ? shadows : null,
+                eachCopy: !!far && eachCopy
             });
             chosenFrom.set(Infinity, Infinity, Infinity);
         }

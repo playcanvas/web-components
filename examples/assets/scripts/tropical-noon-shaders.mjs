@@ -2343,12 +2343,24 @@ const coralInstancingGLSL = /* glsl */ `
     attribute vec4 instance_line3;
     attribute vec4 instance_line4;
     attribute vec4 instance_color;
+    // which copies this batch draws: 1, those nearer than CORAL_DETAIL; -1, those farther; 0, all
+    uniform float coralDetailSide;
 
     mat4 getModelMatrix() {
         mat4 m = matrix_model * mat4(instance_line1, instance_line2, instance_line3, instance_line4);
+        float d = distance(m[3].xyz, islandEye);
         // far off, a colony shrinks into the sea floor before its square of the reef stops being
         // drawn, so the reef fades out of the view rather than pops
-        float s = max(1.0 - smoothstep(CORAL_REACH * 0.6, CORAL_REACH, distance(m[3].xyz, islandEye)), 1e-3);
+        float s = max(1.0 - smoothstep(CORAL_REACH * 0.6, CORAL_REACH, d), 1e-3);
+        // a square of the reef that reaches across CORAL_DETAIL draws both its full batch and its
+        // coarse one, and each colony is drawn by the one for its own distance (the other
+        // collapses it to a point, which draws nothing), so the colonies change one by one
+        if (coralDetailSide * (CORAL_DETAIL - d) < 0.0) s = 0.0;
+        #ifdef SHADOW_PASS
+            // its shadow grows in from nothing as it comes within CORAL_SHADOWS, so the shadows
+            // of a square of the reef never appear all at once as the square starts casting them
+            s *= 1.0 - smoothstep(CORAL_SHADOWS * 0.8, CORAL_SHADOWS, d);
+        #endif
         m[0].xyz *= s;
         m[1].xyz *= s;
         m[2].xyz *= s;
@@ -2444,9 +2456,13 @@ const coralSurfaceGLSL = /* glsl */ `
  * @param {boolean} textured - Whether its color comes from its texture rather than its vertices.
  * @param {number} relief - How far its lobes stand out of its mesh, a share of 5 cm; 0 for none.
  * @param {number} reach - How far from the eye it is drawn, in meters: it shrinks away toward it.
+ * @param {number} detail - How far from the eye its full mesh gives way to its coarse one, in
+ * meters, for the batches that draw one of the two (see coralDetailSide).
+ * @param {number} shadows - How far from the eye it casts a shadow, in meters: its shadow shrinks
+ * away toward it.
  * @returns {Record<string, string>} The chunks.
  */
-export const coralChunks = (sway, textured, relief, reach) => ({
+export const coralChunks = (sway, textured, relief, reach, detail, shadows) => ({
     ...litChunks(/* glsl */ `
         #define CORAL_RELIEF ${relief.toFixed(3)}
         ${coralSurfaceGLSL}
@@ -2462,7 +2478,7 @@ export const coralChunks = (sway, textured, relief, reach) => ({
             #endif
         `
     }),
-    transformInstancingVS: `#define CORAL_REACH ${reach.toFixed(1)}\n${coralInstancingGLSL}`,
+    transformInstancingVS: `#define CORAL_REACH ${reach.toFixed(1)}\n#define CORAL_DETAIL ${detail.toFixed(1)}\n#define CORAL_SHADOWS ${shadows.toFixed(1)}\n${coralInstancingGLSL}`,
     ...(textured ? {} : {
         diffusePS: /* glsl */ `
             void getAlbedo() {
