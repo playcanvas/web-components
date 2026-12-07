@@ -323,7 +323,7 @@ describe('examples/*.html', () => {
         ref.includes('/');
 
     it('finds every example page', () => {
-        expect(pages.length).toBe(52);
+        expect(pages.length).toBe(53);
     });
 
     /**

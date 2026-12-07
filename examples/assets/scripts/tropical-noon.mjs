@@ -1,0 +1,3294 @@
+import {
+    ADDRESS_CLAMP_TO_EDGE,
+    BLEND_NORMAL,
+    BLEND_PREMULTIPLIED,
+    BoundingBox,
+    BoundingSphere,
+    CULLFACE_NONE,
+    CURVE_SPLINE,
+    Color,
+    CurveSet,
+    Entity,
+    FILTER_NEAREST,
+    FUNC_EQUAL,
+    Mat4,
+    Mesh,
+    MeshInstance,
+    PIXELFORMAT_RGBA32F,
+    Quat,
+    RenderPassShaderQuad,
+    RenderTarget,
+    SEMANTIC_ATTR11,
+    SEMANTIC_ATTR12,
+    SEMANTIC_ATTR13,
+    SEMANTIC_ATTR14,
+    SEMANTIC_ATTR15,
+    SEMANTIC_POSITION,
+    SHADERLANGUAGE_GLSL,
+    SORTMODE_FRONT2BACK,
+    STENCILOP_INCREMENT,
+    Script,
+    ShaderMaterial,
+    ShaderUtils,
+    StandardMaterial,
+    StencilParameters,
+    TYPE_FLOAT32,
+    Texture,
+    Vec3,
+    VertexBuffer,
+    VertexFormat,
+    math
+} from 'playcanvas';
+
+import {
+    BOAT,
+    Geo,
+    PALM_SHAPES,
+    bakeOcclusion,
+    buildBoat,
+    buildCoconut,
+    buildCorals,
+    buildDeadwood,
+    buildDriftwood,
+    buildFallenFrond,
+    buildJetty,
+    buildFarIsland,
+    buildFern,
+    buildPalm,
+    buildTuft,
+    buildWrack,
+    canvasTexture,
+    growTree,
+    paintBark,
+    paintDriftwood,
+    paintJungleBark,
+    paintFan,
+    paintFrond,
+    paintLeaves,
+    paintWood,
+    paintWrack
+} from './tropical-noon-meshes.mjs';
+import {
+    barkChunks,
+    RING_SAMPLES,
+    RING_SOURCES,
+    RING_STEP,
+    coralChunks,
+    hullChunks,
+    dryChunks,
+    farIslandChunks,
+    foliageChunks,
+    litChunks,
+    rippleGLSL,
+    rootChunks,
+    sprayFragmentGLSL,
+    sprayVertexGLSL,
+    strandChunks,
+    terrainChunks,
+    waterFragmentGLSL,
+    waterVertexGLSL
+} from './tropical-noon-shaders.mjs';
+import {
+    BOMMIES,
+    CANOPY_SIZE,
+    CAUSTICS_PERIOD,
+    HEIGHT_SAMPLES,
+    JETTY,
+    MOORING,
+    OCEAN_FLOOR,
+    REEF_BAND,
+    SEA_LEVEL,
+    SWASH,
+    WIND,
+    WORLD_SIZE,
+    addContact,
+    breakRadius,
+    fbm,
+    getIsland,
+    makeRippleWaves,
+    paintCanopy,
+    paintContacts,
+    paintMirror,
+    paintWrackLine,
+    random,
+    sampleSea,
+    setChunks,
+    shoreRadius,
+    swashCycles,
+    swashReach,
+    waveFlow,
+    waveHeight
+} from './tropical-noon-world.mjs';
+
+/**
+ * @import { Entity as EntityType } from 'playcanvas';
+ */
+
+/**
+ * The scripts behind Tropical Noon: the island of the Tropical Island showcase at one moment, a
+ * clear noon, rebuilt as a place to look at rather than to play. NoonLight hands every shader the
+ * light, the air and the sea, from the engine's dynamic sky; NoonTerrain raises the island and
+ * the reef; NoonWater lays the sea over them; NoonReef grows the corals; NoonVegetation plants
+ * the palms, the jungle and the bushes; NoonJetty and NoonBoat build the jetty and float the boat
+ * moored at its head. NoonView flies the camera round the island on a tour, or hands it to the
+ * camera controls or to NoonWalk, which walks the island with the engine's first person
+ * controller; and NoonAudio plays the surf, the breeze and the birds.
+ *
+ * The world - the island's shape, the waves, the generated textures - is in
+ * tropical-noon-world.mjs, the shaders in tropical-noon-shaders.mjs, and the meshes, built from
+ * code, in tropical-noon-meshes.mjs.
+ */
+
+// ---------------------------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Converts a color to linear values, scaled.
+ *
+ * @param {Color} color - The color, gamma encoded as the engine's colors are.
+ * @param {number} scale - What to scale it by.
+ * @param {number[]} out - Receives the result.
+ * @returns {number[]} The output.
+ */
+const linear = (() => {
+    const tmp = new Color();
+    return (color, scale, out) => {
+        tmp.linear(color);
+        out[0] = tmp.r * scale;
+        out[1] = tmp.g * scale;
+        out[2] = tmp.b * scale;
+        return out;
+    };
+})();
+
+/**
+ * Builds a mesh from plain arrays.
+ *
+ * @param {import('playcanvas').GraphicsDevice} device - The device.
+ * @param {{ positions: number[]|Float32Array, normals?: number[]|Float32Array, uvs?: number[]|Float32Array, colors?: number[]|Float32Array, indices: number[]|Uint32Array|Uint16Array }} geometry - The geometry.
+ * @returns {Mesh} The mesh.
+ */
+const buildMesh = (device, geometry) => {
+    const mesh = new Mesh(device);
+    mesh.setPositions(geometry.positions);
+    if (geometry.normals) {
+        mesh.setNormals(geometry.normals);
+    }
+    if (geometry.uvs) {
+        mesh.setUvs(0, geometry.uvs);
+    }
+    if (geometry.colors) {
+        mesh.setColors(geometry.colors);
+    }
+    mesh.setIndices(geometry.indices);
+    mesh.update();
+    return mesh;
+};
+
+/**
+ * Makes a standard material that takes the island's air and sea, and its caustics.
+ *
+ * @param {object} options - Material properties to set.
+ * @param {Record<string, string>} [chunks] - Further chunk overrides.
+ * @returns {StandardMaterial} The material.
+ */
+const islandMaterial = (options, chunks = {}) => {
+    const material = new StandardMaterial();
+    material.useMetalness = true;
+    material.metalness = 0;
+    material.vertexColorGamma = true;
+    Object.assign(material, options);
+    setChunks(material, { ...litChunks(), ...chunks });
+    material.update();
+    return material;
+};
+
+/**
+ * A point in the jetty's own frame: along it from where it starts, and across it, to the north
+ * side positive.
+ *
+ * @param {number} along - Meters along the jetty.
+ * @param {number} across - Meters across it.
+ * @returns {number[]} The world x and z.
+ */
+const onJetty = (along, across = 0) => [
+    JETTY.x + JETTY.dirX * along - JETTY.dirZ * across,
+    JETTY.z + JETTY.dirZ * along + JETTY.dirX * across
+];
+
+/**
+ * A point a distance inland of the beach line, on a bearing around the island.
+ *
+ * @param {number} angle - The bearing, atan2(z, x).
+ * @param {number} inland - Meters inland of the beach line; negative is out to sea.
+ * @returns {number[]} The world x and z.
+ */
+const onShore = (angle, inland) => {
+    const r = shoreRadius(angle) - inland;
+    return [Math.cos(angle) * r, Math.sin(angle) * r];
+};
+
+/**
+ * The jetty's coordinates of a point: how far along it, and how far across it.
+ *
+ * @param {number} x - World x.
+ * @param {number} z - World z.
+ * @returns {{ along: number, across: number }} The jetty's coordinates.
+ */
+const jettyLocal = (x, z) => {
+    const dx = x - JETTY.x;
+    const dz = z - JETTY.z;
+    return {
+        along: dx * JETTY.dirX + dz * JETTY.dirZ,
+        across: -dx * JETTY.dirZ + dz * JETTY.dirX
+    };
+};
+
+// ---------------------------------------------------------------------------------------------
+// The light, the air and the sea
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * The color of the light the dry sand bounces, linear: the sand as it looks in the sun, a warm
+ * off-white, rather than its yellower albedo (see terrainChunks), which the tone mapping whitens
+ * in the sun but would not in the midtones of a shaded trunk it lights.
+ */
+const SAND_BOUNCE = [0.64, 0.6, 0.52];
+
+/** How the water dims a view through it, per meter, in red, green and blue. */
+const EXTINCTION = [0.42, 0.075, 0.045];
+
+/** How it dims the daylight shining down through it. */
+const DOWNWELLING = [0.3, 0.052, 0.03];
+
+/** The color of the water's own glow, before the light falling on it. */
+const SCATTER = [0.0, 0.016, 0.095];
+
+/**
+ * Where a solid draw goes in the order the island's are drawn in: nearest first, so what stands in
+ * front hides what lies behind it before that is shaded, above all the jungle's layered crowns,
+ * whose cut out leaves the GPU cannot otherwise skip. Strictly nearest first, though, it would
+ * switch shaders on almost every draw, which costs the CPU more than it saves the GPU; so the
+ * draws go by bands of distance from the eye to their bounds, two to each doubling of it, and
+ * within a band by material and mesh, as the engine's own order groups them.
+ *
+ * @param {MeshInstance} meshInstance - The draw.
+ * @param {Vec3} eye - The camera's position.
+ * @returns {number} Its place, the lower the sooner.
+ */
+const sortDistance = (meshInstance, eye) => {
+    const { center, halfExtents } = meshInstance.aabb;
+    const dx = Math.max(Math.abs(center.x - eye.x) - halfExtents.x, 0);
+    const dy = Math.max(Math.abs(center.y - eye.y) - halfExtents.y, 0);
+    const dz = Math.max(Math.abs(center.z - eye.z) - halfExtents.z, 0);
+    const band = Math.max(Math.floor(Math.log2(Math.sqrt(dx * dx + dy * dy + dz * dz) * 0.5) * 2), 0);
+    return band * 1e7 + (meshInstance.material.id % 1000) * 1e4 + meshInstance.mesh.id % 1e4;
+};
+
+/**
+ * Hands every shader on the island what it needs of the light, the air and the sea, as global
+ * uniforms, once a frame. The engine's dynamic sky, on the camera, colors the sky, points and
+ * colors the sun's light and lights the scene from the sky; this reads the light back from it,
+ * and turns on the sky's haze, which the island's shaders fade into.
+ */
+export class NoonLight extends Script {
+    static scriptName = 'noonLight';
+
+    /**
+     * The entity with the directional light the dynamic sky points and colors.
+     *
+     * @attribute
+     * @type {EntityType}
+     */
+    sun = null;
+
+    /**
+     * The camera, with the dynamic sky on its camera frame.
+     *
+     * @attribute
+     * @type {EntityType}
+     */
+    camera = null;
+
+    /**
+     * The scene's exposure.
+     *
+     * @attribute
+     * @range [0, 2]
+     */
+    exposure = 0.25;
+
+    /**
+     * How strongly the sky lights the island, as a fraction of the light the dynamic sky's
+     * lighting gives it (the scene's skyboxIntensity). Below 1, the shade is deeper beside the
+     * sunlit ground, as it is in photographs at noon, where shade under the palms is half as
+     * bright as the sand in the sun.
+     *
+     * @attribute
+     * @range [0, 1]
+     */
+    skyLight = 1;
+
+    /**
+     * How much of the sun's light passes through a crown's leaves and bounces between them,
+     * lighting the leaves in its shade (see bounceGLSL in the shaders).
+     *
+     * @attribute
+     * @range [0, 0.5]
+     */
+    leafLight = 0;
+
+    /**
+     * How much of the sunlight the sand bounces back up lights what faces sideways or down above
+     * it, the shaded side of a trunk or a hull, as a fraction of what a white beach would bounce
+     * (see islandGroundBounce in the shaders).
+     *
+     * @attribute
+     * @range [0, 1]
+     */
+    groundLight = 0;
+
+    /**
+     * The density of the haze at sea level, per meter.
+     *
+     * @attribute
+     * @range [0, 0.01]
+     */
+    hazeDensity = 0.0004;
+
+    /**
+     * The height over which the haze thins to a third, in meters.
+     *
+     * @attribute
+     * @range [10, 2000]
+     */
+    hazeHeight = 250;
+
+    _arrays = {
+        eye: [0, 0, 0],
+        water: [0, 0, 0, 0],
+        scatter: [0, 0, 0],
+        sunDirection: [0, 1, 0],
+        sunColor: [0, 0, 0],
+        leafFill: [0, 0, 0],
+        bounce: [0, 0, 0],
+        ambient: [0, 0, 0],
+        caustics: [0, 0, 0, 0],
+        refracted: [0, -1, 0],
+        wind: [0, 0, 0, 0],
+        breeze: [0, 0, 0, 0]
+    };
+
+    initialize() {
+        this.island = getIsland(this.app);
+        const scope = this.app.graphicsDevice.scope;
+        const { island } = this;
+
+        // Points round the island's shore, a little above it, for how far the island reaches into
+        // the view (see postUpdate)
+        this._shore = [];
+        for (let i = 0; i < 48; i++) {
+            const angle = (i / 48) * Math.PI * 2;
+            const r = shoreRadius(angle);
+            this._shore.push(new BoundingSphere(new Vec3(Math.cos(angle) * r, 10, Math.sin(angle) * r), 40));
+        }
+
+        // The world's solid draws nearest first, by sortDistance
+        this._world = this.app.scene.layers.getLayerByName('World');
+        this._world.opaqueSortMode = SORTMODE_FRONT2BACK;
+
+        // The world's textures and constants, for every shader that wants them
+        const n = HEIGHT_SAMPLES;
+        const spacing = WORLD_SIZE / (n - 1);
+        scope.resolve('islandNoiseMap').setValue(island.noiseMap);
+        scope.resolve('islandRippleMap').setValue(island.rippleMap);
+        scope.resolve('islandSeaMap').setValue(island.seaMap);
+        scope.resolve('islandHeightMap').setValue(island.heightMap);
+        scope.resolve('islandCaustics').setValue(island.causticsMap);
+        scope.resolve('islandSeaParams').setValue([island.seaOrigin, island.seaOrigin, 1 / WORLD_SIZE, 0]);
+        scope.resolve('islandHeightParams').setValue([island.origin - spacing * 0.5, island.origin - spacing * 0.5, 1 / (n * spacing), 0]);
+        scope.resolve('islandCanopyMap').setValue(island.canopyMap);
+        scope.resolve('islandCanopyParams').setValue([-CANOPY_SIZE / 2, -CANOPY_SIZE / 2, 1 / CANOPY_SIZE, 0]);
+        scope.resolve('islandContactMap').setValue(island.contactMap);
+        scope.resolve('islandExtinction').setValue(EXTINCTION);
+        scope.resolve('islandDownwelling').setValue(DOWNWELLING);
+
+        // The ripples, drawn into the ripple map every frame (see drawRipples)
+        this._ripples = makeRippleWaves();
+        this._rippleTarget = new RenderTarget({ name: 'island-ripples', colorBuffer: island.rippleMap, depth: false });
+        this._ripplePass = null;
+
+        // How the water runs past each of the points the rings start from, a row each, over the
+        // last seconds (see updateRingFlows), and each one's phase, so no two ring in step
+        this._ringData = new Float32Array(RING_SAMPLES * RING_SOURCES.length * 4);
+        const phase = random(4242);
+        for (let row = 0; row < RING_SOURCES.length; row++) {
+            const angle = phase() * Math.PI * 2;
+            for (let i = 0; i < RING_SAMPLES; i++) {
+                this._ringData[(row * RING_SAMPLES + i) * 4 + 2] = Math.cos(angle);
+                this._ringData[(row * RING_SAMPLES + i) * 4 + 3] = Math.sin(angle);
+            }
+        }
+        this._ringFlows = new Texture(this.app.graphicsDevice, {
+            name: 'island-ring-flows',
+            width: RING_SAMPLES,
+            height: RING_SOURCES.length,
+            format: PIXELFORMAT_RGBA32F,
+            mipmaps: false,
+            minFilter: FILTER_NEAREST,
+            magFilter: FILTER_NEAREST,
+            addressU: ADDRESS_CLAMP_TO_EDGE,
+            addressV: ADDRESS_CLAMP_TO_EDGE,
+            levels: [this._ringData]
+        });
+        this._ringFlow = [0, 0];
+        this._ringNewest = -Infinity;
+        this._ringTime = -Infinity;
+        scope.resolve('islandRingFlows').setValue(this._ringFlows);
+
+        // what the batches of plants and corals draw, for where the eye is once everything has
+        // moved, before any of it is culled
+        const chooseFromEye = () => chooseBatches(this.camera.getPosition());
+        this.app.on('prerender', chooseFromEye);
+
+        this.on('destroy', () => {
+            this.app.off('prerender', chooseFromEye);
+            this._ripplePass?.destroy();
+            this._rippleTarget.destroy();
+            this._ringFlows.destroy();
+        });
+
+        this._time = 0;
+    }
+
+    /**
+     * Draws the ripple map (see rippleGLSL in the shaders) for this moment: each of the little
+     * waves the ripples are made of turned on by its own speed.
+     */
+    drawRipples() {
+        const device = this.app.graphicsDevice;
+        if (!this._ripplePass) {
+            const pass = new RenderPassShaderQuad(device);
+            pass.name = 'IslandRipples';
+            pass.shader = ShaderUtils.createShader(device, {
+                uniqueName: 'IslandRipples',
+                attributes: { aPosition: SEMANTIC_POSITION },
+                vertexChunk: 'quadVS',
+                fragmentGLSL: rippleGLSL
+            });
+            pass.init(this._rippleTarget);
+            this._ripplePass = pass;
+        }
+        const { waves, phases, turns } = this._ripples;
+        for (let i = 0; i < phases.length; i++) {
+            waves[i * 4 + 3] = (phases[i] - turns[i] * this._time) % (Math.PI * 2);
+        }
+        device.scope.resolve('islandRippleWaves[0]').setValue(waves);
+        this._ripplePass.render();
+    }
+
+    /**
+     * Brings the ring flow map up to this moment: a sample every RING_STEP seconds of how the water
+     * runs past each of the rings' sources, in a loop of RING_SAMPLES columns, so the oldest give
+     * way to the newest. When the clock jumps, all of them again.
+     */
+    updateRingFlows() {
+        const t = this._time;
+        const newest = Math.floor(t / RING_STEP) + 1;
+        let from = this._ringNewest + 1;
+        if (t < this._ringTime || newest - from >= RING_SAMPLES) {
+            from = newest - RING_SAMPLES + 1;
+        }
+        this._ringTime = t;
+        if (from > newest) {
+            return;
+        }
+        const data = this._ringData;
+        const flow = this._ringFlow;
+        for (let k = from; k <= newest; k++) {
+            const column = ((k % RING_SAMPLES) + RING_SAMPLES) % RING_SAMPLES;
+            for (let row = 0; row < RING_SOURCES.length; row++) {
+                waveFlow(this.island, RING_SOURCES[row][0], RING_SOURCES[row][1], k * RING_STEP, flow);
+                const i = (row * RING_SAMPLES + column) * 4;
+                data[i] = flow[0];
+                data[i + 1] = flow[1];
+            }
+        }
+        this._ringNewest = newest;
+        this._ringFlows.upload();
+    }
+
+    postUpdate(dt) {
+        const { island, _arrays: a } = this;
+        const scope = this.app.graphicsDevice.scope;
+        this._time += dt;
+        island.state.time = this._time;
+        this.app.scene.exposure = this.exposure;
+        this.app.scene.skyboxIntensity = this.skyLight;
+
+        // (each solid draw, as it first appears, takes its place in the order)
+        for (const mi of this._world.meshInstances) {
+            if (!mi.calculateSortDistance && !mi.material.transparent) {
+                mi.calculateSortDistance = sortDistance;
+            }
+        }
+
+        // The sky's haze, which its script has no attributes for
+        const sky = this.camera.script?.dynamicSkyEffect?.effect;
+        if (sky) {
+            sky.haze = true;
+            sky.hazeDensity = this.hazeDensity;
+            sky.hazeHeight = this.hazeHeight;
+            sky.hazeBaseHeight = SEA_LEVEL;
+        }
+
+        const eye = this.camera.getPosition();
+        a.eye[0] = eye.x;
+        a.eye[1] = eye.y;
+        a.eye[2] = eye.z;
+        // the shade at the feet of what stands on the ground, painted around the eye
+        if (paintContacts(island, eye.x, eye.z)) {
+            scope.resolve('islandContactParams').setValue(island.contactParams);
+        }
+        island.state.eye[0] = eye.x;
+        island.state.eye[1] = eye.y;
+        island.state.eye[2] = eye.z;
+        const underwater = eye.y < waveHeight(island, eye.x, eye.z, this._time) - 0.02;
+        island.state.underwater = underwater;
+
+        // The sun, as the dynamic sky has pointed and colored its light
+        const light = this.sun.light;
+        const toLight = this.sun.up;
+
+        // The sun's shadows reach as far as the page asks, or while the island is in view, to its
+        // far shore, so no slope of it is left without them and no line where they end crosses
+        // it; they ease out to it and back over a few frames as the island turns into and out of
+        // the view. However far they reach, the nearest of their cascades keeps the size the
+        // page's distance gives it, so what is close is as sharp
+        this._shadowNear ??= light.shadowDistance;
+        this._shadowSpread ??= light.cascadeDistribution;
+        const camera = this.camera.camera;
+        const forward = this.camera.forward;
+        let reach = this._shadowNear;
+        for (const point of this._shore) {
+            if (camera.frustum.containsSphere(point)) {
+                const c = point.center;
+                reach = Math.max(reach, (c.x - eye.x) * forward.x + (c.y - eye.y) * forward.y + (c.z - eye.z) * forward.z + point.radius);
+            }
+        }
+        this._shadowReach = this._shadowReach === undefined ? reach : this._shadowReach + (reach - this._shadowReach) * 0.15;
+        light.shadowDistance = this._shadowReach;
+        const near = camera.nearClip;
+        const cascades = light.numCascades;
+        const first = math.lerp(near + (this._shadowNear - near) / cascades, near * (this._shadowNear / near) ** (1 / cascades), this._shadowSpread);
+        const even = near + (this._shadowReach - near) / cascades;
+        const logarithmic = near * (this._shadowReach / near) ** (1 / cascades);
+        light.cascadeDistribution = math.clamp((even - first) / Math.max(even - logarithmic, 1e-3), 0, 1);
+        a.sunDirection[0] = toLight.x;
+        a.sunDirection[1] = toLight.y;
+        a.sunDirection[2] = toLight.z;
+        linear(light.color, light.intensity, a.sunColor);
+        for (let i = 0; i < 3; i++) {
+            a.leafFill[i] = a.sunColor[i] * this.leafLight;
+            a.bounce[i] = a.sunColor[i] * Math.max(toLight.y, 0) * SAND_BOUNCE[i] * this.groundLight;
+        }
+        island.state.sunDirection[0] = toLight.x;
+        island.state.sunDirection[1] = toLight.y;
+        island.state.sunDirection[2] = toLight.z;
+
+        // How much light falls on the sea: the sun from above and the sky around
+        const skyLight = 0.96;
+        const fromAbove = Math.max(toLight.y, 0) * light.intensity * 0.55 + skyLight;
+        a.ambient[0] = 0.55 * skyLight;
+        a.ambient[1] = 0.65 * skyLight;
+        a.ambient[2] = 0.85 * skyLight;
+        // under the water in the shallows, the white sand lights the water from below too
+        const floorDepth = Math.max(SEA_LEVEL - island.heightAt(eye.x, eye.z), 0);
+        const shallow = underwater ? 1 + 1.1 * Math.exp(-floorDepth / 5) : 1;
+        for (let i = 0; i < 3; i++) {
+            a.scatter[i] = SCATTER[i] * fromAbove * shallow;
+        }
+
+        // The water: its level, its clock, which side of it the eye is, and the caustics' frame
+        a.water[0] = SEA_LEVEL;
+        a.water[1] = this._time;
+        a.water[2] = underwater ? 1 : 0;
+        a.water[3] = (this._time / CAUSTICS_PERIOD) % 1;
+
+        // Sunlight bends as it enters the water, toward the vertical
+        const ix = -toLight.x;
+        const iy = -toLight.y;
+        const iz = -toLight.z;
+        const eta = 1 / 1.333;
+        const cosi = Math.max(-iy, 0.05);
+        const k = 1 - eta * eta * (1 - cosi * cosi);
+        const t = eta * cosi - Math.sqrt(Math.max(k, 0));
+        a.refracted[0] = eta * ix;
+        a.refracted[1] = eta * iy - t;
+        a.refracted[2] = eta * iz;
+        a.caustics[0] = 1 / 3.4;
+        a.caustics[1] = 0.95;
+
+        // The ripples run downwind, the piles and the boat ring, and the foam drifts
+        this.drawRipples();
+        this.updateRingFlows();
+        a.wind[0] = -this._time * 0.9;
+        a.wind[1] = this._time * 0.12;
+        a.wind[2] = 1;
+        a.breeze[0] = WIND[0];
+        a.breeze[1] = WIND[1];
+        a.breeze[2] = 0.75;
+        a.breeze[3] = this._time;
+
+        scope.resolve('islandEye').setValue(a.eye);
+        scope.resolve('islandWater').setValue(a.water);
+        scope.resolve('islandScatter').setValue(a.scatter);
+        scope.resolve('islandSunDirection').setValue(a.sunDirection);
+        scope.resolve('islandSunColor').setValue(a.sunColor);
+        scope.resolve('islandLeafFill').setValue(a.leafFill);
+        scope.resolve('islandBounce').setValue(a.bounce);
+        scope.resolve('islandAmbient').setValue(a.ambient);
+        scope.resolve('islandCausticParams').setValue(a.caustics);
+        scope.resolve('islandRefracted').setValue(a.refracted);
+        scope.resolve('islandWind').setValue(a.wind);
+        scope.resolve('islandBreeze').setValue(a.breeze);
+        if (this.app.scene.envAtlas) {
+            scope.resolve('islandSkyAtlas').setValue(this.app.scene.envAtlas);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The terrain
+// ---------------------------------------------------------------------------------------------
+
+/** The terrain is cut into this many chunks along each side, so what is out of view is culled. */
+const TERRAIN_CHUNKS = 8;
+
+/**
+ * The island and the sea floor around it, raised from the heightfield in chunks, and beyond them a
+ * deep ocean floor out to the horizon.
+ */
+export class NoonTerrain extends Script {
+    static scriptName = 'noonTerrain';
+
+    initialize() {
+        const island = getIsland(this.app);
+        const device = this.app.graphicsDevice;
+        const { heights, origin, spacing } = island;
+        const n = HEIGHT_SAMPLES;
+
+        const material = new StandardMaterial();
+        material.name = 'island-terrain';
+        material.useMetalness = true;
+        material.metalness = 0;
+        // (a white specular color, so the shader can turn the sand's reflection up where it is wet)
+        material.useMetalnessSpecularColor = true;
+        material.specular = new Color(1, 1, 1);
+        // (the canopy's shade: set, the ao map switches ambient occlusion on, and the terrain's
+        // shader works out the occlusion from the jungle's crowns above each point)
+        material.aoMap = island.canopyMap;
+        setChunks(material, terrainChunks);
+        material.update();
+        this.material = material;
+
+        // Normals from the whole heightfield, so the chunks meet without a seam
+        const normals = new Float32Array(n * n * 3);
+        for (let j = 0; j < n; j++) {
+            for (let i = 0; i < n; i++) {
+                const hl = heights[j * n + Math.max(i - 1, 0)];
+                const hr = heights[j * n + Math.min(i + 1, n - 1)];
+                const hd = heights[Math.max(j - 1, 0) * n + i];
+                const hu = heights[Math.min(j + 1, n - 1) * n + i];
+                const nx = hl - hr;
+                const ny = 2 * spacing;
+                const nz = hd - hu;
+                const len = Math.hypot(nx, ny, nz);
+                const k = (j * n + i) * 3;
+                normals[k] = nx / len;
+                normals[k + 1] = ny / len;
+                normals[k + 2] = nz / len;
+            }
+        }
+
+        const cells = (n - 1) / TERRAIN_CHUNKS;
+        const meshInstances = [];
+        for (let cz = 0; cz < TERRAIN_CHUNKS; cz++) {
+            for (let cx = 0; cx < TERRAIN_CHUNKS; cx++) {
+                const side = cells + 1;
+                const positions = new Float32Array(side * side * 3);
+                const chunkNormals = new Float32Array(side * side * 3);
+                for (let j = 0; j < side; j++) {
+                    for (let i = 0; i < side; i++) {
+                        const gi = cx * cells + i;
+                        const gj = cz * cells + j;
+                        const k = (j * side + i) * 3;
+                        positions[k] = origin + gi * spacing;
+                        positions[k + 1] = heights[gj * n + gi];
+                        positions[k + 2] = origin + gj * spacing;
+                        const g = (gj * n + gi) * 3;
+                        chunkNormals[k] = normals[g];
+                        chunkNormals[k + 1] = normals[g + 1];
+                        chunkNormals[k + 2] = normals[g + 2];
+                    }
+                }
+                const indices = new Uint16Array(cells * cells * 6);
+                let o = 0;
+                for (let j = 0; j < cells; j++) {
+                    for (let i = 0; i < cells; i++) {
+                        const k00 = j * side + i;
+                        const k10 = k00 + 1;
+                        const k01 = k00 + side;
+                        const k11 = k01 + 1;
+                        // split along the same diagonal heightAt interpolates across
+                        indices[o++] = k00;
+                        indices[o++] = k11;
+                        indices[o++] = k10;
+                        indices[o++] = k00;
+                        indices[o++] = k01;
+                        indices[o++] = k11;
+                    }
+                }
+                meshInstances.push(new MeshInstance(buildMesh(device, { positions, normals: chunkNormals, indices }), material));
+            }
+        }
+
+        // The ocean floor beyond the terrain, out to the horizon, and a skirt at its far edge
+        // rising to just under the surface, so no view through the water escapes to the sky
+        const ring = [];
+        const ringIndices = [];
+        const segments = 64;
+        const radii = [WORLD_SIZE * 0.46, 1500, 4000, 21000, 21500];
+        const levels = [OCEAN_FLOOR - 0.4, OCEAN_FLOOR - 0.4, OCEAN_FLOOR - 0.4, OCEAN_FLOOR - 0.4, -0.6];
+        for (let r = 0; r < radii.length; r++) {
+            for (let s = 0; s < segments; s++) {
+                const a = (s / segments) * Math.PI * 2;
+                ring.push(Math.cos(a) * radii[r], levels[r], Math.sin(a) * radii[r]);
+            }
+        }
+        for (let r = 0; r < radii.length - 1; r++) {
+            for (let s = 0; s < segments; s++) {
+                const a = r * segments + s;
+                const b = r * segments + ((s + 1) % segments);
+                const c = a + segments;
+                const d = b + segments;
+                ringIndices.push(a, b, c, b, d, c);
+            }
+        }
+        const ringNormals = [];
+        for (let i = 0; i < ring.length / 3; i++) {
+            ringNormals.push(0, 1, 0);
+        }
+        // 48 m down, it shows through the water only as a trace of blue, too faint for any of the
+        // terrain's detail: it takes the light, the water and the air as the terrain does, but
+        // only the color the deep floor averages out to
+        const deepMaterial = islandMaterial({
+            name: 'island-ocean-floor',
+            diffuse: new Color(0.61, 0.54, 0.43).gamma(),
+            gloss: 0.25
+        });
+        const deep = new MeshInstance(buildMesh(device, { positions: ring, normals: ringNormals, indices: ringIndices }), deepMaterial);
+        meshInstances.push(deep);
+
+        this.entity.addComponent('render', {
+            meshInstances,
+            castShadows: true,
+            receiveShadows: true
+        });
+        // only the land and the shallows cast shadows worth drawing; the deep and the ocean
+        // floor beyond it do not
+        meshInstances.forEach((mi) => {
+            mi.castShadow = mi !== deep && mi.mesh.aabb.getMax().y > -12;
+        });
+        // (and nothing stands over the ocean floor to shade it)
+        deep.receiveShadow = false;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The sea
+// ---------------------------------------------------------------------------------------------
+
+/** The water's grid: rings around the eye, each this much farther apart than the last. */
+const WATER_SEGMENTS = 256;
+const WATER_RINGS = 176;
+const WATER_INNER = 0.3;
+const WATER_GROWTH = 0.048;
+
+/**
+ * The strip along the reef the breakers stand up in (see REEF_BAND) is cut into this many pieces,
+ * so the ones out of view are left undrawn, and each is drawn as fine as its distance needs: its
+ * grids, finest first, each for pieces nearer than its reach, in meters: how many columns of points
+ * a piece has along the reef, and how far apart its rows lie across the strip where they crowd,
+ * about the top of the breaker. A grid any finer than a few pixels a cell would only shade its
+ * pixels over and over, so its rows ride in with the breaker, and away from it, out to sea or in
+ * over the flat, where the water lies flat, they open out: each this much wider apart than the
+ * last for every meter from the top, on the breaker's back and in front of it, up to the widest
+ * (or twice the closest, for the coarsest grids).
+ */
+const BAND_PIECES = 64;
+const BAND_LODS = [
+    { reach: 45, columns: 36, rows: 0.3 },
+    { reach: 150, columns: 12, rows: 0.9 },
+    { reach: 400, columns: 6, rows: 2.4 },
+    { reach: Infinity, columns: 3, rows: 6 }
+];
+const BAND_ROWS = { back: 0.25, front: 0.12, widest: 6 };
+
+/** The breakers' spray: how far apart its columns stand along the reef, and its rows up them. */
+const SPRAY_GRID = { along: 2, rows: 5 };
+
+/**
+ * Builds the strip's pieces at one of its grids (see BAND_LODS): each a run of the reef, its
+ * points in columns across it, each carrying its bearing, how far it is from its neighbors, and
+ * how far in from where the rows crowd it lies, which the shader lays it at (see
+ * islandBreakerFocus). Where a piece meets one drawn at another grid, their edges bend differently
+ * over a breaker, so each piece hangs a skirt under its two ends to hide the crack: points that
+ * carry their spacing negated, which the shader drops by BAND_SKIRT.
+ *
+ * @param {import('playcanvas').GraphicsDevice} device - The graphics device.
+ * @param {{ columns: number, rows: number }} grid - The grid.
+ * @returns {Mesh[]} The pieces.
+ */
+const buildReefBand = (device, grid) => {
+    const { outside, inside } = REEF_BAND;
+    // the rows, out from where they crowd to either side, far enough to reach the strip's edges
+    // wherever that is
+    const out = (growth) => {
+        const offsets = [];
+        for (let x = 0; x < outside + inside;) {
+            x += Math.min(grid.rows + growth * x, Math.max(BAND_ROWS.widest, grid.rows * 2));
+            offsets.push(x);
+        }
+        return offsets;
+    };
+    const offsets = [...out(BAND_ROWS.back).reverse().map(x => -x), 0, ...out(BAND_ROWS.front)];
+    const n = offsets.length;
+    const gaps = offsets.map((x, i) => Math.max(x - (offsets[i - 1] ?? x), (offsets[i + 1] ?? x) - x));
+    const columns = grid.columns * BAND_PIECES;
+    const meshes = [];
+    for (let p = 0; p < BAND_PIECES; p++) {
+        const positions = [];
+        const min = new Vec3(Infinity, SEA_LEVEL - 1.5, Infinity);
+        const max = new Vec3(-Infinity, SEA_LEVEL + 2.5, -Infinity);
+        const column = (c, skirt) => {
+            const angle = ((p * grid.columns + c) / columns) * Math.PI * 2;
+            const radius = breakRadius(angle);
+            const along = (Math.PI * 2 * radius) / columns;
+            for (let r = 0; r < n; r++) {
+                const spacing = Math.max(gaps[r], along);
+                positions.push(angle, skirt ? -spacing : spacing, offsets[r]);
+            }
+            for (const behind of [-outside, inside]) {
+                const x = Math.cos(angle) * (radius - behind);
+                const z = Math.sin(angle) * (radius - behind);
+                min.x = Math.min(min.x, x);
+                min.z = Math.min(min.z, z);
+                max.x = Math.max(max.x, x);
+                max.z = Math.max(max.z, z);
+            }
+        };
+        for (let c = 0; c <= grid.columns; c++) column(c, false);
+        column(0, true);
+        column(grid.columns, true);
+        const indices = [];
+        const quads = (a0, b0) => {
+            for (let r = 0; r < n - 1; r++) {
+                const a = a0 + r;
+                const d = b0 + r;
+                indices.push(a, d, a + 1, a + 1, d, d + 1);
+            }
+        };
+        for (let c = 0; c < grid.columns; c++) quads(c * n, (c + 1) * n);
+        const skirts = (grid.columns + 1) * n;
+        quads(skirts, 0);
+        quads(grid.columns * n, skirts + n);
+        const mesh = new Mesh(device);
+        mesh.setPositions(new Float32Array(positions));
+        mesh.setIndices(new Uint32Array(indices));
+        mesh.update();
+        const box = new BoundingBox();
+        box.setMinMax(min, max);
+        mesh.aabb = box;
+        meshes.push(mesh);
+    }
+    return meshes;
+};
+
+/**
+ * Builds the pieces of the breakers' spray, each over the same run of the reef as the strip's (see
+ * sprayVertexGLSL): its points carry their bearing and how far up the spray they stand, and the
+ * shader puts them where the spray is.
+ *
+ * @param {import('playcanvas').GraphicsDevice} device - The graphics device.
+ * @returns {Mesh[]} The pieces.
+ */
+const buildSpray = (device) => {
+    const columns = Math.round(Math.PI * 2 * breakRadius(0) / SPRAY_GRID.along / BAND_PIECES) * BAND_PIECES;
+    const perPiece = columns / BAND_PIECES;
+    const rows = SPRAY_GRID.rows;
+    const meshes = [];
+    for (let p = 0; p < BAND_PIECES; p++) {
+        const positions = [];
+        const min = new Vec3(Infinity, SEA_LEVEL - 1, Infinity);
+        const max = new Vec3(-Infinity, SEA_LEVEL + 6, -Infinity);
+        for (let c = 0; c <= perPiece; c++) {
+            const angle = ((p * perPiece + c) / columns) * Math.PI * 2;
+            for (let r = 0; r < rows; r++) {
+                positions.push(angle, r / (rows - 1), 0);
+            }
+            // (the spray runs in from the break as far as the white water)
+            for (const behind of [0, REEF_BAND.inside]) {
+                const radius = breakRadius(angle) - behind;
+                const x = Math.cos(angle) * radius;
+                const z = Math.sin(angle) * radius;
+                min.x = Math.min(min.x, x);
+                min.z = Math.min(min.z, z);
+                max.x = Math.max(max.x, x);
+                max.z = Math.max(max.z, z);
+            }
+        }
+        const indices = [];
+        for (let c = 0; c < perPiece; c++) {
+            for (let r = 0; r < rows - 1; r++) {
+                const a = c * rows + r;
+                const b = a + 1;
+                const d = a + rows;
+                const e = d + 1;
+                indices.push(a, d, b, b, d, e);
+            }
+        }
+        const mesh = new Mesh(device);
+        mesh.setPositions(new Float32Array(positions));
+        mesh.setIndices(new Uint32Array(indices));
+        mesh.update();
+        const box = new BoundingBox();
+        box.setMinMax(min, max);
+        mesh.aabb = box;
+        meshes.push(mesh);
+    }
+    return meshes;
+};
+
+/**
+ * The sea's surface: a polar grid around the camera, out past the horizon, which the waves move,
+ * drawn with a shader of its own over everything beneath it, which shows through it.
+ */
+export class NoonWater extends Script {
+    static scriptName = 'noonWater';
+
+    /**
+     * The camera the water follows.
+     *
+     * @attribute
+     * @type {EntityType}
+     */
+    camera = null;
+
+    initialize() {
+        const device = this.app.graphicsDevice;
+
+        const positions = [0, WATER_INNER, 0];
+        for (let r = 1; r <= WATER_RINGS; r++) {
+            const radius = WATER_INNER * (Math.pow(1 + WATER_GROWTH, r) - 1) / WATER_GROWTH;
+            const footprint = Math.max(WATER_INNER + WATER_GROWTH * radius, (Math.PI * 2 * radius) / WATER_SEGMENTS);
+            for (let s = 0; s < WATER_SEGMENTS; s++) {
+                const a = (s / WATER_SEGMENTS) * Math.PI * 2;
+                positions.push(Math.cos(a) * radius, footprint, Math.sin(a) * radius);
+            }
+        }
+        const indices = [];
+        for (let s = 0; s < WATER_SEGMENTS; s++) {
+            indices.push(0, 1 + ((s + 1) % WATER_SEGMENTS), 1 + s);
+        }
+        for (let r = 0; r < WATER_RINGS - 1; r++) {
+            const base = 1 + r * WATER_SEGMENTS;
+            for (let s = 0; s < WATER_SEGMENTS; s++) {
+                const a = base + s;
+                const b = base + ((s + 1) % WATER_SEGMENTS);
+                const c = a + WATER_SEGMENTS;
+                const d = b + WATER_SEGMENTS;
+                indices.push(a, b, c, b, d, c);
+            }
+        }
+        const mesh = new Mesh(device);
+        mesh.setPositions(new Float32Array(positions));
+        mesh.setIndices(new Uint32Array(indices));
+        mesh.update();
+        mesh.aabb = new BoundingBox(new Vec3(0, 0, 0), new Vec3(30000, 10, 30000));
+
+        // The water is drawn with the transparent things, over the scene beneath it: it adds its
+        // own light and lets a share of what is under it show through (premultiplied by that
+        // share). Seen through, one stretch of it would show another behind it, a wave's back
+        // behind its crest, or the hanging skirts of the strip's pieces, or the sea where the strip
+        // overlaps it: so it is drawn twice, first its depth alone, then shaded only where it is
+        // the nearest water, and only once there (where two stretches cross, far off, the depth
+        // cannot tell them apart; the stencil keeps the first)
+        const makeMaterial = (band, depth) => {
+            const material = new ShaderMaterial({
+                uniqueName: `NoonWater${band ? 'Band' : ''}${depth ? 'Depth' : ''}`,
+                vertexGLSL: waterVertexGLSL,
+                fragmentGLSL: waterFragmentGLSL,
+                attributes: {
+                    vertex_position: SEMANTIC_POSITION
+                }
+            });
+            material.shaderLanguage = SHADERLANGUAGE_GLSL;
+            if (band) {
+                material.setDefine('ISLAND_BAND', true);
+            }
+            if (depth) {
+                material.setDefine('ISLAND_DEPTH', true);
+                material.redWrite = material.greenWrite = material.blueWrite = material.alphaWrite = false;
+            } else {
+                material.blendType = BLEND_PREMULTIPLIED;
+                material.depthWrite = false;
+                material.stencilFront = material.stencilBack = new StencilParameters({
+                    func: FUNC_EQUAL,
+                    ref: 0,
+                    zpass: STENCILOP_INCREMENT,
+                    readMask: 1,
+                    writeMask: 1
+                });
+            }
+            material.cull = CULLFACE_NONE;
+            material.update();
+            return material;
+        };
+        // (the depth first: the transparent things are drawn farthest first, and the water first
+        // of them, so whatever floats over it is drawn over it)
+        const drawTwice = (piece, shaded, depth) => [[depth, 2e9], [shaded, 1e9]].map(([material, order]) => {
+            const meshInstance = new MeshInstance(piece, material);
+            meshInstance.calculateSortDistance = () => order;
+            return meshInstance;
+        });
+        this._materials = [makeMaterial(false, false), makeMaterial(false, true)];
+        const sea = drawTwice(mesh, ...this._materials);
+        sea.forEach((meshInstance) => {
+            meshInstance.cull = false;
+        });
+        // and the strip along the reef, with the breakers in it: each piece at each of its grids,
+        // the one its distance needs shown each frame (see postUpdate)
+        const bandMaterials = [makeMaterial(true, false), makeMaterial(true, true)];
+        this._band = BAND_LODS.map(grid => buildReefBand(device, grid).map(piece => drawTwice(piece, ...bandMaterials)));
+        const band = this._band.flat(2);
+        // and the spray the breakers throw up, drawn over the water, see through
+        const sprayMaterial = new ShaderMaterial({
+            uniqueName: 'NoonSpray',
+            vertexGLSL: sprayVertexGLSL,
+            fragmentGLSL: sprayFragmentGLSL,
+            attributes: {
+                vertex_position: SEMANTIC_POSITION
+            }
+        });
+        sprayMaterial.shaderLanguage = SHADERLANGUAGE_GLSL;
+        sprayMaterial.blendType = BLEND_NORMAL;
+        sprayMaterial.depthWrite = false;
+        sprayMaterial.cull = CULLFACE_NONE;
+        sprayMaterial.update();
+        const spray = buildSpray(device).map((piece) => {
+            const sprayMi = new MeshInstance(piece, sprayMaterial);
+            sprayMi.calculateSortDistance = () => 1e8;
+            return sprayMi;
+        });
+        this.entity.addComponent('render', {
+            meshInstances: [...sea, ...band, ...spray],
+            castShadows: false,
+            receiveShadows: false
+        });
+        this._center = [0, 0];
+    }
+
+    postUpdate() {
+        const eye = this.camera.getPosition();
+        this._center[0] = eye.x;
+        this._center[1] = eye.z;
+        for (const material of this._materials) {
+            material.setParameter('waterCenter', this._center);
+        }
+        // each of the strip's pieces at the grid its distance needs
+        const height = eye.y - SEA_LEVEL;
+        for (let p = 0; p < BAND_PIECES; p++) {
+            const box = this._band[0][p][0].mesh.aabb;
+            const dx = Math.max(Math.abs(eye.x - box.center.x) - box.halfExtents.x, 0);
+            const dz = Math.max(Math.abs(eye.z - box.center.z) - box.halfExtents.z, 0);
+            const distance = Math.sqrt(dx * dx + dz * dz + height * height);
+            const lod = BAND_LODS.findIndex(grid => distance < grid.reach);
+            for (let l = 0; l < BAND_LODS.length; l++) {
+                for (const meshInstance of this._band[l][p]) {
+                    meshInstance.visible = l === lod;
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The reef
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * How far from the eye the corals are drawn, in meters: they shrink away into the sea floor over
+ * the last two fifths of it, and beyond, the reef is the sea floor's color.
+ */
+const CORAL_REACH = 250;
+
+/** How far from the eye the big corals cast shadows, in meters: they grow in over the last fifth. */
+const CORAL_SHADOWS = 100;
+
+/** Beyond this many meters from the eye, through the water, the corals are drawn coarse. */
+const CORAL_DETAIL = 40;
+
+/** The sides of the squares of the reef the corals are batched by, in meters. */
+const CORAL_CELL = 24;
+
+/**
+ * Each kind of coral: how big it grows, how tall for its size, the tints its colonies come in, how
+ * far its foot spreads for its size, how much of the sky it hides from the sand at its foot, how
+ * far its lobes stand out of its mesh (see coralChunks), and for the small ones, how far from the
+ * eye they are drawn, if less than CORAL_REACH. Living coral is brown, ochre, olive and
+ * mauve, a few colonies cream or pale pink, and neighbors differ, so a coral head is a patchwork;
+ * it is the water over it that turns it blue-green, never its own color.
+ */
+const CORAL_KINDS = {
+    brain: { size: [0.6, 1.6], height: 0.4, foot: 0.5, hides: 0.65, relief: 0.5, tints: [[1, 1, 1], [0.85, 1.0, 0.7], [1.15, 0.8, 0.75], [1.45, 1.38, 1.3], [1.0, 0.8, 1.0]] },
+    branching: { size: [0.7, 1.8], height: 0.75, foot: 0.45, hides: 0.45, relief: 0.25, tints: [[1, 1, 1], [1.2, 1.0, 0.7], [0.95, 0.9, 1.3], [1.2, 0.85, 1.0], [0.9, 0.95, 0.7]] },
+    table: { size: [0.8, 2.2], height: 0.42, foot: 0.5, hides: 0.55, relief: 0.3, tints: [[1, 1, 1], [1.2, 1.15, 1.05], [0.9, 0.82, 0.75], [0.95, 0.88, 1.05]] },
+    finger: { size: [0.6, 1.3], height: 0.55, foot: 0.45, hides: 0.5, relief: 0.4, tints: [[1, 1, 1], [1.15, 1.0, 1.0], [0.9, 0.95, 0.78]] },
+    boulder: { size: [0.8, 2.6], height: 0.45, foot: 0.55, hides: 0.7, relief: 1, tints: [[1, 1, 1], [1.15, 0.85, 0.7], [1.4, 1.32, 1.1], [1.05, 0.88, 1.0], [0.9, 1.0, 0.75]] },
+    fan: { size: [0.6, 1.4], height: 1.1, foot: 0.15, hides: 0.25, tints: [[1, 1, 1], [1.1, 0.7, 0.5], [0.9, 0.8, 1.1]] },
+    soft: { size: [0.6, 1.2], height: 1.0, foot: 0.3, hides: 0.35, tints: [[1, 1, 1], [1.1, 1.05, 0.7], [0.85, 0.8, 1.1], [1.15, 0.85, 0.7]] },
+    anemone: { size: [0.8, 1.4], height: 0.35, foot: 0.4, hides: 0.4, reach: 150, tints: [[1, 1, 1], [1.1, 0.85, 0.8]] },
+    urchin: { size: [0.8, 1.3], height: 0.25, foot: 0.35, hides: 0.4, reach: 90, tints: [[1, 1, 1]] },
+    star: { size: [0.7, 1.2], height: 0.05, foot: 0.4, hides: 0.2, reach: 60, tints: [[0.15, 0.35, 1.0], [1.0, 0.35, 0.1], [0.95, 0.15, 0.12], [1.0, 0.7, 0.2]] }
+};
+
+/** Which kinds grow where: on the shallow crest and flats, on the slopes, in the deep, on sand. */
+const CORAL_ZONES = {
+    crest: { branching: 30, finger: 14, brain: 14, boulder: 14, table: 12, urchin: 10, anemone: 3, soft: 3 },
+    slope: { table: 18, brain: 14, boulder: 20, branching: 14, fan: 11, soft: 12, anemone: 4, urchin: 7 },
+    deep: { fan: 26, boulder: 24, table: 14, soft: 20, brain: 16 },
+    sand: { star: 55, urchin: 30, boulder: 15 }
+};
+
+/**
+ * The reef: tens of thousands of corals, sea fans, soft corals, anemones, urchins and sea stars,
+ * grown on the reef's crest and flats, down its fore slope and over the coral heads in the
+ * lagoon, with a few stars and urchins out on the sand. Each kind is drawn in instanced batches by
+ * squares of the reef, like the plants: only those in view and near the eye, and coarse further
+ * off.
+ */
+export class NoonReef extends Script {
+    static scriptName = 'noonReef';
+
+    /**
+     * How many colonies to grow.
+     *
+     * @attribute
+     * @range [0, 80000]
+     */
+    count = 40000;
+
+    initialize() {
+        const island = getIsland(this.app);
+        this.island = island;
+        const device = this.app.graphicsDevice;
+        const rng = random(808);
+        const shapes = buildCorals(rng);
+        const fanTexture = canvasTexture(device, paintFan(), 'sea-fan', true, false);
+
+        // The instances' layout: a matrix and a tint
+        const format = new VertexFormat(device, [
+            { semantic: SEMANTIC_ATTR11, components: 4, type: TYPE_FLOAT32 },
+            { semantic: SEMANTIC_ATTR12, components: 4, type: TYPE_FLOAT32 },
+            { semantic: SEMANTIC_ATTR14, components: 4, type: TYPE_FLOAT32 },
+            { semantic: SEMANTIC_ATTR15, components: 4, type: TYPE_FLOAT32 },
+            { semantic: SEMANTIC_ATTR13, components: 4, type: TYPE_FLOAT32 }
+        ]);
+
+        // Grow the colonies
+        const colonies = {};
+        for (const kind in CORAL_KINDS) {
+            colonies[kind] = [];
+        }
+        const sea = new Float32Array(4);
+        const normal = [0, 1, 0];
+        const pickKind = (zone) => {
+            const weights = CORAL_ZONES[zone];
+            let total = 0;
+            for (const k in weights) total += weights[k];
+            let r = rng() * total;
+            for (const k in weights) {
+                r -= weights[k];
+                if (r <= 0) return k;
+            }
+            return Object.keys(weights)[0];
+        };
+        let grown = 0;
+        let attempts = 0;
+        // the coral heads first, crowded with colonies, then the reef
+        const headSpots = [];
+        for (const b of BOMMIES) {
+            const count = Math.round(b.radius * b.radius * 4.2);
+            for (let i = 0; i < count; i++) {
+                const a = rng() * Math.PI * 2;
+                const d = Math.sqrt(rng()) * b.radius * 1.45;
+                headSpots.push([b.x + Math.cos(a) * d, b.z + Math.sin(a) * d]);
+            }
+        }
+        while (grown < this.count && attempts++ < this.count * 25) {
+            let x;
+            let z;
+            if (headSpots.length) {
+                [x, z] = headSpots.pop();
+            } else {
+                const angle = rng() * Math.PI * 2;
+                const r = shoreRadius(angle) + 15 + Math.pow(rng(), 0.8) * 330;
+                x = Math.cos(angle) * r;
+                z = Math.sin(angle) * r;
+            }
+            const floor = island.heightAt(x, z);
+            const depth = SEA_LEVEL - floor;
+            if (depth < 0.45 || depth > 26) continue;
+            sampleSea(island, x, z, sea);
+            const shore = sea[2];
+            const cove = Math.acos(math.clamp((x * JETTY.dirX + z * JETTY.dirZ) / Math.hypot(x, z), -1, 1));
+            const shelf = (1 - Math.exp(-((cove / 0.32) ** 2))) * math.smoothstep(14, 30, shore) * math.smoothstep(2.4, 1.6, depth);
+            const flats = Math.max(math.smoothstep(55, 85, shore) * math.smoothstep(3.2, 1.6, depth), shelf);
+            const fore = math.smoothstep(0.35, 0.7, sea[0]) * math.smoothstep(0.2, 1.2, depth) * (1 - math.smoothstep(16, 30, depth));
+            const patchy = 0.45 + 0.55 * math.smoothstep(-0.25, 0.35, fbm(x / 23, z / 23, 3));
+            // the coral heads are coral all over
+            let head = 0;
+            for (const b of BOMMIES) {
+                const d = Math.hypot(x - b.x, z - b.z) / b.radius;
+                if (d < 1.7) head = Math.max(head, 1 - math.smoothstep(1.1, 1.7, d));
+            }
+            const reef = Math.max(Math.max(flats, fore) * patchy, head * 0.95);
+            let zone;
+            if (rng() < reef) {
+                zone = depth < 2.2 ? 'crest' : depth < 9 ? 'slope' : 'deep';
+            } else if (rng() < 0.012 && depth < 5) {
+                zone = 'sand';
+            } else {
+                continue;
+            }
+            const kind = pickKind(zone);
+            const info = CORAL_KINDS[kind];
+            // never breaking the surface
+            let size = info.size[0] + rng() * (info.size[1] - info.size[0]);
+            size = Math.min(size, (depth - 0.25) / info.height);
+            if (size < 0.3) continue;
+            island.normalAt(x, z, normal);
+            const tilt = kind === 'fan' || kind === 'soft' ? 0.15 : 0.6;
+            const up = new Vec3(normal[0] * tilt, 1, normal[2] * tilt).normalize();
+            const rot = new Quat().setFromAxisAngle(new Vec3().cross(Vec3.UP, up).normalize(), Math.acos(math.clamp(up.y, -1, 1)) * math.RAD_TO_DEG);
+            if (!isFinite(rot.w) || up.y > 0.9999) rot.set(0, 0, 0, 1);
+            rot.mul(new Quat().setFromEulerAngles(0, rng() * 360, 0));
+            const tall = size * (0.8 + rng() * 0.4);
+            const m = new Mat4().setTRS(new Vec3(x, floor - 0.04 * size, z), rot, new Vec3(size, tall, size));
+            const tint = info.tints[Math.floor(rng() * info.tints.length)];
+            const v = 0.85 + rng() * 0.3;
+            colonies[kind].push({ matrix: m, tint: [tint[0] * v, tint[1] * v, tint[2] * v, 1] });
+            // its shade on the sand about its foot, out about as far as it stands tall
+            addContact(island, x, z, size * info.foot, 0.15 + 0.8 * tall * info.height, info.hides);
+            grown++;
+        }
+
+        // Each kind in batches by squares of the reef
+        const sways = { fan: [1.1, 0.12, 0.3], soft: [1.0, 0.1, 0.6], anemone: [0.35, 0.05, 1] };
+        const meshInstances = [];
+        const quiet = [];
+        for (const kind in colonies) {
+            const list = colonies[kind];
+            if (!list.length) continue;
+            const textured = kind === 'fan';
+            const reach = CORAL_KINDS[kind].reach ?? CORAL_REACH;
+            const sway = kind in sways;
+            // the big colonies throw shade on the sand; the small ones' shadows are not worth drawing
+            const casts = ['table', 'boulder', 'brain'].includes(kind);
+            // (the ao map switches ambient occlusion on, for the shade low among the colonies)
+            const material = islandMaterial({
+                name: `coral-${kind}`,
+                diffuseVertexColor: !textured,
+                gloss: kind === 'urchin' ? 0.6 : 0.3,
+                aoMap: island.canopyMap,
+                ...(textured ? {
+                    diffuseMap: fanTexture,
+                    opacityMap: fanTexture,
+                    opacityMapChannel: 'a',
+                    alphaTest: 0.4,
+                    alphaToCoverage: true,
+                    cull: CULLFACE_NONE
+                } : {})
+            }, coralChunks(sway, textured, CORAL_KINDS[kind].relief ?? 0, reach, CORAL_DETAIL, casts ? CORAL_SHADOWS : reach));
+            // a material with an attribute of its own maps the instance's matrix itself
+            material.setAttribute('instance_line1', SEMANTIC_ATTR11);
+            material.setAttribute('instance_line2', SEMANTIC_ATTR12);
+            material.setAttribute('instance_line3', SEMANTIC_ATTR14);
+            material.setAttribute('instance_line4', SEMANTIC_ATTR15);
+            material.setAttribute('instance_color', SEMANTIC_ATTR13);
+            if (sway) material.setParameter('swayParams', sways[kind]);
+            material.setParameter('coralDetailSide', 0);
+            material.update();
+
+            const coarse = shapes.coarse[kind];
+            const batches = instanceBatches(device, buildMesh(device, shapes.full[kind]), material, list.map(c => c.matrix), {
+                cell: CORAL_CELL,
+                farthest: reach,
+                coarse: coarse ? buildMesh(device, coarse) : null,
+                detail: CORAL_DETAIL,
+                eachCopy: true,
+                shadows: casts ? CORAL_SHADOWS : Infinity,
+                tints: list.map(c => c.tint),
+                format
+            });
+            meshInstances.push(...batches);
+            if (!casts) quiet.push(...batches);
+        }
+        addBatches(this.entity, meshInstances);
+        for (const mi of quiet) {
+            mi.castShadow = false;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The plants
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * The sides of the squares of ground the palms and the jungle's trees are batched by. Small
+ * enough that each of the sun's shadow cascades, a column of light a few tens of meters across
+ * near the eye, draws only the trees in it, rather than every tree on the island four times.
+ */
+const PALM_CELL = 40;
+const TREE_CELL = 60;
+
+/**
+ * Beyond this many meters from the eye, the palms are drawn with their coarse meshes, where a
+ * trunk is a few pixels wide.
+ */
+const FAR_DETAIL = 100;
+
+/**
+ * Beyond this many meters from the eye, the jungle's trees' trunks and limbs are drawn coarse,
+ * and beyond the second, their crowns and the bushes, which stand out from the forest as rounded
+ * masses until they are a few pixels to a leaf card.
+ */
+const TREE_DETAIL = 60;
+const CROWN_DETAIL = 90;
+
+/**
+ * The batches drawn only so far from the eye, or coarse beyond some distance, with the bounds
+ * their distance is measured to, and where the eye was when they were last chosen.
+ */
+const reachBatches = [];
+const chosenFrom = new Vec3(Infinity, Infinity, Infinity);
+
+/**
+ * Shows the batches the eye is near enough to draw, at the detail it needs, and hides the rest,
+ * and lets those that cast shadows only so far off cast them. The eye's camera and the sun's
+ * shadow cameras then cull what is shown by its bounds, so the shadows draw what the eye draws. A
+ * batch's distance is the eye's to the nearest of its copies, at the least. Once a frame, and only
+ * once the eye has moved.
+ *
+ * @param {Vec3} eye - Where the eye is.
+ */
+const chooseBatches = (eye) => {
+    if (chosenFrom.distance(eye) < 0.25) return;
+    chosenFrom.copy(eye);
+    const nearest = new Vec3();
+    for (const { min, max, near, far, detail, reach, shadows, eachCopy } of reachBatches) {
+        nearest.set(math.clamp(eye.x, min.x, max.x), math.clamp(eye.y, min.y, max.y), math.clamp(eye.z, min.z, max.z));
+        const d = nearest.distance(eye);
+        near.visible = d < Math.min(detail, reach);
+        if (far) {
+            // where each copy picks its own mesh, both draw while any copy might be on either side
+            const farthest = eachCopy ? Math.hypot(Math.max(eye.x - min.x, max.x - eye.x), Math.max(eye.y - min.y, max.y - eye.y), Math.max(eye.z - min.z, max.z - eye.z)) : d;
+            far.visible = farthest >= detail && d < reach;
+        }
+        if (shadows !== null) {
+            near.castShadows = d < shadows;
+            if (far) far.castShadows = d < shadows;
+        }
+    }
+};
+
+/** Each batch's bounds, kept for addBatches to give back after its render component clears them. */
+const batchBounds = new WeakMap();
+
+/**
+ * Adds a render component that draws batches from instanceBatches, and gives the batches back
+ * their own bounds, which the component replaces with its own (none) as it takes them.
+ *
+ * @param {Entity} entity - The entity to draw them.
+ * @param {MeshInstance[]} meshInstances - The batches.
+ */
+const addBatches = (entity, meshInstances) => {
+    entity.addComponent('render', { meshInstances, castShadows: true, receiveShadows: true });
+    for (const mi of meshInstances) {
+        mi.setCustomAabb(batchBounds.get(mi) ?? null);
+    }
+};
+
+/**
+ * Draws many copies of one mesh with hardware instancing, in batches by quarter of the island, or
+ * by squares of the ground, so a batch out of view of the eye, or of a cascade of the sun's
+ * shadows, is culled. A batch out of reach of the eye is hidden from both, and given a coarse
+ * mesh, a batch draws it in both once every copy is far enough off: chooseBatches decides.
+ *
+ * @param {import('playcanvas').GraphicsDevice} device - The device.
+ * @param {Mesh} mesh - The mesh.
+ * @param {StandardMaterial} material - Its material.
+ * @param {Mat4[]} transforms - Where each copy goes.
+ * @param {object} [options] - Options.
+ * @param {number} [options.cell] - Batch by squares of the ground this many meters a side.
+ * @param {number} [options.farthest] - Skip a batch whose every copy is farther than this from
+ * the eye, or 0 to draw it at any distance.
+ * @param {Mesh} [options.coarse] - The mesh to draw far off instead.
+ * @param {number} [options.detail] - How far off, in meters.
+ * @param {boolean} [options.eachCopy] - Whether the material picks the mesh for each copy by its
+ * own distance (as the corals' does, by coralDetailSide), rather than the batch for all of them.
+ * @param {number} [options.shadows] - How far from the eye a batch casts shadows, in meters, if
+ * not as far as it is drawn.
+ * @param {number[][]} [options.tints] - A tint for each copy, after its matrix in the format.
+ * @param {VertexFormat} [options.format] - The copies' format, if not the engine's own.
+ * @returns {MeshInstance[]} The batches.
+ */
+const instanceBatches = (device, mesh, material, transforms, { cell = 0, farthest = 0, coarse = null, detail = FAR_DETAIL, eachCopy = false, shadows = Infinity, tints = null, format = null } = {}) => {
+    const groups = new Map();
+    const t = new Vec3();
+    transforms.forEach((m, i) => {
+        m.getTranslation(t);
+        const key = cell ? `${Math.floor(t.x / cell)},${Math.floor(t.z / cell)}` : (t.x > 0 ? 1 : 0) + (t.z > 0 ? 2 : 0);
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(i);
+    });
+    const stride = tints ? 20 : 16;
+    const batches = [];
+    const copy = new BoundingBox();
+    for (const list of groups.values()) {
+        const data = new Float32Array(list.length * stride);
+        // the batch's bounds hold every copy, with a meter to spare for the wind's sway
+        const aabb = new BoundingBox();
+        list.forEach((index, i) => {
+            const m = transforms[index];
+            data.set(m.data, i * stride);
+            if (tints) data.set(tints[index], i * stride + 16);
+            copy.setFromTransformedAabb(mesh.aabb, m);
+            if (i === 0) aabb.copy(copy); else aabb.add(copy);
+        });
+        aabb.halfExtents.add(new Vec3(1, 1, 1));
+        const vb = new VertexBuffer(device, format ?? VertexFormat.getDefaultInstancingFormat(device), list.length, { data });
+        const batch = (m) => {
+            const mi = new MeshInstance(m, material);
+            // (instances are not culled unless asked)
+            mi.setInstancing(vb, true);
+            batchBounds.set(mi, aabb);
+            batches.push(mi);
+            return mi;
+        };
+        const near = batch(mesh);
+        const far = coarse ? batch(coarse) : null;
+        if (far && eachCopy) {
+            near.setParameter('coralDetailSide', 1);
+            far.setParameter('coralDetailSide', -1);
+        }
+        if (far || farthest || shadows < Infinity) {
+            reachBatches.push({
+                min: aabb.getMin().clone(),
+                max: aabb.getMax().clone(),
+                near,
+                far,
+                detail: far ? detail : Infinity,
+                reach: farthest || Infinity,
+                shadows: shadows < Infinity ? shadows : null,
+                eachCopy: !!far && eachCopy
+            });
+            chosenFrom.set(Infinity, Infinity, Infinity);
+        }
+    }
+    return batches;
+};
+
+/**
+ * Appends one geometry to another.
+ *
+ * @param {Geo} target - The geometry to append to.
+ * @param {Geo} source - The geometry to append.
+ */
+const appendGeo = (target, source) => {
+    const offset = target.count;
+    target.positions.push(...source.positions);
+    target.normals.push(...source.normals);
+    target.uvs.push(...source.uvs);
+    target.colors.push(...source.colors);
+    for (const i of source.indices) {
+        target.indices.push(i + offset);
+    }
+};
+
+/** How far off the ferns, the grass tufts and the dead wood shrink away into the ground, in meters. */
+const FERN_FADE = 120;
+const TUFT_FADE = 110;
+const BRANCH_FADE = 50;
+const ROOT_FADE = 55;
+const LOG_FADE = 130;
+
+/**
+ * Palms planted by hand where the viewpoints need something close: each a bearing and a distance
+ * inland, which way it leans out (degrees of yaw from facing the sea), its size and its shape.
+ */
+const FEATURE_PALMS = [
+    { angle: 3.11, inland: 3.2, yaw: 28, scale: 1.0, shape: 'arching' },
+    { angle: 3.07, inland: 7.5, yaw: -14, scale: 0.95, shape: 'upright' },
+    { angle: 2.97, inland: 4.4, yaw: 8, scale: 1.0, shape: 'leaning' },
+    { angle: 2.78, inland: 4.0, yaw: -22, scale: 1.0, shape: 'reaching' },
+    { angle: 2.74, inland: 9.0, yaw: 12, scale: 0.9, shape: 'tall' }
+];
+
+/** How many variants of each palm shape to grow. */
+const PALM_VARIANTS = { tall: 1, upright: 2, leaning: 2, arching: 2, reaching: 1, short: 1, young: 1 };
+
+/**
+ * The share of each palm shape at a distance inland of the beach line: on the open beach front
+ * they arch out over the sand toward the light; further back, crowded, they stand straighter.
+ *
+ * @param {number} inland - Meters inland.
+ * @returns {Record<string, number>} Each shape's share.
+ */
+const palmMix = inland => (inland < 6 ?
+    { reaching: 0.12, arching: 0.3, leaning: 0.3, upright: 0.15, tall: 0.08, short: 0.05 } :
+    inland < 15 ?
+        { reaching: 0.03, arching: 0.15, leaning: 0.3, upright: 0.27, tall: 0.15, short: 0.1 } :
+        { arching: 0.05, leaning: 0.2, upright: 0.35, tall: 0.3, short: 0.1 });
+
+/**
+ * The island's plants: coconut palms along the beaches, leaning out over the sand toward the sea;
+ * a jungle of broadleaf trees climbing the mountain; bushes at the back of the beach and beneath
+ * the canopy; and ferns and coarse grass covering the ground between. Each kind comes in a few
+ * shapes, grown here from random seeds, and every copy of a shape is drawn in one instanced call
+ * per quarter of the island, or for the many small plants, per patch of ground, so the patches
+ * out of view are skipped. All of them sway in the trade wind.
+ */
+export class NoonVegetation extends Script {
+    static scriptName = 'noonVegetation';
+
+    /**
+     * How many palms to plant.
+     *
+     * @attribute
+     * @range [0, 600]
+     */
+    palms = 420;
+
+    /**
+     * How many young palms, barely more than a rosette of fronds, to plant among them.
+     *
+     * @attribute
+     * @range [0, 600]
+     */
+    youngPalms = 160;
+
+    /**
+     * How many jungle trees to plant.
+     *
+     * @attribute
+     * @range [0, 3000]
+     */
+    trees = 1800;
+
+    /**
+     * How many bushes to plant.
+     *
+     * @attribute
+     * @range [0, 3000]
+     */
+    bushes = 2200;
+
+    /**
+     * How many ferns to plant on the forest floor.
+     *
+     * @attribute
+     * @range [0, 30000]
+     */
+    ferns = 14000;
+
+    /**
+     * How many tufts of grass to plant at the back of the beaches.
+     *
+     * @attribute
+     * @range [0, 30000]
+     */
+    tufts = 9000;
+
+    /**
+     * How many fallen limbs to scatter on the forest floor.
+     *
+     * @attribute
+     * @range [0, 10000]
+     */
+    branches = 3500;
+
+    /**
+     * How many fallen trunks to lay on the forest floor.
+     *
+     * @attribute
+     * @range [0, 2000]
+     */
+    logs = 450;
+
+    initialize() {
+        const island = getIsland(this.app);
+        const device = this.app.graphicsDevice;
+        const rng = random(2024);
+
+        const bark = canvasTexture(device, paintBark(), 'palm-bark');
+        const jungleBark = canvasTexture(device, paintJungleBark(), 'jungle-bark');
+        const frond = canvasTexture(device, paintFrond(), 'palm-frond', true, false);
+        const deadFrond = canvasTexture(device, paintFrond(true), 'palm-dead-frond', true, false);
+        const leaves = canvasTexture(device, paintLeaves(), 'jungle-leaves', true, false);
+
+        // every plant is shaded by the canopy over it (the ao map switches that on; see
+        // occlusionGLSL), and the small ones shrink away into the ground far off
+        const shade = island.canopyMap;
+        const trunkMaterial = (height, name = 'palm-trunk', map = bark) => {
+            const m = islandMaterial({ name, diffuseMap: map, diffuseVertexColor: true, gloss: 0.2, aoMap: shade }, barkChunks);
+            m.setParameter('swayParams', [height, 0.55, 0, 0]);
+            return m;
+        };
+        const leafMaterial = (name, map, height, sway, flutter, tint, gloss = 0.3, fade = 0) => {
+            const m = islandMaterial({
+                name,
+                aoMap: shade,
+                diffuseMap: map,
+                diffuse: tint,
+                diffuseVertexColor: true,
+                opacityMap: map,
+                opacityMapChannel: 'a',
+                alphaTest: 0.45,
+                alphaToCoverage: true,
+                cull: CULLFACE_NONE,
+                gloss
+            }, foliageChunks);
+            m.setParameter('swayParams', [height, sway, flutter, fade]);
+            return m;
+        };
+
+        // Where things may grow: never on the jetty's approach, never too steep
+        const clearOfJetty = (x, z) => {
+            const { along, across } = jettyLocal(x, z);
+            return !(along > -14 && along < 20 && Math.abs(across) < 6);
+        };
+        const normal = [0, 1, 0];
+        // what has been planted, in cells of the ground, so a new plant checks only its neighbors
+        const CELL = 8;
+        const cells = new Map();
+        const cellOf = (x, z) => `${Math.floor(x / CELL)},${Math.floor(z / CELL)}`;
+        const spots = {
+            push([x, z, r]) {
+                const key = cellOf(x, z);
+                if (!cells.has(key)) cells.set(key, []);
+                cells.get(key).push([x, z, r]);
+            }
+        };
+        const tooClose = (x, z, spacing) => {
+            const cx = Math.floor(x / CELL);
+            const cz = Math.floor(z / CELL);
+            for (let i = -1; i <= 1; i++) {
+                for (let j = -1; j <= 1; j++) {
+                    const list = cells.get(`${cx + i},${cz + j}`);
+                    if (list && list.some(([sx, sz, r]) => Math.hypot(sx - x, sz - z) < Math.max(spacing, r))) return true;
+                }
+            }
+            return false;
+        };
+        // and where the trunks stand, their buttresses and all, so dead wood lies clear of them
+        const trunks = new Map();
+        const hitsTrunk = (x, z) => {
+            const cx = Math.floor(x / CELL);
+            const cz = Math.floor(z / CELL);
+            for (let i = -1; i <= 1; i++) {
+                for (let j = -1; j <= 1; j++) {
+                    const list = trunks.get(`${cx + i},${cz + j}`);
+                    if (list && list.some(([tx, tz, r]) => Math.hypot(tx - x, tz - z) < r)) return true;
+                }
+            }
+            return false;
+        };
+        const meshInstances = [];
+        const make = geo => buildMesh(device, geo);
+
+        // Palms, a few variants of each shape: the ones the viewpoints need first; then clumps of
+        // one to four along the beaches, leaning out toward the sea and fanning away from each
+        // other; then young palms around the clumps and scattered between them
+        const palmKinds = [];
+        const kindsOf = {};
+        for (const [name, shape] of Object.entries(PALM_SHAPES)) {
+            kindsOf[name] = [];
+            for (let v = 0; v < PALM_VARIANTS[name]; v++) {
+                kindsOf[name].push(palmKinds.length);
+                palmKinds.push({ name, young: !!shape.young, ...buildPalm(rng, shape) });
+            }
+        }
+        const palmPlacements = palmKinds.map(() => []);
+        const kindOf = name => kindsOf[name][Math.floor(rng() * kindsOf[name].length)];
+        const pickShape = (mix) => {
+            let r = rng();
+            for (const [name, share] of Object.entries(mix)) {
+                r -= share;
+                if (r <= 0) return name;
+            }
+            return 'upright';
+        };
+        // the way a palm leans, as a bearing: its trunk's lean (+x in its own frame) turned to it
+        const plantPalm = (x, z, bearing, scale, kind) => {
+            const h = island.heightAt(x, z);
+            const m = new Mat4().setTRS(new Vec3(x, h - 0.15, z), new Quat().setFromEulerAngles(0, -bearing * math.RAD_TO_DEG, 0), new Vec3(scale, scale, scale));
+            palmPlacements[kind].push(m);
+            spots.push([x, z, palmKinds[kind].young ? 1.0 : 1.6]);
+            const out = palmKinds[kind].top[0] * scale;
+            const young = palmKinds[kind].young;
+            island.palms.push({
+                x,
+                z,
+                crownX: x + Math.cos(bearing) * out,
+                crownY: h - 0.15 + palmKinds[kind].top[1] * scale,
+                crownZ: z + Math.sin(bearing) * out,
+                spread: (young ? 1.6 : 3.8) * scale,
+                young
+            });
+            // the shade at its foot: a slender trunk hides little of the sky, a young palm's
+            // rosette of leaf bases a little more
+            if (young) addContact(island, x, z, 0.3 * scale, 0.35, 0.4);
+            else addContact(island, x, z, 0.4 * scale, 0.6, 0.35);
+        };
+        // on firm, gentle ground above the tide, its trunk and crown clear of the jetty
+        const palmFits = (x, z, bearing, kind, scale) => {
+            const h = island.heightAt(x, z);
+            island.normalAt(x, z, normal);
+            if (h < 0.7 || h > 14 || normal[1] < 0.8) return false;
+            const out = Math.hypot(palmKinds[kind].top[0], palmKinds[kind].top[2]) * scale;
+            return [0, 0.5, 1].every(f => clearOfJetty(x + Math.cos(bearing) * out * f, z + Math.sin(bearing) * out * f));
+        };
+        const wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
+        FEATURE_PALMS.forEach((p) => {
+            const [x, z] = onShore(p.angle, p.inland);
+            plantPalm(x, z, wrap(p.angle) - p.yaw * math.DEG_TO_RAD, p.scale, kindsOf[p.shape][0]);
+        });
+        const clumpSizes = [1, 1, 1, 2, 2, 2, 3, 3, 4];
+        const clumps = [];
+        let attempts = 0;
+        let planted = 0;
+        while (planted < this.palms && attempts++ < this.palms * 40) {
+            const angle = rng() * Math.PI * 2;
+            const inland = rng() < 0.8 ? 2 + Math.pow(rng(), 1.5) * 32 : 20 + rng() * 60;
+            const [cx, cz] = onShore(angle, inland);
+            if (!clearOfJetty(cx, cz) || tooClose(cx, cz, 5.5)) continue;
+            const toSea = wrap(angle);
+            const size = clumpSizes[Math.floor(rng() * clumpSizes.length)];
+            let members = 0;
+            for (let k = 0; k < size * 4 && members < size && planted < this.palms; k++) {
+                const a = rng() * Math.PI * 2;
+                const r = members === 0 ? 0 : 1.6 + rng() * 2.4;
+                const x = cx + Math.cos(a) * r;
+                const z = cz + Math.sin(a) * r;
+                if (members > 0 && tooClose(x, z, 1.6)) continue;
+                const kind = kindOf(pickShape(palmMix(inland)));
+                // seaward, wandering more further back, and away from the clump's middle
+                let bearing = toSea + (rng() - 0.5) * (inland < 15 ? 0.7 : 1.4);
+                if (r > 0) bearing += math.clamp(wrap(a - toSea), -0.9, 0.9) * 0.5;
+                const scale = 0.88 + rng() * 0.24;
+                if (!palmFits(x, z, bearing, kind, scale)) continue;
+                plantPalm(x, z, bearing, scale, kind);
+                members++;
+                planted++;
+            }
+            if (members) clumps.push({ x: cx, z: cz });
+        }
+        attempts = 0;
+        planted = 0;
+        while (planted < this.youngPalms && attempts++ < this.youngPalms * 30) {
+            let x;
+            let z;
+            if (clumps.length && rng() < 0.6) {
+                const c = clumps[Math.floor(rng() * clumps.length)];
+                const a = rng() * Math.PI * 2;
+                const r = 2 + rng() * 4;
+                x = c.x + Math.cos(a) * r;
+                z = c.z + Math.sin(a) * r;
+            } else {
+                [x, z] = onShore(rng() * Math.PI * 2, 4 + rng() * 28);
+            }
+            const h = island.heightAt(x, z);
+            island.normalAt(x, z, normal);
+            if (h < 0.8 || h > 14 || normal[1] < 0.8 || !clearOfJetty(x, z) || tooClose(x, z, 1.4)) continue;
+            plantPalm(x, z, rng() * Math.PI * 2, 0.8 + rng() * 0.5, kindOf('young'));
+            planted++;
+        }
+        palmKinds.forEach((kind, i) => {
+            if (!palmPlacements[i].length) return;
+            const [trunk, farTrunk] = [[kind.trunk, kind.nuts], [kind.far.trunk, kind.far.nuts]].map((parts) => {
+                const geo = new Geo();
+                for (const part of parts) appendGeo(geo, part);
+                return make(geo);
+            });
+            const sway = kind.young ? 0.2 : 0.55;
+            const placed = palmPlacements[i];
+            meshInstances.push(...instanceBatches(device, trunk, trunkMaterial(kind.height), placed, { cell: PALM_CELL, coarse: farTrunk }));
+            meshInstances.push(...instanceBatches(device, make(kind.fronds), leafMaterial('palm-fronds', frond, kind.height, sway, 1, new Color(1, 1, 1), 0.3), placed, { cell: PALM_CELL, coarse: make(kind.far.fronds) }));
+            if (kind.dead.count) {
+                meshInstances.push(...instanceBatches(device, make(kind.dead), leafMaterial('palm-dead-fronds', deadFrond, kind.height, sway * 0.7, 0.5, new Color(1, 1, 1), 0.2), placed, { cell: PALM_CELL, coarse: make(kind.far.dead) }));
+            }
+        });
+
+        // The jungle: a closed canopy on the mountain's flanks and the plain behind the beach,
+        // thinning toward its edge. Most trees are of the canopy; a few emergents tower over it,
+        // and young trees fill in beneath
+        const treeKinds = [0, 1, 2, 3].map(() => growTree(rng, 1));
+        const treePlacements = treeKinds.map(() => []);
+        const crowns = [];
+        attempts = 0;
+        planted = 0;
+        while (planted < this.trees && attempts++ < this.trees * 30) {
+            const angle = rng() * Math.PI * 2;
+            const r = shoreRadius(angle) * Math.sqrt(rng());
+            const x = Math.cos(angle) * r;
+            const z = Math.sin(angle) * r;
+            const inland = shoreRadius(angle) - r;
+            const h = island.heightAt(x, z);
+            island.normalAt(x, z, normal);
+            const edge = math.smoothstep(28, 55, inland);
+            // none on the mountain's walls, and fewer and smaller up high, where the wind and
+            // the cloud stunt them
+            const high = math.smoothstep(70, 135, h);
+            if (rng() > edge * (1 - 0.3 * high) || h < 2.2 || h > 95 || normal[1] < 0.45 + 0.12 * high || !clearOfJetty(x, z) || tooClose(x, z, 2.2)) continue;
+            const kind = Math.floor(rng() * treeKinds.length);
+            const roll = rng();
+            const size = (roll < 0.07 ? 15 + rng() * 6 : roll < 0.3 ? 4 + rng() * 3 : 8 + rng() * 6 * (0.6 + 0.4 * edge)) * (1 - 0.35 * high);
+            const tall = size * (0.85 + rng() * 0.3);
+            const m = new Mat4().setTRS(new Vec3(x, h, z), new Quat().setFromEulerAngles(0, rng() * 360, 0), new Vec3(size, tall, size));
+            treePlacements[kind].push(m);
+            crowns.push({ x, z, radius: size * treeKinds[kind].spread, top: tall });
+            spots.push([x, z, size * 0.26]);
+            const key = cellOf(x, z);
+            if (!trunks.has(key)) trunks.set(key, []);
+            trunks.get(key).push([x, z, 0.6 + size * 0.1]);
+            island.trees.push({ x, z, radius: 0.045 * size });
+            // and at its foot, among its buttresses
+            addContact(island, x, z, size * 0.07, 0.4 + size * 0.04, 0.45);
+            planted++;
+        }
+        // the canopy's crowns shade their own insides, so as a whole they read darker than a leaf
+        const leafTints = [new Color(0.92, 0.98, 0.78), new Color(0.72, 0.86, 0.7), new Color(1.02, 0.98, 0.7), new Color(0.64, 0.78, 0.72)];
+        // and their surface roots, laid on the ground (see rootChunks), sinking into it far off
+        const rootMaterial = islandMaterial({ name: 'jungle-roots', diffuseMap: jungleBark, diffuseVertexColor: true, gloss: 0.15, aoMap: shade }, rootChunks);
+        rootMaterial.setParameter('swayParams', [1, 0, 0, ROOT_FADE]);
+        treeKinds.forEach((kind, i) => {
+            meshInstances.push(...instanceBatches(device, make(kind.bark), trunkMaterial(1, 'jungle-bark', jungleBark), treePlacements[i], { cell: TREE_CELL, coarse: make(kind.farBark), detail: TREE_DETAIL }));
+            meshInstances.push(...instanceBatches(device, make(kind.roots), rootMaterial, treePlacements[i], { cell: TREE_CELL, farthest: ROOT_FADE }));
+            meshInstances.push(...instanceBatches(device, make(kind.leaves), leafMaterial('jungle-leaves', leaves, 1, 0.3, 0.6, leafTints[i], 0.2), treePlacements[i], { cell: TREE_CELL, coarse: make(kind.farLeaves), detail: CROWN_DETAIL }));
+        });
+
+        // The canopy's shade, for the shaders, and for planting what grows in it
+        const coverAt = paintCanopy(island, crowns);
+
+        // Bushes: scrub at the back of the beach, and the understory beneath the canopy
+        const bushKinds = [0, 1, 2].map(() => growTree(rng, 1, true));
+        const bushPlacements = bushKinds.map(() => []);
+        attempts = 0;
+        planted = 0;
+        while (planted < this.bushes && attempts++ < this.bushes * 40) {
+            const angle = rng() * Math.PI * 2;
+            const inland = 6 + Math.pow(rng(), 1.3) * 150;
+            const [x, z] = onShore(angle, inland);
+            const h = island.heightAt(x, z);
+            island.normalAt(x, z, normal);
+            if (rng() > 0.4 + 0.6 * coverAt(x, z) || h < 1.6 || normal[1] < 0.6 || !clearOfJetty(x, z) || tooClose(x, z, 1.1)) continue;
+            const kind = Math.floor(rng() * bushKinds.length);
+            const size = 1.2 + rng() * 2;
+            const m = new Mat4().setTRS(new Vec3(x, h - 0.1, z), new Quat().setFromEulerAngles(0, rng() * 360, 0), new Vec3(size, size * (0.8 + rng() * 0.4), size));
+            bushPlacements[kind].push(m);
+            spots.push([x, z, size * 0.35]);
+            // a bush shades the ground beneath it, and like a rock, the ground about its skirt;
+            // and its dead leaves lie about it, a little beyond its skirt
+            crowns.push({ x, z, radius: size * bushKinds[kind].spread * 1.8, top: size, density: 0.7 });
+            addContact(island, x, z, size * bushKinds[kind].spread * 0.8, 0.3 + 0.35 * size, 0.5);
+            planted++;
+        }
+        // and the bushes' shade joins the jungle's: on the sand at the back of the beach too
+        paintCanopy(island, crowns);
+        // and with everything tall planted, the map the water reflects the island from
+        paintMirror(island, device);
+        // and the scrub is a dusty grey green
+        const bushTints = [new Color(0.95, 1, 1.05), new Color(1.05, 1.05, 0.98), new Color(0.8, 0.9, 0.82)];
+        bushKinds.forEach((kind, i) => {
+            meshInstances.push(...instanceBatches(device, make(kind.leaves), leafMaterial('bush-leaves', leaves, 1, 0.08, 0.8, bushTints[i], 0.2), bushPlacements[i], { cell: 40, coarse: make(kind.farLeaves), detail: CROWN_DETAIL }));
+        });
+
+        // The ground cover: ferns on the forest floor, and coarse grass at the back of the beach,
+        // so no bare ground shows between the trees. Too small to cast a shadow worth its cost
+        const fernKinds = [0, 1, 2].map(() => buildFern(rng));
+        const fernPlacements = fernKinds.map(() => []);
+        attempts = 0;
+        planted = 0;
+        while (planted < this.ferns && attempts++ < this.ferns * 20) {
+            const angle = rng() * Math.PI * 2;
+            const inland = 16 + Math.pow(rng(), 1.2) * 160;
+            const [x, z] = onShore(angle, inland);
+            const h = island.heightAt(x, z);
+            island.normalAt(x, z, normal);
+            const cover = coverAt(x, z);
+            if (rng() > 0.15 + 0.85 * cover || h < 2.0 || normal[1] < 0.55 || !clearOfJetty(x, z)) continue;
+            // the deeper the shade, the bigger the ferns grow
+            const size = 0.8 + rng() * 0.7 + cover * 0.6;
+            fernPlacements[Math.floor(rng() * fernKinds.length)].push(new Mat4().setTRS(new Vec3(x, h - 0.05, z), new Quat().setFromEulerAngles(0, rng() * 360, 0), new Vec3(size, size, size)));
+            planted++;
+        }
+        fernKinds.forEach((kind, i) => {
+            meshInstances.push(...instanceBatches(device, make(kind), leafMaterial('ferns', frond, 0.8, 0.05, 1, new Color(0.7, 0.85, 0.66), 0.3, FERN_FADE), fernPlacements[i], { cell: 30, farthest: FERN_FADE }));
+        });
+
+        // Dead wood beneath the canopy: fallen limbs everywhere, and here and there a whole fallen
+        // trunk, each lying down the line between its ends as it came to rest, where the ground
+        // between them neither rises through it nor falls away beneath it, and clear of the trees;
+        // never steeply, for on a steep slope it would have rolled or slid on down. From numbers
+        // of its own, so what is planted after it is where it was
+        const woodRng = random(1777);
+        const lay = (kind, count, fade, name, cell, steepest) => {
+            const placements = kind.map(() => []);
+            attempts = 0;
+            planted = 0;
+            while (planted < count && attempts++ < count * 80) {
+                const angle = woodRng() * Math.PI * 2;
+                const [x, z] = onShore(angle, 14 + Math.pow(woodRng(), 1.2) * 160);
+                const h = island.heightAt(x, z);
+                island.normalAt(x, z, normal);
+                if (woodRng() > math.smoothstep(0.3, 0.8, coverAt(x, z)) || h < 2.2 || h > 90 || normal[1] < 0.72 || !clearOfJetty(x, z)) continue;
+                const k = Math.floor(woodRng() * kind.length);
+                const size = 0.85 + woodRng() * 0.3;
+                const length = kind[k].length * size;
+                const radius = kind[k].radius * size;
+                const turn = woodRng() * Math.PI * 2;
+                const dx = Math.cos(turn) * length / 2;
+                const dz = Math.sin(turn) * length / 2;
+                const h1 = island.heightAt(x - dx, z - dz);
+                const h2 = island.heightAt(x + dx, z + dz);
+                // (the ground may bury it a little deeper along its length, or dip a little under it)
+                const fits = [0.25, 0.5, 0.75].every((f) => {
+                    const rise = island.heightAt(x + dx * (2 * f - 1), z + dz * (2 * f - 1)) - (h1 + (h2 - h1) * f);
+                    return rise < radius * 0.8 && rise > -radius * 0.5;
+                });
+                const pitch = Math.atan2(h2 - h1, length) * math.RAD_TO_DEG;
+                if (!fits || Math.abs(pitch) > steepest || [0, 0.25, 0.5, 0.75, 1].some(f => hitsTrunk(x + dx * (2 * f - 1), z + dz * (2 * f - 1)))) continue;
+                // along the line between its ends, and rolled to the ground's slope across it, so
+                // its forks lie on the ground too
+                const along = new Vec3(2 * dx, h2 - h1, 2 * dz).normalize();
+                const up = new Vec3(normal[0], normal[1], normal[2]);
+                up.sub(along.clone().mulScalar(up.dot(along))).normalize();
+                const side = new Vec3().cross(along, up);
+                const m = new Mat4();
+                m.data.set([along.x * size, along.y * size, along.z * size, 0, up.x * size, up.y * size, up.z * size, 0, side.x * size, side.y * size, side.z * size, 0, x, (h1 + h2) / 2, z, 1]);
+                placements[k].push(m);
+                // a trunk shades the litter along its foot
+                if (radius > 0.1) {
+                    for (let f = 0.1; f < 1; f += 0.8 / Math.ceil(length)) addContact(island, x + dx * (2 * f - 1), z + dz * (2 * f - 1), radius * 1.6, 0.35, 0.4);
+                }
+                planted++;
+            }
+            const material = islandMaterial({ name, diffuseMap: jungleBark, diffuseVertexColor: true, gloss: 0.15, aoMap: shade }, barkChunks);
+            material.setParameter('swayParams', [1, 0, 0, fade]);
+            kind.forEach(({ wood }, i) => {
+                if (placements[i].length) meshInstances.push(...instanceBatches(device, make(wood), material, placements[i], { cell, farthest: fade }));
+            });
+        };
+        lay([0, 1, 2].map(() => buildDeadwood(woodRng, true)), this.logs, LOG_FADE, 'fallen-logs', 60, 12);
+        lay([0, 1, 2, 3].map(() => buildDeadwood(woodRng)), this.branches, BRANCH_FADE, 'fallen-branches', 30, 25);
+
+        const tuftKinds = [0, 1, 2].map(() => buildTuft(rng));
+        const tuftPlacements = tuftKinds.map(() => []);
+        attempts = 0;
+        planted = 0;
+        while (planted < this.tufts && attempts++ < this.tufts * 20) {
+            const angle = rng() * Math.PI * 2;
+            const inland = 1 + rng() * 55;
+            const [x, z] = onShore(angle, inland);
+            const h = island.heightAt(x, z);
+            island.normalAt(x, z, normal);
+            // (grass wants the sun: none in the jungle's deep shade)
+            if (rng() > math.smoothstep(1.5, 2.6, h) * (1 - math.smoothstep(0.25, 0.7, coverAt(x, z))) || normal[1] < 0.7 || !clearOfJetty(x, z)) continue;
+            const size = 0.8 + rng() * 0.8;
+            tuftPlacements[Math.floor(rng() * tuftKinds.length)].push(new Mat4().setTRS(new Vec3(x, h - 0.03, z), new Quat().setFromEulerAngles(0, rng() * 360, 0), new Vec3(size, size * (0.8 + rng() * 0.5), size)));
+            planted++;
+        }
+        const tuftMaterial = islandMaterial({ name: 'grass-tufts', diffuseVertexColor: true, cull: CULLFACE_NONE, gloss: 0.3, aoMap: shade }, foliageChunks);
+        tuftMaterial.setParameter('swayParams', [0.6, 0.12, 1, TUFT_FADE]);
+        tuftKinds.forEach((kind, i) => {
+            meshInstances.push(...instanceBatches(device, make(kind), tuftMaterial, tuftPlacements[i], { cell: 30, farthest: TUFT_FADE }));
+        });
+
+        addBatches(this.entity, meshInstances);
+        // the trees, the palms and the bushes cast shadows; the ground cover only takes them
+        meshInstances.forEach((mi) => {
+            mi.castShadow = !['ferns', 'grass-tufts', 'fallen-branches', 'jungle-roots'].includes(mi.material.name);
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The strand
+// ---------------------------------------------------------------------------------------------
+
+/** How far off each kind of thing on the beach shrinks away, in meters. */
+const WRACK_FADE = 90;
+const NUT_FADE = 70;
+const DRIFTWOOD_FADE = 150;
+const FALLEN_FADE = 150;
+
+/**
+ * What the sea and the palms leave on the beach. Along every beach, a little above the wet sand,
+ * the wrack line of the last high tide: mats and heaps of sea grass and weed, in clumps with gaps
+ * between, thick along some stretches and thin along others, with driftwood and coconuts among
+ * them. Higher up, the fainter line a storm's tide left, mostly driftwood and husks. And beneath
+ * the palms, their fallen fronds and coconuts. Far off, where none of this is drawn, the terrain
+ * draws the wrack as a thin dark line along the beach (see paintWrackLine). Must come after the
+ * plants, whose palms it looks beneath.
+ */
+export class NoonStrand extends Script {
+    static scriptName = 'noonStrand';
+
+    initialize() {
+        const island = getIsland(this.app);
+        const device = this.app.graphicsDevice;
+        const rng = random(4096);
+        const make = geo => buildMesh(device, geo);
+
+        // How far inland on a bearing the beach rises to a height
+        const inlandAt = (angle, height) => {
+            let lo = 0;
+            let hi = 30;
+            for (let i = 0; i < 14; i++) {
+                const mid = (lo + hi) / 2;
+                const [x, z] = onShore(angle, mid);
+                if (island.heightAt(x, z) < height) lo = mid;
+                else hi = mid;
+            }
+            return (lo + hi) / 2;
+        };
+        // nothing on the jetty's steps
+        const clear = (x, z) => {
+            const { along, across } = jettyLocal(x, z);
+            return !(along > -4 && along < 6 && Math.abs(across) < 1.8);
+        };
+        // a transform lying on the ground there, tilted to its slope, turned to a yaw (degrees)
+        const normal = [0, 1, 0];
+        const up = new Vec3(0, 1, 0);
+        const lie = (x, z, yaw, size, sink = 0) => {
+            island.normalAt(x, z, normal);
+            const n = new Vec3(normal[0], normal[1], normal[2]);
+            const axis = new Vec3().cross(up, n);
+            const tilt = axis.length() > 1e-5 ? new Quat().setFromAxisAngle(axis.normalize(), Math.acos(math.clamp(n.y, -1, 1)) * math.RAD_TO_DEG) : new Quat();
+            const q = tilt.mul(new Quat().setFromEulerAngles(0, yaw, 0));
+            return new Mat4().setTRS(new Vec3(x, island.heightAt(x, z) - sink, z), q, new Vec3(size, size, size));
+        };
+        // the yaw that lays something's x along the beach at a bearing
+        const alongShore = angle => Math.atan2(-Math.cos(angle), -Math.sin(angle)) * math.RAD_TO_DEG;
+
+        const mats = [[], [], []];
+        // a few shapes of each, as few as pass for many, for each is drawn in its own batches
+        const heaps = [[]];
+        const strays = [[]];
+        const wood = [[], [], []];
+        const ages = ['fresh', 'brown', 'gray'];
+        const nuts = ages.map(() => [[]]);
+        const fronds = [[], []];
+        const marks = [];
+        const pick = list => list[Math.floor(rng() * list.length)];
+        const dropNut = (x, z, age) => {
+            pick(nuts[ages.indexOf(age)]).push(lie(x, z, rng() * 360, 0.9 + rng() * 0.25, 0.02));
+        };
+        const dropWood = (x, z, yaw) => {
+            pick(wood).push(lie(x, z, yaw, 0.8 + rng() * 0.5, 0.01));
+        };
+
+        // The wrack line, all the way round: in clumps a few meters long with gaps between them,
+        // fewer gaps and a wider band where the tide left more
+        let angle = rng();
+        let since = 0;
+        while (angle < Math.PI * 2) {
+            const r = shoreRadius(angle);
+            const step = 0.4 + rng() * 0.3;
+            angle += step / r;
+            since += step;
+            const cx = Math.cos(angle);
+            const sz = Math.sin(angle);
+            const heavy = math.smoothstep(-0.3, 0.35, fbm(cx * 5.3 + 11.7, sz * 5.3 - 4.2, 2));
+            const clump = fbm(cx * r / 2.5 + 3.3, sz * r / 2.5 - 8.1, 2);
+            const gap = clump < 0.35 - 0.75 * heavy;
+            const line = inlandAt(angle, 0.47 + 0.07 * fbm(cx * 9 + 2.3, sz * 9 + 7.9, 2));
+            const band = 0.25 + 0.55 * heavy;
+            const shoreYaw = alongShore(angle);
+            // strays blown about, across the gaps and up the beach
+            if (rng() < 0.25 + 0.3 * heavy) {
+                const [x, z] = onShore(angle, line + (rng() - 0.3) * 4 * band - (gap ? 0 : rng() * 2));
+                if (clear(x, z)) pick(strays).push(lie(x, z, shoreYaw + (rng() - 0.5) * 120, 0.8 + rng() * 0.5));
+            }
+            if (gap) continue;
+            const pieces = rng() < 0.8 * heavy ? 2 : 1;
+            for (let p = 0; p < pieces; p++) {
+                const [x, z] = onShore(angle, line + (rng() - 0.5) * 2 * band);
+                if (!clear(x, z)) continue;
+                marks.push({ x, z, radius: 0.8, strength: 0.3 + 0.45 * heavy });
+                const roll = rng();
+                if (roll < 0.72) {
+                    pick(mats).push(lie(x, z, shoreYaw + (rng() - 0.5) * 40 + (rng() < 0.5 ? 180 : 0), 0.75 + rng() * 0.4));
+                } else if (roll < 0.88) {
+                    pick(heaps).push(lie(x, z, rng() * 360, 0.8 + rng() * 0.5, 0.02));
+                } else if (roll < 0.94) {
+                    dropNut(x, z, rng() < 0.6 ? 'brown' : 'gray');
+                } else if (since > 6) {
+                    dropWood(x, z, shoreYaw + (rng() - 0.5) * 70);
+                    since = 0;
+                }
+            }
+        }
+
+        // and higher up, the fainter line a storm's tide left: mostly driftwood and husks
+        angle = rng();
+        since = 0;
+        while (angle < Math.PI * 2) {
+            const step = 1.2 + rng() * 1.4;
+            angle += step / shoreRadius(angle);
+            since += step;
+            const cx = Math.cos(angle);
+            const sz = Math.sin(angle);
+            const heavy = math.smoothstep(-0.3, 0.35, fbm(cx * 5.3 + 14.7, sz * 5.3 - 4.2, 2));
+            if (rng() > 0.1 + 0.5 * heavy) continue;
+            const line = 1.05 + 0.12 * fbm(cx * 7 - 3.1, sz * 7 + 1.7, 2);
+            const [x, z] = onShore(angle, inlandAt(angle, line) + (rng() - 0.5) * 1.6);
+            if (!clear(x, z)) continue;
+            const shoreYaw = alongShore(angle);
+            marks.push({ x, z, radius: 0.6, strength: 0.15 + 0.2 * heavy });
+            const roll = rng();
+            if (roll < 0.3 && since > 4) {
+                dropWood(x, z, shoreYaw + (rng() - 0.5) * 100);
+                since = 0;
+            } else if (roll < 0.62) {
+                dropNut(x, z, rng() < 0.5 ? 'gray' : 'brown');
+            } else {
+                pick(mats).push(lie(x, z, shoreYaw + (rng() - 0.5) * 60, 0.5 + rng() * 0.3));
+            }
+        }
+
+        // Beneath the palms: coconuts, mostly under the crown they fell from, and old fronds
+        for (const palm of island.palms) {
+            if (palm.young) continue;
+            const count = rng() < 0.35 ? 0 : 1 + Math.floor(rng() * 3);
+            for (let k = 0; k < count; k++) {
+                const a = rng() * Math.PI * 2;
+                const d = Math.sqrt(rng()) * 2.4;
+                const x = palm.crownX + Math.cos(a) * d;
+                const z = palm.crownZ + Math.sin(a) * d;
+                if (island.heightAt(x, z) < 0.38 || !clear(x, z)) continue;
+                const age = rng();
+                dropNut(x, z, age < 0.15 ? 'fresh' : age < 0.75 ? 'brown' : 'gray');
+            }
+            const fallen = rng() < 0.45 ? 0 : rng() < 0.7 ? 1 : 2;
+            for (let k = 0; k < fallen; k++) {
+                // lying out from near the trunk, as it slid down it
+                const toward = Math.atan2(palm.crownZ - palm.z, palm.crownX - palm.x);
+                const a = toward + (rng() - 0.5) * 3;
+                const x = palm.x + Math.cos(a) * (0.4 + rng() * 0.8);
+                const z = palm.z + Math.sin(a) * (0.4 + rng() * 0.8);
+                const mx = x + Math.cos(a) * 1.8;
+                const mz = z + Math.sin(a) * 1.8;
+                if (island.heightAt(mx, mz) < 0.38 || !clear(mx, mz)) continue;
+                pick(fronds).push(lie(x, z, -a * math.RAD_TO_DEG, 0.85 + rng() * 0.25, 0.01));
+            }
+        }
+
+        // The far line, for the terrain
+        paintWrackLine(island, marks);
+
+        // Their meshes and materials
+        const shade = island.canopyMap;
+        const material = (name, options, chunks, fade) => {
+            const m = islandMaterial({ name, aoMap: shade, diffuseVertexColor: true, ...options }, chunks);
+            m.setParameter('swayParams', [1, 0, 0, fade]);
+            return m;
+        };
+        const tangled = (map, name, fade) => material(name, {
+            diffuseMap: map,
+            opacityMap: map,
+            opacityMapChannel: 'a',
+            alphaTest: 0.45,
+            alphaToCoverage: true,
+            cull: CULLFACE_NONE,
+            gloss: 0.15
+        }, strandChunks, fade);
+        const wrackMaterial = tangled(canvasTexture(device, paintWrack(), 'wrack', true, false), 'wrack', WRACK_FADE);
+        const frondMaterial = tangled(canvasTexture(device, paintFrond(true), 'fallen-frond', true, false), 'fallen-fronds', FALLEN_FADE);
+        const driftMaterial = material('driftwood', { diffuseMap: canvasTexture(device, paintDriftwood(), 'driftwood'), gloss: 0.2 }, barkChunks, DRIFTWOOD_FADE);
+        const nutMaterial = material('coconuts', { gloss: 0.25 }, barkChunks, NUT_FADE);
+        const stalkMaterial = material('fallen-stalks', { gloss: 0.2 }, barkChunks, FALLEN_FADE);
+
+        const meshInstances = [];
+        // in patches of the beach, the sparser things in larger ones
+        const batches = (geo, mat, list, fade, cell = 60) => {
+            if (list.length) meshInstances.push(...instanceBatches(device, make(geo), mat, list, { cell, farthest: fade }));
+        };
+        mats.forEach(list => batches(buildWrack(rng), wrackMaterial, list, WRACK_FADE, 30));
+        heaps.forEach(list => batches(buildWrack(rng, 'heap'), wrackMaterial, list, WRACK_FADE));
+        strays.forEach(list => batches(buildWrack(rng, 'strays'), wrackMaterial, list, WRACK_FADE));
+        wood.forEach(list => batches(buildDriftwood(rng).wood, driftMaterial, list, DRIFTWOOD_FADE));
+        ages.forEach((age, i) => nuts[i].forEach(list => batches(buildCoconut(rng, age), nutMaterial, list, NUT_FADE)));
+        fronds.forEach((list) => {
+            const { leaves, stalk } = buildFallenFrond(rng);
+            batches(leaves, frondMaterial, list, FALLEN_FADE);
+            batches(stalk, stalkMaterial, list, FALLEN_FADE);
+        });
+
+        addBatches(this.entity, meshInstances);
+        // what stands up off the sand throws a shadow; what lies flat on it hardly would
+        meshInstances.forEach((mi) => {
+            mi.castShadow = ['driftwood', 'coconuts'].includes(mi.material.name);
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The jetty and the boat
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * A material's settings for the occlusion bakeOcclusion leaves in its vertices' alpha: switched
+ * on, read by the island's own occlusion chunk (see occlusionGLSL in the shaders).
+ */
+const BAKED_OCCLUSION = { aoVertexColor: true, aoVertexColorChannel: 'a' };
+
+/**
+ * The jetty: timber piles and a plank deck running from the beach out into the lagoon, with a
+ * lantern post or two.
+ */
+export class NoonJetty extends Script {
+    static scriptName = 'noonJetty';
+
+    initialize() {
+        const island = getIsland(this.app);
+        const device = this.app.graphicsDevice;
+        const { wood, metal, glass, piles } = buildJetty(island.heightAt);
+        // the shade its timbers and fittings throw on each other, and the sand on them, baked once
+        bakeOcclusion([wood, metal], { reach: 0.9, rays: 24, ground: island.heightAt });
+        // the shade where each pile meets the sand
+        for (const [x, z, radius] of piles) {
+            addContact(island, x, z, radius, 0.45, 0.4);
+        }
+        const woodMaterial = islandMaterial({
+            name: 'jetty-wood',
+            diffuseMap: canvasTexture(device, paintWood(), 'jetty-wood'),
+            diffuseVertexColor: true,
+            ...BAKED_OCCLUSION,
+            gloss: 0.32
+        });
+        const metalMaterial = islandMaterial({ name: 'jetty-metal', diffuseVertexColor: true, ...BAKED_OCCLUSION, metalness: 0.7, gloss: 0.55 });
+        const glassMaterial = islandMaterial({ name: 'jetty-glass', diffuse: new Color(0.1, 0.08, 0.05), gloss: 0.8 });
+        const instance = (geo, material, shadows = true) => {
+            const mi = new MeshInstance(buildMesh(device, geo), material);
+            mi.castShadow = shadows;
+            return mi;
+        };
+        this.entity.addComponent('render', {
+            meshInstances: [instance(wood, woodMaterial), instance(metal, metalMaterial), instance(glass, glassMaterial, false)],
+            castShadows: true,
+            receiveShadows: true
+        });
+    }
+}
+
+/** How far the boat's outboard is tilted up out of the water while it is moored, in degrees. */
+const MOTOR_TILT = -55;
+
+const _boatPoint = new Vec3();
+
+/**
+ * The boat, moored alongside the jetty's head, riding the lagoon's gentle swell.
+ */
+export class NoonBoat extends Script {
+    static scriptName = 'noonBoat';
+
+    initialize() {
+        this.island = getIsland(this.app);
+        const device = this.app.graphicsDevice;
+        const { skin, paint, inside, wood, motor, bracket, cap, motorPivot } = buildBoat();
+        // the shade the hull, its seats and its slats throw on each other, and the outboard
+        // tilted up on the transom, baked once; and the motor's own, as it stands tilted, in
+        // its nooks and under its cowl and its plate, from close by only
+        const tilt = new Mat4().setTRS(new Vec3(...motorPivot), new Quat().setFromEulerAngles(MOTOR_TILT, 0, 0), Vec3.ONE);
+        const tilted = new Geo();
+        const point = new Vec3();
+        for (let i = 0; i < motor.positions.length; i += 3) {
+            tilt.transformPoint(point.set(motor.positions[i], motor.positions[i + 1], motor.positions[i + 2]), point);
+            tilted.positions.push(point.x, point.y, point.z);
+            tilt.transformVector(point.set(motor.normals[i], motor.normals[i + 1], motor.normals[i + 2]), point);
+            tilted.normals.push(point.x, point.y, point.z);
+        }
+        tilted.colors = motor.colors;
+        tilted.indices = motor.indices;
+        bakeOcclusion([skin, paint, inside, wood, bracket], { reach: 1.1, rays: 32, occluders: [tilted] });
+        bakeOcclusion([tilted], { reach: 0.35, rays: 32, occluders: [skin, paint, wood, bracket] });
+        const skinMaterial = islandMaterial({ name: 'boat-skin', ...BAKED_OCCLUSION, gloss: 0.72 }, hullChunks(BOAT));
+        const paintMaterial = islandMaterial({ name: 'boat-paint', diffuseVertexColor: true, ...BAKED_OCCLUSION, gloss: 0.72 });
+        // the outboard's cowls are semi-gloss; its casts and its lower parts duller
+        const motorMaterial = islandMaterial({ name: 'boat-motor', diffuseVertexColor: true, ...BAKED_OCCLUSION, gloss: 0.62 });
+        // the inside of the hull, and the woodwork in it, dip below the waterline but stay dry
+        const insideMaterial = islandMaterial({ name: 'boat-inside', diffuseVertexColor: true, ...BAKED_OCCLUSION, gloss: 0.72 }, dryChunks);
+        const woodMaterial = islandMaterial({
+            name: 'boat-wood',
+            diffuseMap: canvasTexture(device, paintWood(), 'boat-wood'),
+            diffuseVertexColor: true,
+            ...BAKED_OCCLUSION,
+            gloss: 0.6
+        }, dryChunks);
+        const make = (geo, material) => new MeshInstance(buildMesh(device, geo), material);
+
+        this.hull = new Entity('hull');
+        this.hull.addComponent('render', {
+            meshInstances: [make(skin, skinMaterial), make(paint, paintMaterial), make(inside, insideMaterial), make(wood, woodMaterial), make(bracket, motorMaterial)],
+            castShadows: true,
+            receiveShadows: true
+        });
+        this.entity.addChild(this.hull);
+
+        // The cap over the hull's opening: drawn into the depth buffer only, just before the
+        // water, so the sea never shows inside the boat
+        const capMaterial = new StandardMaterial();
+        capMaterial.redWrite = capMaterial.greenWrite = capMaterial.blueWrite = capMaterial.alphaWrite = false;
+        capMaterial.blendType = BLEND_NORMAL;
+        capMaterial.depthWrite = true;
+        capMaterial.cull = CULLFACE_NONE;
+        capMaterial.update();
+        const capInstance = new MeshInstance(buildMesh(device, cap), capMaterial);
+        capInstance.calculateSortDistance = () => 2e9;
+        capInstance.castShadow = false;
+        const capEntity = new Entity('cap');
+        capEntity.addComponent('render', { meshInstances: [capInstance], castShadows: false, receiveShadows: false });
+        this.hull.addChild(capEntity);
+
+        // The outboard, tilted up out of the water while it is moored
+        const motorEntity = new Entity('motor');
+        motorEntity.setLocalPosition(...motorPivot);
+        motorEntity.setLocalEulerAngles(MOTOR_TILT, 0, 0);
+        motorEntity.addComponent('render', { meshInstances: [make(motor, motorMaterial)], castShadows: true, receiveShadows: true });
+        this.hull.addChild(motorEntity);
+
+        this.entity.setPosition(MOORING.x, SEA_LEVEL, MOORING.z);
+        this.entity.setEulerAngles(0, MOORING.heading * math.RAD_TO_DEG, 0);
+        this.update();
+    }
+
+    update() {
+        // the hull rides the water under it: heave with its middle, pitch bow to stern, roll
+        // beam to beam, all slowed a little by its weight
+        const { island } = this;
+        const t = island.state.time;
+        const wtm = this.entity.getWorldTransform();
+        const sample = (x, z) => {
+            wtm.transformPoint(_boatPoint.set(x, 0, z), _boatPoint);
+            return waveHeight(island, _boatPoint.x, _boatPoint.z, t - 0.25);
+        };
+        const half = BOAT.length * 0.4;
+        const bow = sample(0, -half);
+        const stern = sample(0, half);
+        const port = sample(-BOAT.beam * 0.45, 0);
+        const starboard = sample(BOAT.beam * 0.45, 0);
+        const middle = (bow + stern + port + starboard) * 0.25;
+        this.hull.setLocalPosition(0, middle, 0);
+        this.hull.setLocalEulerAngles(
+            Math.atan2(bow - stern, half * 2) * math.RAD_TO_DEG * 0.7,
+            0,
+            Math.atan2(port - starboard, BOAT.beam * 0.9) * math.RAD_TO_DEG * 0.7
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The far islands
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * The high islands out on the horizon, so the sea does not end in an empty line: each on a
+ * bearing from the island (degrees, 0 toward +z, 90 toward +x), its distance and size in meters,
+ * and how far its long axis turns from square to the view from the island. They lie where the
+ * viewpoints look out to sea: south-southwest past the away view, west-southwest past the
+ * motion view, north past the ground view, and east and southeast either side of the island in
+ * the wide view.
+ */
+const FAR_ISLANDS = [
+    { bearing: -160, distance: 19000, turn: 12, length: 5500, width: 2600, peak: 900, spires: 5, sharp: 2.0, seed: 11 },
+    { bearing: -112, distance: 24000, turn: -20, length: 3600, width: 2000, peak: 620, spires: 3, sharp: 1.7, seed: 23 },
+    { bearing: 86, distance: 21000, turn: 18, length: 4800, width: 2500, peak: 760, spires: 4, sharp: 1.9, seed: 37 },
+    { bearing: 142, distance: 16000, turn: -8, length: 2400, width: 1500, peak: 320, spires: 2, sharp: 1.4, seed: 41 },
+    { bearing: 16, distance: 22000, turn: 25, length: 3200, width: 1800, peak: 520, spires: 3, sharp: 1.8, seed: 53 }
+];
+
+/**
+ * The far islands: forested volcanic islands 15 to 25 km out, built from code (see
+ * buildFarIsland), which the haze fades toward the sky's own color, paler at their feet, where
+ * it is thickest (see farIslandChunks).
+ */
+export class NoonFarIslands extends Script {
+    static scriptName = 'noonFarIslands';
+
+    initialize() {
+        const device = this.app.graphicsDevice;
+        const material = islandMaterial({ name: 'far-islands', diffuseVertexColor: true, gloss: 0.15 }, farIslandChunks);
+        const meshInstances = FAR_ISLANDS.map((island) => {
+            const rng = random(9100 + island.seed);
+            const geo = buildFarIsland(rng, island);
+            const bearing = island.bearing * math.DEG_TO_RAD;
+            const cx = Math.sin(bearing) * island.distance;
+            const cz = Math.cos(bearing) * island.distance;
+            // the long axis square to the view from the island, then turned
+            const axis = bearing + (90 + island.turn) * math.DEG_TO_RAD;
+            const ax = Math.sin(axis);
+            const az = Math.cos(axis);
+            const { positions: p, normals: n } = geo;
+            for (let i = 0; i < p.length; i += 3) {
+                const x = p[i];
+                const z = p[i + 2];
+                p[i] = cx + x * ax - z * az;
+                p[i + 2] = cz + x * az + z * ax;
+                const nx = n[i];
+                const nz = n[i + 2];
+                n[i] = nx * ax - nz * az;
+                n[i + 2] = nx * az + nz * ax;
+            }
+            return new MeshInstance(buildMesh(device, geo), material);
+        });
+        this.entity.addComponent('render', { meshInstances, castShadows: false, receiveShadows: false });
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The view
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * The island's viewpoints: each a position and a point looked at, as world x, a height above the
+ * ground or deck below, and world z.
+ *
+ * @param {object} island - The island.
+ * @returns {Record<string, { position: number[], target: number[], fov?: number }>} The views.
+ */
+const viewpoints = (island) => {
+    const ground = (x, z, above) => Math.max(island.heightAt(x, z), SEA_LEVEL) + above;
+    const deckEye = JETTY.deck + 1.65;
+    const at = (xz, y) => [xz[0], y, xz[1]];
+
+    // the jetty's head, looking back along it to the beach, the palms and the peak
+    const heroEye = onJetty(JETTY.length + 1.5, -1.6);
+    // out beyond the reef, a low drone over the lagoon and the island
+    const wideAngle = 2.74;
+    const wideEye = [Math.cos(wideAngle) * 450, Math.sin(wideAngle) * 450];
+    // on the beach under the palms north of the jetty, looking down the beach to it
+    const groundEye = onShore(3.115, 5.5);
+    const groundTarget = onShore(2.93, 1.0);
+    // halfway along the jetty, looking down into the clear shallows beside it
+    const shallowsEye = onJetty(31, -0.4);
+    const shallowsTarget = onJetty(37, -7.5);
+    // from the jetty, north along the coast, away from the sun
+    const awayEye = onJetty(44, 0.6);
+    const awayTarget = onShore(3.55, 10);
+    // at the water's edge south of the jetty, the swash running up the sand
+    const motionEye = onShore(2.79, 3.2);
+    const motionTarget = onShore(2.95, -3);
+
+    return {
+        hero: { position: at(heroEye, deckEye), target: [12, 56, -12] },
+        wide: { position: at(wideEye, 95), target: [-70, 2, 25] },
+        ground: { position: at(groundEye, ground(...groundEye, 1.7)), target: at(groundTarget, 6) },
+        shallows: { position: at(shallowsEye, deckEye), target: at(shallowsTarget, -1.8) },
+        away: { position: at(awayEye, deckEye), target: at(awayTarget, 9) },
+        motion: { position: at(motionEye, ground(...motionEye, 1.3)), target: at(motionTarget, 0.2) }
+    };
+};
+
+/**
+ * The tour: a loop round the island, as the points the camera passes through, each with the point
+ * it looks at there and how fast it goes, in meters a second. It opens far out to sea in the west,
+ * comes down over the reef and in low across the lagoon to the boat moored at the jetty's head,
+ * runs in alongside the jetty and away up the beach, cranes up over the palms and climbs the
+ * jungle to pass the summit, drops down the windward side to the surf on the reef, and sweeps
+ * back round the south, out at sea, to where it began.
+ *
+ * @returns {{ position: number[], target: number[], speed: number }[]} The keys, in order.
+ */
+const tourKeys = () => {
+    const at = (xz, y) => [xz[0], y, xz[1]];
+    const out = (angle, r) => [Math.cos(angle) * r, Math.sin(angle) * r];
+    const boat = [MOORING.x, 0.8, MOORING.z];
+    const summit = [42, 150, -14];
+    return [
+        // far out to sea in the west, the whole island ahead
+        { position: at(out(2.74, 430), 70), target: [-40, 25, 10], speed: 30 },
+        // down over the reef, and low over the lagoon to the jetty's head and the boat
+        { position: at(out(2.86, 330), 22), target: at(onJetty(58), 2), speed: 22 },
+        { position: at(out(2.95, 245), 6), target: boat, speed: 12 },
+        { position: at(onJetty(64, 14), 3), target: boat, speed: 7 },
+        // in alongside the jetty, and away up the beach to the north, just off the sand
+        { position: at(onJetty(34, 8), 4), target: at(onJetty(-12, 4), 6), speed: 6 },
+        { position: at(onShore(2.98, -4), 2.6), target: at(onShore(3.1, 6), 4), speed: 7 },
+        { position: at(onShore(3.1, -4), 2.8), target: at(onShore(3.22, 6), 5), speed: 7 },
+        // a crane up, looking up the mountain, then over the palms and the jungle up its flank
+        { position: at(onShore(3.2, -6), 5), target: [20, 90, -30], speed: 6 },
+        { position: at(onShore(3.25, 8), 16.5), target: [30, 120, -20], speed: 10 },
+        { position: at(onShore(3.3, 70), 61.5), target: summit, speed: 16 },
+        { position: [-40, 90, -50], target: summit, speed: 16 },
+        // past the summit to its north, and down the windward side to the surf on the reef
+        { position: [45, 185, -95], target: summit, speed: 20 },
+        { position: [150, 49, -40], target: at(out(0.1, 340), 0), speed: 25 },
+        { position: at(out(0.25, 395), 10), target: at(out(0.6, 360), 1), speed: 18 },
+        // round the south, out at sea
+        { position: at(out(1.15, 380), 25), target: [0, 25, 0], speed: 30 },
+        { position: at(out(1.95, 450), 45), target: [-30, 30, 0], speed: 35 }
+    ];
+};
+
+/**
+ * The tour's path, a closed loop through its keys: splines, the engine's CURVE_SPLINE, for where
+ * the camera is and for the point it looks at, each key timed by how far it is from the last at
+ * the speeds the two of them ask for. The last key is repeated before the first and the first two
+ * after the last, so the curves run on through the loop's ends as smoothly as through any key.
+ *
+ * @param {{ position: number[], target: number[], speed: number }[]} keys - The keys.
+ * @returns {{ period: number, position: CurveSet, target: CurveSet }} The path, and how long it
+ * takes to fly, in seconds.
+ */
+const tourPath = (keys) => {
+    const n = keys.length;
+    const times = [0];
+    for (let i = 0; i < n; i++) {
+        const a = keys[i];
+        const b = keys[(i + 1) % n];
+        const length = Math.hypot(b.position[0] - a.position[0], b.position[1] - a.position[1], b.position[2] - a.position[2]);
+        times.push(times[i] + length / ((a.speed + b.speed) * 0.5));
+    }
+    const period = times[n];
+    const curves = (field) => {
+        const data = [[], [], []];
+        const add = (time, key) => {
+            for (let c = 0; c < 3; c++) {
+                data[c].push(time, key[field][c]);
+            }
+        };
+        add(times[n - 1] - period, keys[n - 1]);
+        keys.forEach((key, i) => add(times[i], key));
+        add(period, keys[0]);
+        add(times[1] + period, keys[1]);
+        const curveSet = new CurveSet(data);
+        curveSet.type = CURVE_SPLINE;
+        return curveSet;
+    };
+    return { period, position: curves('position'), target: curves('target') };
+};
+
+/** The ways round the island: flown on the tour, flown freely, and on foot. */
+const MODES = ['tour', 'explore', 'walk'];
+
+/** The keys that move the camera, which take over from the tour as a drag does. */
+const MOVE_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
+
+/**
+ * The camera's ways round the island, and the switch between them, its `mode`. On the tour, as
+ * the page opens, the camera flies a loop round the island (see tourKeys) until a drag, the wheel
+ * or a move key takes over. Exploring, the camera controls fly it, from wherever it was. Walking,
+ * the walker carries it (see NoonWalk). Number keys 1 to 6 put the camera at the island's
+ * viewpoints, as the page's `cam` query parameter does, to explore from there. The app fires
+ * `noon:mode` with the mode whenever it changes.
+ */
+export class NoonView extends Script {
+    static scriptName = 'noonView';
+
+    /**
+     * The walker, with NoonWalk, which takes the camera when the mode is walk.
+     *
+     * @attribute
+     * @type {EntityType}
+     */
+    walker = null;
+
+    /** @private */
+    _mode = 'tour';
+
+    /**
+     * Whether the mode is in force: it is only set going once every script has started, the
+     * camera controls and the walker's among them.
+     *
+     * @private
+     */
+    _started = false;
+
+    /**
+     * How far round the tour the camera is, in seconds.
+     *
+     * @private
+     */
+    _tourTime = 0;
+
+    /**
+     * How the camera goes round the island: 'tour', 'explore' or 'walk'.
+     *
+     * @attribute
+     * @type {string}
+     */
+    set mode(value) {
+        if (!MODES.includes(value) || value === this._mode) return;
+        const from = this._mode;
+        this._mode = value;
+        if (this._started) {
+            this._switch(from);
+        }
+    }
+
+    get mode() {
+        return this._mode;
+    }
+
+    initialize() {
+        this.island = getIsland(this.app);
+        this.views = viewpoints(this.island);
+        this.names = Object.keys(this.views);
+        this.tour = tourPath(tourKeys());
+        this._target = new Vec3();
+        this._point = [];
+
+        // A drag, the wheel or a move key takes over from the tour: heard before the camera
+        // controls hear it, so that they are already on, and start moving with it
+        const canvas = this.app.graphicsDevice.canvas;
+        const takeOver = (e) => {
+            if (this._mode === 'tour' && (e.type === 'keydown' ? MOVE_KEYS.has(e.code) : e.target === canvas)) {
+                this.mode = 'explore';
+            }
+        };
+        const onKey = (e) => {
+            if (e.target instanceof HTMLInputElement || e.repeat) return;
+            const index = Number(e.key) - 1;
+            if (index >= 0 && index < this.names.length) {
+                this.go(this.names[index]);
+            }
+        };
+        const capture = { capture: true, passive: true };
+        window.addEventListener('pointerdown', takeOver, capture);
+        window.addEventListener('wheel', takeOver, capture);
+        window.addEventListener('keydown', takeOver, capture);
+        window.addEventListener('keydown', onKey);
+        this.on('destroy', () => {
+            window.removeEventListener('pointerdown', takeOver, capture);
+            window.removeEventListener('wheel', takeOver, capture);
+            window.removeEventListener('keydown', takeOver, capture);
+            window.removeEventListener('keydown', onKey);
+        });
+    }
+
+    postInitialize() {
+        this._started = true;
+        const cam = new URLSearchParams(window.location.search).get('cam');
+        const view = cam && Object.hasOwn(this.views, cam) ? cam : null;
+        if (view) {
+            this._mode = 'explore';
+        }
+        this._switch(null);
+        if (view) {
+            this.go(view);
+        }
+    }
+
+    /**
+     * Leaves one mode for the one now set.
+     *
+     * @param {string|null} from - The mode left, if any.
+     * @private
+     */
+    _switch(from) {
+        const mode = this._mode;
+        const controls = this.entity.script.cameraControls;
+        const walk = this.walker.script.noonWalk;
+        if (from === 'walk') {
+            walk.stop();
+        }
+        if (mode === 'tour') {
+            this._tourTime = 0;
+            this._fly(0);
+        } else if (mode === 'walk') {
+            walk.start();
+        } else {
+            // the controls take over from where the camera is, turning about what it looks at
+            controls.focusPoint = this._lookingAt();
+        }
+        controls.enabled = mode === 'explore';
+        this.app.fire('noon:mode', mode);
+    }
+
+    /**
+     * Where the camera's view meets the island or the sea, within 380 m; otherwise a point 30 m
+     * ahead.
+     *
+     * @returns {Vec3} The point.
+     * @private
+     */
+    _lookingAt() {
+        const eye = this.entity.getPosition();
+        const ahead = this.entity.forward;
+        for (let d = 2; d < 380; d += 2) {
+            const x = eye.x + ahead.x * d;
+            const y = eye.y + ahead.y * d;
+            const z = eye.z + ahead.z * d;
+            if (y < Math.max(this.island.heightAt(x, z), SEA_LEVEL)) {
+                return this._target.set(x, y, z);
+            }
+        }
+        return this._target.copy(ahead).mulScalar(30).add(eye);
+    }
+
+    /**
+     * Puts the camera where the tour is at a moment.
+     *
+     * @param {number} time - Seconds round the tour.
+     * @private
+     */
+    _fly(time) {
+        const p = this.tour.position.value(time, this._point);
+        this.entity.setPosition(p[0], p[1], p[2]);
+        const t = this.tour.target.value(time, this._point);
+        this.entity.lookAt(this._target.set(t[0], t[1], t[2]));
+    }
+
+    update(dt) {
+        if (this._mode === 'tour') {
+            this._tourTime = (this._tourTime + dt) % this.tour.period;
+            this._fly(this._tourTime);
+        }
+    }
+
+    /**
+     * Moves the camera to a viewpoint at once, to explore from there.
+     *
+     * @param {string} name - The viewpoint.
+     */
+    go(name) {
+        const view = this.views[name];
+        if (!view) return;
+        this.mode = 'explore';
+        const { entity } = this;
+        entity.setPosition(...view.position);
+        this._target.set(...view.target);
+        entity.lookAt(this._target);
+        if (view.fov) entity.camera.fov = view.fov;
+        entity.script.cameraControls.focusPoint = this._target;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The walk
+// ---------------------------------------------------------------------------------------------
+
+/** How deep into the sea the walker may wade, in meters. */
+const WADE = 1;
+
+/** How high the walker's eyes are above its middle: 1.6 m above its feet, on its 1.8 m capsule. */
+const EYE = 0.7;
+
+/** How far up a palm's trunk, leaning toward its crown, a walker can bump into it, in meters. */
+const TRUNK_REACH = 3.5;
+
+/**
+ * Where the sea is wading deep all round the island: on each of a number of bearings, how far out
+ * the sea floor first drops below wading depth, searching out from the beach line.
+ *
+ * @param {object} island - The island.
+ * @param {number} bearings - How many bearings, evenly round.
+ * @returns {Float32Array} The distances out from the island's middle.
+ */
+const wadingRing = (island, bearings = 720) => {
+    const ring = new Float32Array(bearings);
+    for (let i = 0; i < bearings; i++) {
+        const angle = (i / bearings) * Math.PI * 2;
+        const dx = Math.cos(angle);
+        const dz = Math.sin(angle);
+        let r = shoreRadius(angle);
+        while (island.heightAt(dx * r, dz * r) > -WADE && r < WORLD_SIZE * 0.5) {
+            r += 0.5;
+        }
+        ring[i] = r;
+    }
+    return ring;
+};
+
+/**
+ * How far out the sea is wading deep on any bearing, between the ring's.
+ *
+ * @param {Float32Array} ring - The wading ring.
+ * @param {number} angle - The bearing, atan2(z, x).
+ * @returns {number} The distance out from the island's middle.
+ */
+const ringAt = (ring, angle) => {
+    const n = ring.length;
+    const f = ((angle / (Math.PI * 2)) * n + n) % n;
+    const i = Math.floor(f);
+    return ring[i] + (ring[(i + 1) % n] - ring[i]) * (f - i);
+};
+
+/**
+ * What on the island a walker cannot walk through, as one mesh for a static collider: the ground
+ * out to a little past wading depth, split into triangles as the terrain is, a wall all round at
+ * wading depth, low enough for the jetty to pass over it, the jetty's deck and head with a ramp
+ * up from the sand where its steps are, a rail no one sees along its edges once the sea below is
+ * deep, and the trunks of the palms and the jungle's trees, as far up as a walker can reach.
+ *
+ * @param {import('playcanvas').GraphicsDevice} device - The device.
+ * @param {object} island - The island.
+ * @param {Float32Array} ring - The wading ring.
+ * @returns {Mesh} The mesh.
+ */
+const buildSolid = (device, island, ring) => {
+    const positions = [];
+    const indices = [];
+    const vertex = (x, y, z) => {
+        positions.push(x, y, z);
+        return positions.length / 3 - 1;
+    };
+    const quad = (a, b, c, d) => indices.push(a, b, c, a, c, d);
+
+    // The ground
+    const { heights, origin, spacing } = island;
+    const n = HEIGHT_SAMPLES;
+    const corners = new Int32Array(n * n).fill(-1);
+    const corner = (i, j) => {
+        const k = j * n + i;
+        if (corners[k] < 0) {
+            corners[k] = vertex(origin + i * spacing, heights[k], origin + j * spacing);
+        }
+        return corners[k];
+    };
+    for (let j = 0; j < n - 1; j++) {
+        for (let i = 0; i < n - 1; i++) {
+            const x = origin + (i + 0.5) * spacing;
+            const z = origin + (j + 0.5) * spacing;
+            if (Math.hypot(x, z) < ringAt(ring, Math.atan2(z, x)) + 4) {
+                quad(corner(i, j), corner(i + 1, j), corner(i + 1, j + 1), corner(i, j + 1));
+            }
+        }
+    }
+
+    // The wall at wading depth: its top is below the jetty's timbers, and out of a jump's reach
+    // from the sea floor beside it
+    let last = null;
+    for (let i = 0; i <= ring.length; i++) {
+        const angle = (i / ring.length) * Math.PI * 2;
+        const r = ring[i % ring.length];
+        const x = Math.cos(angle) * r;
+        const z = Math.sin(angle) * r;
+        const next = [vertex(x, -8, z), vertex(x, 1, z)];
+        if (last) {
+            quad(last[0], next[0], next[1], last[1]);
+        }
+        last = next;
+    }
+
+    // The jetty
+    const J = JETTY;
+    const at = (along, across, y) => {
+        const [x, z] = onJetty(along, across);
+        return vertex(x, y, z);
+    };
+    const box = (a0, a1, c0, c1, y0, y1) => {
+        const v = [at(a0, c0, y0), at(a1, c0, y0), at(a1, c1, y0), at(a0, c1, y0), at(a0, c0, y1), at(a1, c0, y1), at(a1, c1, y1), at(a0, c1, y1)];
+        quad(v[0], v[1], v[2], v[3]);
+        quad(v[4], v[5], v[6], v[7]);
+        for (let k = 0; k < 4; k++) {
+            quad(v[k], v[(k + 1) % 4], v[(k + 1) % 4 + 4], v[k + 4]);
+        }
+    };
+    const halfWidth = J.width * 0.5;
+    const halfHead = J.headWidth * 0.5;
+    const end = J.length + J.headDepth;
+    box(0, J.length, -halfWidth, halfWidth, J.deck - 0.4, J.deck);
+    box(J.length, end, -halfHead, halfHead, J.deck - 0.4, J.deck);
+    const sand = island.heightAt(...onJetty(-3.2));
+    quad(at(-3.2, -halfWidth, sand - 0.2), at(0, -halfWidth, J.deck), at(0, halfWidth, J.deck), at(-3.2, halfWidth, sand - 0.2));
+    let deep = 0;
+    while (deep < J.length && island.heightAt(...onJetty(deep)) > -WADE) {
+        deep += 0.5;
+    }
+    deep = Math.max(deep - 2, 0);
+    const rail = (a0, c0, a1, c1) => quad(at(a0, c0, J.deck - 0.5), at(a1, c1, J.deck - 0.5), at(a1, c1, J.deck + 3), at(a0, c0, J.deck + 3));
+    for (const side of [-1, 1]) {
+        rail(deep, side * halfWidth, J.length, side * halfWidth);
+        rail(J.length, side * halfWidth, J.length, side * halfHead);
+        rail(J.length, side * halfHead, end, side * halfHead);
+    }
+    rail(end, -halfHead, end, halfHead);
+
+    // The trunks, each a five sided prism from below the ground, capped
+    const trunk = (x, z, topX, topZ, radius, height) => {
+        const y = island.heightAt(x, z);
+        const base = [];
+        const top = [];
+        for (let k = 0; k < 5; k++) {
+            const a = (k / 5) * Math.PI * 2;
+            const dx = Math.cos(a) * radius;
+            const dz = Math.sin(a) * radius;
+            base.push(vertex(x + dx, y - 0.5, z + dz));
+            top.push(vertex(topX + dx, y + height, topZ + dz));
+        }
+        for (let k = 0; k < 5; k++) {
+            quad(base[k], base[(k + 1) % 5], top[(k + 1) % 5], top[k]);
+        }
+        indices.push(top[0], top[1], top[2], top[0], top[2], top[3], top[0], top[3], top[4]);
+    };
+    for (const palm of island.palms) {
+        // a young palm's rosette of leaves is walked through
+        if (palm.young) continue;
+        const rise = palm.crownY - island.heightAt(palm.x, palm.z);
+        const f = Math.min(TRUNK_REACH / rise, 1);
+        trunk(palm.x, palm.z, palm.x + (palm.crownX - palm.x) * f, palm.z + (palm.crownZ - palm.z) * f, 0.22, rise * f);
+    }
+    for (const tree of island.trees) {
+        trunk(tree.x, tree.z, tree.x, tree.z, tree.radius, 4);
+    }
+
+    const mesh = new Mesh(device);
+    mesh.setPositions(positions);
+    mesh.setIndices(new Uint32Array(indices));
+    mesh.update();
+    return mesh;
+};
+
+/**
+ * Walking on the island, with the engine's first person controller (first-person-controller.mjs)
+ * on this entity, which needs a capsule collision and a dynamic rigid body: W A S D walk, Shift
+ * runs, Space jumps and the mouse looks, once a click has captured it, or while it drags where
+ * the browser will not capture it. NoonView starts and stops the walk. The walker carries the
+ * camera at its eyes, and the island it walks on is built the first time, as one static collider
+ * (see buildSolid). The controller is made on starting and destroyed on stopping, as it holds the
+ * mouse and the keys for as long as it lives.
+ */
+export class NoonWalk extends Script {
+    static scriptName = 'noonWalk';
+
+    /**
+     * The camera, which the walker carries.
+     *
+     * @attribute
+     * @type {EntityType}
+     */
+    camera = null;
+
+    /**
+     * The first person controller, while walking.
+     *
+     * @type {any}
+     * @private
+     */
+    _controller = null;
+
+    initialize() {
+        this.island = getIsland(this.app);
+        this.ring = wadingRing(this.island);
+        // a mesh collider takes its triangles from a render's meshes
+        const render = { meshes: [buildSolid(this.app.graphicsDevice, this.island, this.ring)] };
+        const solid = new Entity('island-solid');
+        this.app.root.addChild(solid);
+        solid.addComponent('collision', { type: 'mesh', render, checkVertexDuplicates: false });
+        solid.addComponent('rigidbody', { type: 'static', friction: 0.5, restitution: 0 });
+
+        // The controller hears the mouse and the keys only while the mouse is captured, and some
+        // browsers, embedded ones among them, never capture it. So it waits for the mouse only
+        // while it has it: without it the keys still walk and a drag looks, and every click on
+        // the view asks for the mouse again (not the press, as a pending capture would stop the
+        // drag from following the pointer).
+        const canvas = this.app.graphicsDevice.canvas;
+        const follow = () => this._followMouse();
+        const click = () => {
+            if (this._controller && document.pointerLockElement !== canvas) {
+                this._capture();
+            }
+        };
+        // The camera controls, though disabled, still hear the view, and capturing the pointer for
+        // a drag throws while the mouse is captured; so a press then stops at the view, as the walk,
+        // looking with the mouse's movement, has no use for it.
+        const press = (/** @type {PointerEvent} */ event) => {
+            if (document.pointerLockElement === canvas) {
+                event.stopImmediatePropagation();
+            }
+        };
+        document.addEventListener('pointerlockchange', follow);
+        document.addEventListener('pointerlockerror', follow);
+        canvas.addEventListener('click', click);
+        canvas.addEventListener('pointerdown', press, true);
+        this.on('destroy', () => {
+            document.removeEventListener('pointerlockchange', follow);
+            document.removeEventListener('pointerlockerror', follow);
+            canvas.removeEventListener('click', click);
+            canvas.removeEventListener('pointerdown', press, true);
+            solid.destroy();
+        });
+    }
+
+    /**
+     * Asks the browser to capture the mouse. A refusal fires pointerlockerror as well, which
+     * _followMouse hears.
+     *
+     * @private
+     */
+    _capture() {
+        this.app.graphicsDevice.canvas.requestPointerLock()?.catch(() => {
+            // the walk goes on, looking with a drag
+        });
+    }
+
+    /**
+     * Has the controller wait for the mouse only while the view has it captured.
+     *
+     * @private
+     */
+    _followMouse() {
+        if (this._controller) {
+            const captured = document.pointerLockElement === this.app.graphicsDevice.canvas;
+            this._controller._desktopInput._pointerLock = captured;
+        }
+    }
+
+    /**
+     * Where a walker can stand at a point: on the jetty's deck, on the ground inside the wading
+     * ring, or nowhere.
+     *
+     * @param {number} x - World x.
+     * @param {number} z - World z.
+     * @returns {number|null} The height of what it stands on, or null.
+     * @private
+     */
+    _floor(x, z) {
+        const { along, across } = jettyLocal(x, z);
+        const half = (along > JETTY.length ? JETTY.headWidth : JETTY.width) * 0.5 - 0.4;
+        if (along > 0 && along < JETTY.length + JETTY.headDepth - 0.4 && Math.abs(across) < half) {
+            return JETTY.deck;
+        }
+        if (Math.hypot(x, z) > ringAt(this.ring, Math.atan2(z, x)) - 1) {
+            return null;
+        }
+        return this.island.heightAt(x, z);
+    }
+
+    /**
+     * Sets the walker down, facing the way the camera faces, and hands it the camera: where the
+     * camera is, if that is somewhere to stand and the camera is not far above it, and otherwise
+     * on the beach south of the jetty, looking along it.
+     */
+    start() {
+        // the first time, this builds the island to walk on
+        this.entity.enabled = true;
+        const eye = this.camera.getPosition();
+        const ahead = this.camera.forward;
+        let x = eye.x;
+        let z = eye.z;
+        let yaw = Math.atan2(-ahead.x, -ahead.z);
+        let floor = this._floor(x, z);
+        if (floor === null || eye.y - floor > 30) {
+            [x, z] = onShore(2.78, 6);
+            floor = this._floor(x, z);
+            const [tx, tz] = onJetty(14);
+            yaw = Math.atan2(x - tx, z - tz);
+        }
+        this.entity.rigidbody.teleport(x, floor + 0.95, z);
+        this.entity.rigidbody.linearVelocity = Vec3.ZERO;
+        // the click that started the walk asks for the mouse, as a click on the view does
+        this._capture();
+        this._controller = this.entity.script.create('firstPersonController', {
+            properties: { camera: this.camera }
+        });
+        // the controller keeps where it looks as Euler angles, from zero, facing -z
+        this._controller._angles.set(0, yaw * math.RAD_TO_DEG, 0);
+        this._followMouse();
+        this.postUpdate();
+    }
+
+    /**
+     * Takes the controller away, freeing the mouse and the keys, and lifts the walker off the
+     * island. The camera stays where the walker's eyes were.
+     */
+    stop() {
+        this.entity.script.destroy('firstPersonController');
+        this._controller = null;
+        if (document.pointerLockElement) {
+            document.exitPointerLock();
+        }
+        this.entity.enabled = false;
+    }
+
+    postUpdate() {
+        const p = this.entity.getPosition();
+        // one who somehow falls through the world is set down on the beach again
+        if (p.y < -12) {
+            const [x, z] = onShore(2.78, 6);
+            this.entity.rigidbody.teleport(x, this.island.heightAt(x, z) + 0.95, z);
+            this.entity.rigidbody.linearVelocity = Vec3.ZERO;
+        }
+        this.camera.setPosition(p.x, p.y + EYE, p.z);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The sound
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * The island's sound, made with Web Audio: the lagoon lapping on the sand, the far roar of the
+ * surf on the reef, the trade wind in the palms rising and falling with its gusts, and now and
+ * then a bird. It starts at the first click or key press, as browsers ask, and swells or fades
+ * with how near the camera is to the beach.
+ */
+export class NoonAudio extends Script {
+    static scriptName = 'noonAudio';
+
+    /**
+     * The camera, which hears it.
+     *
+     * @attribute
+     * @type {EntityType}
+     */
+    camera = null;
+
+    /**
+     * The overall volume.
+     *
+     * @attribute
+     * @range [0, 1]
+     */
+    volume = 0.6;
+
+    initialize() {
+        this.island = getIsland(this.app);
+        const start = () => this._start();
+        window.addEventListener('pointerdown', start, { once: true });
+        window.addEventListener('keydown', start, { once: true });
+        this.on('destroy', () => {
+            window.removeEventListener('pointerdown', start);
+            window.removeEventListener('keydown', start);
+            this.context?.close();
+        });
+    }
+
+    _start() {
+        if (this.context) return;
+        const ctx = new AudioContext();
+        this.context = ctx;
+        const master = ctx.createGain();
+        master.gain.value = this.volume;
+        master.connect(ctx.destination);
+        this.master = master;
+
+        // two seconds of brown noise, looped, for the sea and the wind to be made from
+        const noise = ctx.createBuffer(1, ctx.sampleRate * 4, ctx.sampleRate);
+        const d = noise.getChannelData(0);
+        let last = 0;
+        for (let i = 0; i < d.length; i++) {
+            last = (last + 0.02 * (Math.random() * 2 - 1)) / 1.02;
+            d[i] = last * 3.5;
+        }
+        const loop = (offset) => {
+            const s = ctx.createBufferSource();
+            s.buffer = noise;
+            s.loop = true;
+            s.start(0, offset);
+            return s;
+        };
+
+        // The lagoon on the sand: low, slow swells of hiss, each a few seconds long
+        const lap = ctx.createBiquadFilter();
+        lap.type = 'lowpass';
+        lap.frequency.value = 900;
+        const lapGain = ctx.createGain();
+        lapGain.gain.value = 0;
+        loop(0).connect(lap).connect(lapGain).connect(master);
+        this.lap = lapGain;
+
+        // The surf on the reef, far off: a steady low roar
+        const surf = ctx.createBiquadFilter();
+        surf.type = 'lowpass';
+        surf.frequency.value = 320;
+        const surfGain = ctx.createGain();
+        surfGain.gain.value = 0.25;
+        loop(1.3).connect(surf).connect(surfGain).connect(master);
+        this.surf = surfGain;
+
+        // The wind in the palms: a band of noise whose pitch and level gust slowly
+        const wind = ctx.createBiquadFilter();
+        wind.type = 'bandpass';
+        wind.frequency.value = 650;
+        wind.Q.value = 0.7;
+        const windGain = ctx.createGain();
+        windGain.gain.value = 0.12;
+        const gust = ctx.createOscillator();
+        gust.frequency.value = 0.07;
+        const gustDepth = ctx.createGain();
+        gustDepth.gain.value = 300;
+        gust.connect(gustDepth).connect(wind.frequency);
+        gust.start();
+        loop(2.6).connect(wind).connect(windGain).connect(master);
+        this.wind = windGain;
+
+        this._nextBird = ctx.currentTime + 2;
+    }
+
+    _chirp(when, base) {
+        const ctx = this.context;
+        const o = ctx.createOscillator();
+        const g = ctx.createGain();
+        o.type = 'sine';
+        o.frequency.setValueAtTime(base, when);
+        o.frequency.exponentialRampToValueAtTime(base * (1.25 + Math.random() * 0.4), when + 0.09);
+        g.gain.setValueAtTime(0, when);
+        g.gain.linearRampToValueAtTime(0.035, when + 0.012);
+        g.gain.exponentialRampToValueAtTime(0.0001, when + 0.14);
+        o.connect(g).connect(this.master);
+        o.start(when);
+        o.stop(when + 0.16);
+    }
+
+    update() {
+        const ctx = this.context;
+        if (!ctx) return;
+        const eye = this.camera.getPosition();
+        const r = Math.hypot(eye.x, eye.z);
+        const toBeach = Math.abs(r - shoreRadius(Math.atan2(eye.z, eye.x)));
+        const near = 1 - math.smoothstep(8, 90, toBeach);
+        const t = this.island.state.time;
+        // each wave of the surge on the sand, along the stretch of beach nearest the eye: a rush
+        // as it runs up, loud and then dying away as it stops, and a softer hiss as the backwash
+        // drains, the bigger waves louder
+        let rush = 0;
+        const bearing = Math.atan2(eye.z, eye.x);
+        for (let i = -1; i <= 1; i++) {
+            const angle = bearing + (i * 12) / Math.max(r, 12);
+            const cycles = swashCycles(Math.cos(angle), Math.sin(angle), 0, t);
+            const wave = Math.floor(cycles);
+            const p = cycles - wave;
+            const run = p < SWASH.rise ?
+                Math.pow(1 - p / SWASH.rise, 1.5) :
+                0.3 * math.smoothstep(SWASH.rise, 1, p) * (1 - math.smoothstep(0.9, 1, p));
+            rush += (run * swashReach(wave, angle)) / SWASH.high / 3;
+        }
+        this.lap.gain.setTargetAtTime(near * (0.12 + 0.5 * rush), ctx.currentTime, 0.2);
+        this.wind.gain.setTargetAtTime(0.06 + 0.1 * math.smoothstep(0, 30, eye.y), ctx.currentTime, 0.5);
+        if (ctx.currentTime > this._nextBird) {
+            const calls = 1 + Math.floor(Math.random() * 4);
+            const base = 2200 + Math.random() * 1600;
+            for (let i = 0; i < calls; i++) {
+                this._chirp(ctx.currentTime + i * 0.15, base);
+            }
+            this._nextBird = ctx.currentTime + 3 + Math.random() * 7;
+        }
+    }
+}
