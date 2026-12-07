@@ -30,13 +30,27 @@ const gsplatDithers: Exclude<OpacityDither, 'none'>[] = [
  * delegated listener for the whole scene: read `event.target` to find the entity element hit.
  *
  * @elementSummary The `<pc-scene>` element holds the entity hierarchy the application renders,
- * along with scene-wide fog, exposure, physical units, Gaussian splat, clustered lighting and
- * gravity settings.
+ * along with scene-wide ambient light, fog, exposure, physical units, Gaussian splat, clustered
+ * lighting and gravity settings.
  * Must be a direct child of `<pc-app>`.
  *
  * @category Application
  */
 class SceneElement extends AsyncElement {
+    /**
+     * The color of the light that reaches every surface from all directions, which the scene uses
+     * only while no `<pc-sky lighting>` gives it environment lighting. It is in sRGB, and while
+     * `physical-units` is set the engine scales it by `ambient-luminance`. Defaults to black.
+     */
+    declare ambientLight: Color;
+
+    /**
+     * The illuminance of the ambient light in lux, which scales `ambient-light` while
+     * `physical-units` is set. Overcast daylight is around 1000. Defaults to 0, which leaves the
+     * scene with no ambient light in physical units.
+     */
+    declare ambientLuminance: number;
+
     /**
      * The exposure of the scene. It tweaks the overall brightness of the rendered image. Ignored if
      * the scene is using physical units. Defaults to 1.
@@ -652,6 +666,8 @@ class SceneElement extends AsyncElement {
 }
 
 defineAttributes(SceneElement, 'scene', {
+    ambientLight: attr.color(Color.BLACK),
+    ambientLuminance: attr.number(0),
     exposure: attr.number(1),
     physicalUnits: attr.bool(false)
 });

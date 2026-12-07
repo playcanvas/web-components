@@ -370,6 +370,8 @@ const OBSERVED: Record<string, string[]> = {
         'type'
     ],
     'pc-scene': [
+        'ambient-light',
+        'ambient-luminance',
         'exposure',
         'fog',
         'fog-color',
