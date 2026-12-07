@@ -1,11 +1,17 @@
 import {
     ADDRESS_CLAMP_TO_EDGE,
     ADDRESS_REPEAT,
+    BoxGeometry,
+    ConeGeometry,
     FILTER_LINEAR,
     FILTER_LINEAR_MIPMAP_LINEAR,
+    Mat3,
+    Mat4,
     PIXELFORMAT_RGBA8,
     PIXELFORMAT_SRGBA8,
+    SphereGeometry,
     Texture,
+    Vec3,
     math
 } from 'playcanvas';
 
@@ -106,45 +112,25 @@ export class Geo {
      * where the box is.
      */
     box(center, axes, half, color = WHITE, uvScale = 1, uvOffset = [center[0] * 0.37, center[2] * 0.29]) {
-        // a left handed set of axes turns every face inside out, unless the winding follows
-        const handed = dot(cross(axes[0], axes[1]), axes[2]) > 0;
-        for (let f = 0; f < 6; f++) {
-            const axis = f >> 1;
-            const sign = f & 1 ? -1 : 1;
-            const n = scale(axes[axis], sign);
-            const ua = axes[(axis + 1) % 3];
-            const va = axes[(axis + 2) % 3];
-            const uh = half[(axis + 1) % 3];
-            const vh = half[(axis + 2) % 3];
-            const c = add(center, scale(n, half[axis]));
-            // the face, as a grid of nu by nv quads
-            const nu = Math.max(1, Math.ceil((2 * uh) / this.boxStep));
-            const nv = Math.max(1, Math.ceil((2 * vh) / this.boxStep));
-            const first = this.count;
-            for (let j = 0; j <= nv; j++) {
-                for (let i = 0; i <= nu; i++) {
-                    const su = (2 * i) / nu - 1;
-                    const sv = (2 * j) / nv - 1;
-                    const p = add(c, add(scale(ua, su * uh * sign), scale(va, sv * vh)));
-                    // texture u runs along the box's longest side, so wood grain follows it
-                    const long = Math.max(uh, vh) === uh;
-                    const u = long ? (su * uh * sign + uh) / uvScale : (sv * vh + vh) / uvScale;
-                    const v = long ? (sv * vh + vh) / uvScale : (su * uh * sign + uh) / uvScale;
-                    this.vertex(p, n, u + uvOffset[0], v + uvOffset[1], color);
-                }
-            }
-            for (let j = 0; j < nv; j++) {
-                for (let i = 0; i < nu; i++) {
-                    const a = first + j * (nu + 1) + i;
-                    const b = a + nu + 1;
-                    if (handed) {
-                        this.quad(a, a + 1, b + 1, b);
-                    } else {
-                        this.quad(a, b, b + 1, a + 1);
-                    }
-                }
-            }
+        const cuts = h => Math.max(1, Math.ceil((2 * h) / this.boxStep));
+        const box = new BoxGeometry({
+            halfExtents: new Vec3(half[0], half[1], half[2]),
+            widthSegments: cuts(half[0]),
+            heightSegments: cuts(half[1]),
+            lengthSegments: cuts(half[2])
+        });
+        // texture coordinates in meters, u along each face's longer side, so wood grain follows it
+        const { positions, normals, uvs } = box;
+        for (let i = 0; i < uvs.length / 2; i++) {
+            const axis = normals[i * 3] ? 0 : (normals[i * 3 + 1] ? 1 : 2);
+            const s = (axis + 1) % 3;
+            const t = (axis + 2) % 3;
+            const along = [positions[i * 3 + s] + half[s], positions[i * 3 + t] + half[t]];
+            const [u, v] = half[s] >= half[t] ? along : [along[1], along[0]];
+            uvs[i * 2] = u / uvScale + uvOffset[0];
+            uvs[i * 2 + 1] = v / uvScale + uvOffset[1];
         }
+        this.place(box, placement(center, axes[0], axes[1], axes[2]), () => color);
     }
 
     /**
@@ -163,34 +149,20 @@ export class Geo {
     cylinder(a, b, r0, r1, sides, rings, colorAt, capB = false) {
         const axis = normalize(sub(b, a));
         const side = normalize(cross(axis, Math.abs(axis[1]) < 0.95 ? [0, 1, 0] : [1, 0, 0]));
-        const other = cross(axis, side);
         const length = distance(a, b);
-        const first = this.count;
-        for (let r = 0; r <= rings; r++) {
-            const t = r / rings;
-            const center = lerp(a, b, t);
-            const radius = r0 + (r1 - r0) * t;
-            for (let k = 0; k <= sides; k++) {
-                const angle = (k / sides) * Math.PI * 2;
-                const n = add(scale(side, Math.cos(angle)), scale(other, Math.sin(angle)));
-                const p = add(center, scale(n, radius));
-                this.vertex(p, n, k / sides, (t * length) / (Math.PI * 2 * Math.max(r0, 0.02)), colorAt(p));
-            }
+        const cone = new ConeGeometry({ baseRadius: r0, peakRadius: r1, height: length, heightSegments: rings, capSegments: sides });
+        // texture v runs along it in turns of its girth, so a texture keeps its proportions
+        const { positions, normals, uvs, indices } = cone;
+        for (let i = 0; i < uvs.length / 2; i++) {
+            uvs[i * 2 + 1] = (positions[i * 3 + 1] + length * 0.5) / (Math.PI * 2 * Math.max(r0, 0.02));
         }
-        for (let r = 0; r < rings; r++) {
-            for (let k = 0; k < sides; k++) {
-                const i0 = first + r * (sides + 1) + k;
-                const i1 = i0 + sides + 1;
-                this.quad(i0, i0 + 1, i1 + 1, i1);
-            }
-        }
-        if (capB) {
-            const center = this.vertex(b, axis, 0.5, 0.5, colorAt(b));
-            const ring = first + rings * (sides + 1);
-            for (let k = 0; k < sides; k++) {
-                this.tri(center, ring + k, ring + k + 1);
-            }
-        }
+        // the engine closes both ends, and the cap at a, and at b unless asked for, would only
+        // add triangles that are never seen, where the cylinder is buried or joins another
+        cone.indices = indices.filter((_, i) => {
+            const ny = normals[indices[i - (i % 3)] * 3 + 1];
+            return ny !== -1 && (ny !== 1 || capB);
+        });
+        this.place(cone, placement(lerp(a, b, 0.5), cross(axis, side), axis, side), colorAt);
     }
 
     /**
@@ -203,21 +175,46 @@ export class Geo {
      * @param {number[]} color - Its color.
      */
     sphere(center, radii, segments, rings, color) {
-        const first = this.count;
-        for (let r = 0; r <= rings; r++) {
-            const phi = (r / rings) * Math.PI;
-            for (let s = 0; s <= segments; s++) {
-                const theta = (s / segments) * Math.PI * 2;
-                const n = [Math.sin(phi) * Math.cos(theta), Math.cos(phi), Math.sin(phi) * Math.sin(theta)];
-                const p = [center[0] + n[0] * radii[0], center[1] + n[1] * radii[1], center[2] + n[2] * radii[2]];
-                this.vertex(p, normalize([n[0] / radii[0], n[1] / radii[1], n[2] / radii[2]]), s / segments, r / rings, color);
+        const sphere = new SphereGeometry({ radius: 1, latitudeBands: rings, longitudeBands: segments });
+        this.place(sphere, placement(center, [radii[0], 0, 0], [0, radii[1], 0], [0, 0, radii[2]]), () => color);
+    }
+
+    /**
+     * Adds one of the engine's geometries, carried into place by a matrix: its positions through
+     * the matrix, its normals through the matrix's inverse transpose, so a squashed shape keeps
+     * true normals, and its triangles turned round if the matrix mirrors, so they still face out.
+     * Only the vertices its triangles use are added, each in the color of where it lands.
+     *
+     * @param {import('playcanvas').Geometry} geometry - The geometry.
+     * @param {Mat4} matrix - Where it goes.
+     * @param {(p: number[]) => number[]} colorAt - The color at a point.
+     */
+    place(geometry, matrix, colorAt) {
+        const { positions, normals, uvs, indices } = geometry;
+        const normalMatrix = new Mat3().invertMat4(matrix).transpose();
+        const mirrors = new Vec3().cross(matrix.getX(), matrix.getY()).dot(matrix.getZ()) < 0;
+        const added = new Map();
+        const p = new Vec3();
+        const n = new Vec3();
+        const vertex = (i) => {
+            let index = added.get(i);
+            if (index === undefined) {
+                matrix.transformPoint(p.set(positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]), p);
+                normalMatrix.transformVector(n.set(normals[i * 3], normals[i * 3 + 1], normals[i * 3 + 2]), n).normalize();
+                const at = [p.x, p.y, p.z];
+                index = this.vertex(at, [n.x, n.y, n.z], uvs[i * 2], uvs[i * 2 + 1], colorAt(at));
+                added.set(i, index);
             }
-        }
-        for (let r = 0; r < rings; r++) {
-            for (let s = 0; s < segments; s++) {
-                const i0 = first + r * (segments + 1) + s;
-                const i1 = i0 + segments + 1;
-                this.quad(i0, i0 + 1, i1 + 1, i1);
+            return index;
+        };
+        for (let i = 0; i < indices.length; i += 3) {
+            const a = vertex(indices[i]);
+            const b = vertex(indices[i + 1]);
+            const c = vertex(indices[i + 2]);
+            if (mirrors) {
+                this.tri(a, c, b);
+            } else {
+                this.tri(a, b, c);
             }
         }
     }
@@ -337,6 +334,17 @@ const normalize = (a) => {
 };
 const distance = (a, b) => length(sub(a, b));
 const lerp = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+
+/**
+ * A matrix that carries a part's x, y and z axes onto three others, and its middle to a point.
+ *
+ * @param {number[]} origin - Where its middle goes.
+ * @param {number[]} x - Where its x axis goes.
+ * @param {number[]} y - Where its y axis goes.
+ * @param {number[]} z - Where its z axis goes.
+ * @returns {Mat4} The matrix.
+ */
+const placement = (origin, x, y, z) => new Mat4().set([...x, 0, ...y, 0, ...z, 0, ...origin, 1]);
 const mix3 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, 1];
 
 /**
