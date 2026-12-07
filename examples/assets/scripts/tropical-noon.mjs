@@ -3,6 +3,7 @@ import {
     BLEND_NORMAL,
     BLEND_PREMULTIPLIED,
     BoundingBox,
+    BoundingSphere,
     CULLFACE_NONE,
     CURVE_SPLINE,
     Color,
@@ -384,6 +385,15 @@ export class NoonLight extends Script {
         const scope = this.app.graphicsDevice.scope;
         const { island } = this;
 
+        // Points round the island's shore, a little above it, for how far the island reaches into
+        // the view (see postUpdate)
+        this._shore = [];
+        for (let i = 0; i < 48; i++) {
+            const angle = (i / 48) * Math.PI * 2;
+            const r = shoreRadius(angle);
+            this._shore.push(new BoundingSphere(new Vec3(Math.cos(angle) * r, 10, Math.sin(angle) * r), 40));
+        }
+
         // The world's solid draws nearest first, by sortDistance
         this._world = this.app.scene.layers.getLayerByName('World');
         this._world.opaqueSortMode = SORTMODE_FRONT2BACK;
@@ -551,12 +561,30 @@ export class NoonLight extends Script {
         const light = this.sun.light;
         const toLight = this.sun.up;
 
-        // The sun's shadows reach as far as the page asks, sharp, while the eye is on the island
-        // or in its lagoon; from out at sea, or high above, they reach across the whole island,
-        // softer, since nothing is close enough to need them sharp
+        // The sun's shadows reach as far as the page asks, or while the island is in view, to its
+        // far shore, so no slope of it is left without them and no line where they end crosses
+        // it; they ease out to it and back over a few frames as the island turns into and out of
+        // the view. However far they reach, the nearest of their cascades keeps the size the
+        // page's distance gives it, so what is close is as sharp
         this._shadowNear ??= light.shadowDistance;
-        const fromCenter = Math.hypot(eye.x, eye.y, eye.z);
-        light.shadowDistance = this._shadowNear + Math.max(fromCenter + 240 - this._shadowNear, 0) * math.smoothstep(260, 380, fromCenter);
+        this._shadowSpread ??= light.cascadeDistribution;
+        const camera = this.camera.camera;
+        const forward = this.camera.forward;
+        let reach = this._shadowNear;
+        for (const point of this._shore) {
+            if (camera.frustum.containsSphere(point)) {
+                const c = point.center;
+                reach = Math.max(reach, (c.x - eye.x) * forward.x + (c.y - eye.y) * forward.y + (c.z - eye.z) * forward.z + point.radius);
+            }
+        }
+        this._shadowReach = this._shadowReach === undefined ? reach : this._shadowReach + (reach - this._shadowReach) * 0.15;
+        light.shadowDistance = this._shadowReach;
+        const near = camera.nearClip;
+        const cascades = light.numCascades;
+        const first = math.lerp(near + (this._shadowNear - near) / cascades, near * (this._shadowNear / near) ** (1 / cascades), this._shadowSpread);
+        const even = near + (this._shadowReach - near) / cascades;
+        const logarithmic = near * (this._shadowReach / near) ** (1 / cascades);
+        light.cascadeDistribution = math.clamp((even - first) / Math.max(even - logarithmic, 1e-3), 0, 1);
         a.sunDirection[0] = toLight.x;
         a.sunDirection[1] = toLight.y;
         a.sunDirection[2] = toLight.z;
