@@ -988,51 +988,6 @@ export const litChunks = (declarations = '', { vertexDeclarations = '', vertexEn
 });
 
 // ---------------------------------------------------------------------------------------------
-// The sun's shadows
-// ---------------------------------------------------------------------------------------------
-
-/**
- * The filter for the sun's shadows, in place of the engine's 5x5 one (the shadowPCF5PS chunk):
- * 7x7 texels, from 16 hardware-filtered comparisons whose positions and weights make one smooth
- * kernel that stays centered on the shaded point however it lies between texels (the "optimized
- * PCF" of The Witness, in the form of MJP's shadow sample). Wider by a third, so its penumbra is
- * close to the sun's own under the fronds, a few centimeters, and a texel of a swaying leaflet
- * that comes and goes from the shadow map changes the shade by less.
- */
-export const sunShadowGLSL = /* glsl */ `
-    float _getShadowPCF5x5(SHADOWMAP_ACCEPT(shadowMap), vec3 shadowCoord, vec3 shadowParams) {
-        float z = shadowCoord.z;
-        vec2 uv = shadowCoord.xy * shadowParams.x;
-        float texel = 1.0 / shadowParams.x;
-        vec2 base = floor(uv + 0.5);
-        float s = uv.x + 0.5 - base.x;
-        float t = uv.y + 0.5 - base.y;
-        base = (base - 0.5) * texel;
-
-        vec4 uw = vec4(5.0 * s - 6.0, 11.0 * s - 28.0, -(11.0 * s + 17.0), -(5.0 * s + 1.0));
-        vec4 u = vec4((4.0 * s - 5.0) / uw.x - 3.0, (4.0 * s - 16.0) / uw.y - 1.0, -(7.0 * s + 5.0) / uw.z + 1.0, -s / uw.w + 3.0) * texel + base.x;
-        vec4 vw = vec4(5.0 * t - 6.0, 11.0 * t - 28.0, -(11.0 * t + 17.0), -(5.0 * t + 1.0));
-        vec4 v = vec4((4.0 * t - 5.0) / vw.x - 3.0, (4.0 * t - 16.0) / vw.y - 1.0, -(7.0 * t + 5.0) / vw.z + 1.0, -t / vw.w + 3.0) * texel + base.y;
-
-        float sum = 0.0;
-        for (int j = 0; j < 4; j++) {
-            for (int i = 0; i < 4; i++) {
-                sum += uw[i] * vw[j] * textureShadow(shadowMap, vec3(u[i], v[j], z));
-            }
-        }
-        return saturate(sum * (1.0 / 2704.0));
-    }
-
-    float getShadowPCF5x5(SHADOWMAP_ACCEPT(shadowMap), vec3 shadowCoord, vec4 shadowParams) {
-        return _getShadowPCF5x5(SHADOWMAP_PASS(shadowMap), shadowCoord, shadowParams.xyz);
-    }
-
-    float getShadowSpotPCF5x5(SHADOWMAP_ACCEPT(shadowMap), vec3 shadowCoord, vec4 shadowParams) {
-        return _getShadowPCF5x5(SHADOWMAP_PASS(shadowMap), shadowCoord, shadowParams.xyz);
-    }
-`;
-
-// ---------------------------------------------------------------------------------------------
 // The swash's foam
 // ---------------------------------------------------------------------------------------------
 

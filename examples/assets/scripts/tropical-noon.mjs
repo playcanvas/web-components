@@ -27,7 +27,6 @@ import {
     SORTMODE_FRONT2BACK,
     STENCILOP_INCREMENT,
     Script,
-    ShaderChunks,
     ShaderMaterial,
     ShaderUtils,
     StandardMaterial,
@@ -84,7 +83,6 @@ import {
     sprayFragmentGLSL,
     sprayVertexGLSL,
     strandChunks,
-    sunShadowGLSL,
     terrainChunks,
     waterFragmentGLSL,
     waterVertexGLSL
@@ -385,10 +383,6 @@ export class NoonLight extends Script {
         this.island = getIsland(this.app);
         const scope = this.app.graphicsDevice.scope;
         const { island } = this;
-
-        // The sun's shadows take a wider, smoother filter than the engine's 5x5 (its pcf5 type),
-        // set before any shader is compiled
-        ShaderChunks.get(this.app.graphicsDevice, SHADERLANGUAGE_GLSL).set('shadowPCF5PS', sunShadowGLSL);
 
         // The world's solid draws nearest first, by sortDistance
         this._world = this.app.scene.layers.getLayerByName('World');
