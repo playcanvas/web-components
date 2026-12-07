@@ -173,21 +173,23 @@
                      keeps a stencil for the water to be drawn once at each point, and draws the
                      engine's dynamic sky: the atmosphere at noon, the trade wind's cumulus, the
                      sun's light kept in step with it, the scene's lighting from the sky, and the
-                     haze that fades the distance into it. Its view films the island in cut shots,
-                     hands it to the camera controls, or lends it to the walker. -->
+                     haze that fades the distance into it. The sky's script comes before the camera
+                     frame's, so the sky joins the frame, and colors the sun, before the first frame
+                     is drawn. Its view films the island in cut shots, hands it to the camera
+                     controls, or lends it to the walker. -->
                 <pc-entity name="camera">
                     <pc-camera fov="50" near-clip="0.1" far-clip="30000"></pc-camera>
                     <pc-script>
                         <pc-script-instance name="cameraControls" move-speed="8" move-fast-speed="24" move-slow-speed="2" zoom-range="1 400"></pc-script-instance>
-                        <pc-script-instance name="cameraFrame" attributes='{
-                            "rendering": { "toneMapping": "aces", "renderFormat": "rg11b10", "renderFormatFallback0": "rgba16", "samples": 4, "stencil": true },
-                            "bloom": { "enabled": true, "intensity": 0.008, "blurLevel": 8 }
-                        }'></pc-script-instance>
                         <pc-script-instance name="dynamicSkyEffect" attributes='{
                             "sun": { "azimuth": 340, "elevation": 70, "light": "entity:sun", "sunIntensity": 7 },
                             "day": { "turbidity": 2.0, "rayleigh": 2.0, "mieCoefficient": 0.004, "luminance": 0.55 },
                             "clouds": { "type": "volumetric", "coverage": 0.3, "softness": 0.55, "brightness": 0.8, "size": 6000, "height": 1100, "thickness": 1400, "windSpeed": 6, "windDirection": 255, "quality": 0.5, "resolution": 0.5 },
                             "lighting": { "resolution": "256", "atlasSize": "512" }
+                        }'></pc-script-instance>
+                        <pc-script-instance name="cameraFrame" attributes='{
+                            "rendering": { "toneMapping": "aces", "renderFormat": "rg11b10", "renderFormatFallback0": "rgba16", "samples": 4, "stencil": true },
+                            "bloom": { "enabled": true, "intensity": 0.008, "blurLevel": 8 }
                         }'></pc-script-instance>
                         <pc-script-instance name="noonView" mode="demo" walker="entity:walker"></pc-script-instance>
                     </pc-script>

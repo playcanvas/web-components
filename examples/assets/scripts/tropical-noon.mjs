@@ -482,6 +482,25 @@ export class NoonLight extends Script {
         this._time = 0;
     }
 
+    postInitialize() {
+        // the haze is the camera's fog, and every shader is built for the fog it draws in: given
+        // before the first frame, so the second does not build them all again
+        this.hazeSky();
+    }
+
+    /**
+     * Gives the dynamic sky its haze, which its script has no attributes for.
+     */
+    hazeSky() {
+        const sky = this.camera.script?.dynamicSkyEffect?.effect;
+        if (sky) {
+            sky.haze = true;
+            sky.hazeDensity = this.hazeDensity;
+            sky.hazeHeight = this.hazeHeight;
+            sky.hazeBaseHeight = SEA_LEVEL;
+        }
+    }
+
     /**
      * Draws the ripple map (see rippleGLSL in the shaders) for this moment: each of the little
      * waves the ripples are made of turned on by its own speed.
@@ -554,14 +573,7 @@ export class NoonLight extends Script {
             }
         }
 
-        // The sky's haze, which its script has no attributes for
-        const sky = this.camera.script?.dynamicSkyEffect?.effect;
-        if (sky) {
-            sky.haze = true;
-            sky.hazeDensity = this.hazeDensity;
-            sky.hazeHeight = this.hazeHeight;
-            sky.hazeBaseHeight = SEA_LEVEL;
-        }
+        this.hazeSky();
 
         const eye = this.camera.getPosition();
         a.eye[0] = eye.x;

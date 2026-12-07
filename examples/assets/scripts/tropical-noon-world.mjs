@@ -1286,26 +1286,54 @@ const makeCaustics = () => {
     }
     const photons = 2;
     const P = N * photons;
+    const W = waves.length;
     const frames = new Uint8Array(N * N * CAUSTICS_FRAMES);
     const density = new Float32Array(N * N);
     const blurred = new Float32Array(N * N);
     // how far a photon is bent per unit of slope: sets how sharply the caustics focus
     const bend = 0.055;
+    // Each wave's phase is its part along u, the same in every frame, plus its part along v with
+    // the time, the same along a row: the cosine of their sum is cos u cos v - sin u sin v, from
+    // tables of each part, rather than a cosine for every wave at every photon
+    const cosU = new Float64Array(P * W);
+    const sinU = new Float64Array(P * W);
+    for (let px = 0; px < P; px++) {
+        const u = (px + 0.5) / P;
+        for (let i = 0; i < W; i++) {
+            const angle = Math.PI * 2 * waves[i].kx * u;
+            cosU[px * W + i] = Math.cos(angle);
+            sinU[px * W + i] = Math.sin(angle);
+        }
+    }
+    const rowX = new Float64Array(W * 2);
+    const rowY = new Float64Array(W * 2);
     for (let f = 0; f < CAUSTICS_FRAMES; f++) {
         const t = f / CAUSTICS_FRAMES;
         density.fill(0);
         for (let py = 0; py < P; py++) {
+            const v = (py + 0.5) / P;
+            // along this row, each wave's slope along x and y, as a cosine and a sine to be turned
+            // by its part along u
+            for (let i = 0; i < W; i++) {
+                const w = waves[i];
+                const angle = Math.PI * 2 * (w.ky * v + w.cycles * t) + w.phase;
+                const a = w.amp * Math.PI * 2;
+                const cv = Math.cos(angle) * a;
+                const sv = Math.sin(angle) * a;
+                rowX[i * 2] = w.kx * cv;
+                rowX[i * 2 + 1] = w.kx * sv;
+                rowY[i * 2] = w.ky * cv;
+                rowY[i * 2 + 1] = w.ky * sv;
+            }
             for (let px = 0; px < P; px++) {
                 const u = (px + 0.5) / P;
-                const v = (py + 0.5) / P;
                 let sx = 0;
                 let sy = 0;
-                for (let i = 0; i < waves.length; i++) {
-                    const w = waves[i];
-                    const th = Math.PI * 2 * (w.kx * u + w.ky * v + w.cycles * t) + w.phase;
-                    const c = Math.cos(th) * w.amp * Math.PI * 2;
-                    sx += w.kx * c;
-                    sy += w.ky * c;
+                for (let i = 0, j = px * W; i < W; i++, j++) {
+                    const cu = cosU[j];
+                    const su = sinU[j];
+                    sx += cu * rowX[i * 2] - su * rowX[i * 2 + 1];
+                    sy += cu * rowY[i * 2] - su * rowY[i * 2 + 1];
                 }
                 // where the photon lands, in texels, wrapping around the tile
                 const lx = (u - sx * bend) * N - 0.5;
