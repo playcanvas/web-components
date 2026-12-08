@@ -3271,3 +3271,144 @@ export const buildFarIsland = (rng, { length, width, peak, spires = 4, sharp = 1
     }
     return { positions, normals, colors, indices };
 };
+
+// ---------------------------------------------------------------------------------------------
+// Fish
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * A fish, a meter long, its nose to -z at z = -0.5 and the tip of its tail at z = 0.5, its back
+ * up: a body of oval sections, deepest a little way back from the head and narrowing to the root
+ * of the tail, the tail fin behind it, the dorsal and anal fins along its back and its belly, and
+ * a pectoral fin on each side. Each vertex's color says what it is for the fish's shaders (see
+ * fishChunks): red, 1 on a fin; green, how high up the fish it is, 0 at the belly to 1 at the
+ * back. The fins are drawn from both sides.
+ *
+ * @param {object} shape - The fish's shape, in shares of its length, or of its depth for its fins.
+ * @param {number} shape.depth - How deep its body is at its deepest.
+ * @param {number} shape.width - How wide.
+ * @param {number} shape.peak - How far back from its nose its body is deepest, a share of the body.
+ * @param {number} shape.peduncle - How deep the root of its tail is, a share of its depth.
+ * @param {number} shape.tail - How long its tail fin is.
+ * @param {number} shape.span - How tall its tail fin is, a share of its depth.
+ * @param {number} shape.fork - How deep the fork in its tail is, a share of the tail fin; 0 for
+ * a square tail.
+ * @param {number[]} shape.dorsal - Where its dorsal fin starts and ends along the body, and how
+ * tall it stands.
+ * @param {number[]} shape.anal - The same for its anal fin.
+ * @returns {Geo} The fish.
+ */
+export const buildFish = ({ depth, width, peak, peduncle, tail, span, fork, dorsal, anal }) => {
+    const geo = new Geo();
+    const nose = -0.5;
+    const root = 0.5 - tail;
+    const bodyLength = root - nose;
+    // the body's half depth and half width along it, 0 at the nose to 1 at the root of the tail:
+    // a rounded head, then a taper to the root of the tail
+    const half = (s) => {
+        if (s < peak) {
+            return Math.pow(1 - ((peak - s) / peak) ** 2, 0.5);
+        }
+        const t = (s - peak) / (1 - peak);
+        return peduncle + (1 - peduncle) * Math.pow(1 - t * t, 1.3);
+    };
+    const halfDepth = s => half(s) * depth * 0.5;
+    const halfWidth = s => half(s) * width * 0.5 * (s < peak ? 1 : 1 - 0.4 * (s - peak) / (1 - peak));
+
+    // The body, ring by ring, from a point at the nose to the root of the tail
+    const rings = [0, 0.04, 0.12, 0.24, 0.38, 0.52, 0.66, 0.8, 0.92, 1];
+    const sides = 8;
+    const first = geo.count;
+    const firstIndex = geo.indices.length;
+    for (const s of rings) {
+        const z = nose + s * bodyLength;
+        const h = Math.max(halfDepth(s), 0.002);
+        const w = Math.max(halfWidth(s), 0.002);
+        for (let k = 0; k < sides; k++) {
+            const a = (k / sides) * Math.PI * 2;
+            const up = Math.cos(a);
+            geo.vertex([Math.sin(a) * w, up * h, z], [0, 1, 0], s, 0.5 + 0.5 * up, [0, 0.5 + 0.5 * up, 0, 1]);
+        }
+    }
+    // (each ring closes on its first vertex, so the body's normals are smooth all round)
+    for (let r = 0; r < rings.length - 1; r++) {
+        for (let k = 0; k < sides; k++) {
+            const i0 = first + r * sides + k;
+            const i1 = i0 + sides;
+            const next = (k + 1) % sides - k;
+            geo.quad(i0, i1, i1 + next, i0 + next);
+        }
+    }
+    geo.smoothNormals(first, firstIndex);
+
+    // A fin: a flat shape in the fish's middle plane, or tilted out from its side, drawn from both
+    // sides; its points' heights up the fish, for its color, from their own height
+    const fin = (points, triangles, upAt) => {
+        for (const side of [1, -1]) {
+            const base = geo.count;
+            const a = sub(points[triangles[1]], points[triangles[0]]);
+            const b = sub(points[triangles[2]], points[triangles[0]]);
+            const n = scale(normalize(cross(a, b)), side);
+            for (const p of points) {
+                geo.vertex(p, n, 0, 0, [1, upAt(p), 0, 1]);
+            }
+            for (let i = 0; i < triangles.length; i += 3) {
+                if (side > 0) {
+                    geo.tri(base + triangles[i], base + triangles[i + 1], base + triangles[i + 2]);
+                } else {
+                    geo.tri(base + triangles[i], base + triangles[i + 2], base + triangles[i + 1]);
+                }
+            }
+        }
+    };
+    const heightUp = p => math.clamp(0.5 + p[1] / depth, 0, 1);
+
+    // The tail fin: two lobes, swept back from the root of the tail, the fork between them
+    const rootHalf = halfDepth(1);
+    const tip = span * depth * 0.5;
+    const notch = 0.5 - fork * tail * 0.75;
+    fin([
+        [0, rootHalf, root - 0.02],
+        [0, tip, 0.5],
+        [0, 0, notch],
+        [0, -tip, 0.5],
+        [0, -rootHalf, root - 0.02]
+    ], [0, 2, 1, 0, 4, 2, 4, 3, 2], heightUp);
+
+    // The dorsal and anal fins: strips along the back and the belly, rising out of the body
+    const strip = ([from, to, height], sign) => {
+        const steps = 5;
+        const points = [];
+        const triangles = [];
+        for (let i = 0; i <= steps; i++) {
+            const t = i / steps;
+            const s = from + (to - from) * t;
+            const z = nose + s * bodyLength;
+            const edge = halfDepth(s);
+            // rising over its first third, then lower toward its end, its rays swept back
+            const tall = height * depth * Math.sin(Math.PI * 0.5 * Math.min(t / 0.35, 1)) * (1 - 0.5 * t);
+            points.push([0, sign * edge * 0.85, z], [0, sign * (edge + tall), z + 0.03 * t]);
+            if (i > 0) {
+                const a = (i - 1) * 2;
+                triangles.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
+            }
+        }
+        fin(points, triangles, heightUp);
+    };
+    strip(dorsal, 1);
+    strip(anal, -1);
+
+    // The pectoral fins, just behind the gills, low on each side, angled back
+    const ps = 0.3;
+    const pz = nose + ps * bodyLength;
+    const py = -halfDepth(ps) * 0.25;
+    for (const side of [1, -1]) {
+        const x = side * halfWidth(ps) * 0.9;
+        fin([
+            [x, py + 0.025, pz],
+            [x + side * 0.05, py - 0.01, pz + 0.12],
+            [x, py - 0.02, pz + 0.01]
+        ], [0, 1, 2], () => 0.4);
+    }
+    return geo;
+};

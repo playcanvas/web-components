@@ -2,6 +2,7 @@ import {
     ADDRESS_CLAMP_TO_EDGE,
     BLEND_NORMAL,
     BLEND_PREMULTIPLIED,
+    BUFFER_DYNAMIC,
     BoundingBox,
     BoundingSphere,
     CULLFACE_NONE,
@@ -49,6 +50,7 @@ import {
     buildCorals,
     buildDeadwood,
     buildDriftwood,
+    buildFish,
     buildFallenFrond,
     buildJetty,
     buildFarIsland,
@@ -76,6 +78,7 @@ import {
     hullChunks,
     dryChunks,
     farIslandChunks,
+    fishChunks,
     foliageChunks,
     litChunks,
     rippleGLSL,
@@ -127,9 +130,9 @@ import {
  * The scripts behind Tropical Noon: the island of the Tropical Island showcase at one moment, a
  * clear noon, rebuilt as a place to look at rather than to play. NoonLight hands every shader the
  * light, the air and the sea, from the engine's dynamic sky; NoonTerrain raises the island and
- * the reef; NoonWater lays the sea over them; NoonReef grows the corals; NoonVegetation plants
- * the palms, the jungle and the bushes; NoonJetty and NoonBoat build the jetty and float the boat
- * moored at its head. NoonView films the island in a demo of cut shots, or hands the camera to the
+ * the reef; NoonWater lays the sea over them; NoonReef grows the corals, and NoonFish fills the
+ * reef with fish; NoonVegetation plants the palms, the jungle and the bushes; NoonJetty and
+ * NoonBoat build the jetty and float the boat moored at its head. NoonView films the island in a demo of cut shots, or hands the camera to the
  * camera controls or to NoonWalk, which walks the island with the engine's first person
  * controller; and NoonAudio plays the surf, the breeze and the birds.
  *
@@ -1209,6 +1212,36 @@ const CORAL_ZONES = {
 };
 
 /**
+ * How much of the sea floor at a point the reef covers, 0 to 1: the flats behind the reef's crest,
+ * and the shelf off the beaches either side of the jetty's cove, in the shallows; the fore reef,
+ * down its slope into the deep; both in patches; and the coral heads, all over.
+ *
+ * @param {object} island - The island.
+ * @param {number} x - World x.
+ * @param {number} z - World z.
+ * @param {number} depth - How deep the water is there.
+ * @returns {number} The cover.
+ */
+const reefCover = (() => {
+    const sea = new Float32Array(4);
+    return (island, x, z, depth) => {
+        sampleSea(island, x, z, sea);
+        const shore = sea[2];
+        const cove = Math.acos(math.clamp((x * JETTY.dirX + z * JETTY.dirZ) / Math.hypot(x, z), -1, 1));
+        const shelf = (1 - Math.exp(-((cove / 0.32) ** 2))) * math.smoothstep(14, 30, shore) * math.smoothstep(2.4, 1.6, depth);
+        const flats = Math.max(math.smoothstep(55, 85, shore) * math.smoothstep(3.2, 1.6, depth), shelf);
+        const fore = math.smoothstep(0.35, 0.7, sea[0]) * math.smoothstep(0.2, 1.2, depth) * (1 - math.smoothstep(16, 30, depth));
+        const patchy = 0.45 + 0.55 * math.smoothstep(-0.25, 0.35, fbm(x / 23, z / 23, 3));
+        let head = 0;
+        for (const b of BOMMIES) {
+            const d = Math.hypot(x - b.x, z - b.z) / b.radius;
+            if (d < 1.7) head = Math.max(head, 1 - math.smoothstep(1.1, 1.7, d));
+        }
+        return Math.max(Math.max(flats, fore) * patchy, head * 0.95);
+    };
+})();
+
+/**
  * The reef: tens of thousands of corals, sea fans, soft corals, anemones, urchins and sea stars,
  * grown on the reef's crest and flats, down its fore slope and over the coral heads in the
  * lagoon, with a few stars and urchins out on the sand. Each kind is drawn in instanced batches by
@@ -1248,7 +1281,6 @@ export class NoonReef extends Script {
         for (const kind in CORAL_KINDS) {
             colonies[kind] = [];
         }
-        const sea = new Float32Array(4);
         const normal = [0, 1, 0];
         const pickKind = (zone) => {
             const weights = CORAL_ZONES[zone];
@@ -1287,20 +1319,7 @@ export class NoonReef extends Script {
             const floor = island.heightAt(x, z);
             const depth = SEA_LEVEL - floor;
             if (depth < 0.45 || depth > 26) continue;
-            sampleSea(island, x, z, sea);
-            const shore = sea[2];
-            const cove = Math.acos(math.clamp((x * JETTY.dirX + z * JETTY.dirZ) / Math.hypot(x, z), -1, 1));
-            const shelf = (1 - Math.exp(-((cove / 0.32) ** 2))) * math.smoothstep(14, 30, shore) * math.smoothstep(2.4, 1.6, depth);
-            const flats = Math.max(math.smoothstep(55, 85, shore) * math.smoothstep(3.2, 1.6, depth), shelf);
-            const fore = math.smoothstep(0.35, 0.7, sea[0]) * math.smoothstep(0.2, 1.2, depth) * (1 - math.smoothstep(16, 30, depth));
-            const patchy = 0.45 + 0.55 * math.smoothstep(-0.25, 0.35, fbm(x / 23, z / 23, 3));
-            // the coral heads are coral all over
-            let head = 0;
-            for (const b of BOMMIES) {
-                const d = Math.hypot(x - b.x, z - b.z) / b.radius;
-                if (d < 1.7) head = Math.max(head, 1 - math.smoothstep(1.1, 1.7, d));
-            }
-            const reef = Math.max(Math.max(flats, fore) * patchy, head * 0.95);
+            const reef = reefCover(island, x, z, depth);
             let zone;
             if (rng() < reef) {
                 zone = depth < 2.2 ? 'crest' : depth < 9 ? 'slope' : 'deep';
@@ -1385,6 +1404,349 @@ export class NoonReef extends Script {
         addBatches(this.entity, meshInstances);
         for (const mi of quiet) {
             mi.castShadow = false;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The fish
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * The reef's fish, by species, all of them fish of a high volcanic island's reef in the middle of
+ * the Pacific: how long they grow, in meters; their shape (see buildFish); their colors, gamma
+ * encoded, their back, belly and fins and their markings; their pattern (see fishChunks); where
+ * their eye is, a share of their length back from the nose and its height, and how big it is;
+ * how silver their flanks, how glossy their bodies and fins, and how spotted; how iridescent
+ * their flanks and fins, and how thick the film that makes their colors, and how far that varies
+ * over them, in nanometers (see fishChunks); how often their
+ * tails beat a second and how far they sweep; how hard they head into the current when still,
+ * and how near the floor they come; and how far from the eye they are drawn, and cast shadows,
+ * the small fish nearer than the big ones and the schools.
+ */
+const FISH_SPECIES = {
+    // blue-green chromis, in clouds over the coral
+    chromis: {
+        length: [0.075, 0.1],
+        shape: { depth: 0.42, width: 0.16, peak: 0.38, peduncle: 0.22, tail: 0.22, span: 1, fork: 0.8, dorsal: [0.3, 0.85, 0.35], anal: [0.55, 0.88, 0.3] },
+        back: [0.42, 0.72, 0.7], belly: [0.7, 0.86, 0.84], fins: [0.55, 0.78, 0.78], mark: [0, 0, 0], pattern: [0, 0, 0, 0],
+        eye: [0.1, 0.06, 0.032], shine: [0.4, 0.8, 0.5, 0], sheen: [0.9, 0.4, 278, 16], swim: [5.5, 0.09], habit: [0.25, 0.35], reach: 40, shadows: 20
+    },
+    // convict tangs, grazing the flats in shoals, six thin black bars on white
+    convict: {
+        length: [0.14, 0.2],
+        shape: { depth: 0.55, width: 0.12, peak: 0.4, peduncle: 0.15, tail: 0.17, span: 1, fork: 0.25, dorsal: [0.25, 0.92, 0.2], anal: [0.45, 0.92, 0.18] },
+        back: [0.72, 0.76, 0.62], belly: [0.9, 0.91, 0.86], fins: [0.82, 0.83, 0.74], mark: [0.05, 0.05, 0.06], pattern: [1, 0.125, 0.24, 0.115],
+        eye: [0.13, 0.08, 0.028], shine: [0.15, 0.6, 0.4, 0], sheen: [0.45, 0.1, 270, 18], swim: [3.5, 0.09], habit: [0, 0.12], reach: 45, shadows: 25
+    },
+    // yellow tangs, about the coral heads
+    yellow: {
+        length: [0.15, 0.2],
+        shape: { depth: 0.62, width: 0.1, peak: 0.38, peduncle: 0.15, tail: 0.17, span: 0.9, fork: 0.05, dorsal: [0.22, 0.92, 0.35], anal: [0.42, 0.92, 0.3] },
+        back: [1, 0.7, 0.03], belly: [1, 0.76, 0.12], fins: [1, 0.68, 0.03], mark: [0, 0, 0], pattern: [0, 0, 0, 0],
+        eye: [0.14, 0.09, 0.028], shine: [0, 0.55, 0.4, 0], sheen: [0.2, 0, 195, 15], swim: [3, 0.08], habit: [0, 0.2], reach: 55, shadows: 25
+    },
+    // sergeant majors, hanging about the jetty's piles, five black bars, yellow over the back
+    sergeant: {
+        length: [0.13, 0.17],
+        shape: { depth: 0.5, width: 0.15, peak: 0.38, peduncle: 0.2, tail: 0.2, span: 0.95, fork: 0.6, dorsal: [0.25, 0.85, 0.22], anal: [0.55, 0.87, 0.22] },
+        back: [0.9, 0.78, 0.28], belly: [0.86, 0.88, 0.86], fins: [0.66, 0.68, 0.62], mark: [0.05, 0.06, 0.07], pattern: [1, 0.12, 0.375, 0.2],
+        eye: [0.11, 0.07, 0.032], shine: [0.35, 0.7, 0.4, 0], sheen: [0.5, 0.1, 270, 18], swim: [4, 0.1], habit: [0.15, 0.4], reach: 45, shadows: 25
+    },
+    // bigeye scad, in tight schools of hundreds over the sand, silver, a yellow line along them
+    scad: {
+        length: [0.18, 0.24],
+        shape: { depth: 0.26, width: 0.13, peak: 0.42, peduncle: 0.12, tail: 0.2, span: 1.1, fork: 0.95, dorsal: [0.3, 0.8, 0.2], anal: [0.55, 0.82, 0.15] },
+        back: [0.16, 0.3, 0.36], belly: [0.84, 0.86, 0.88], fins: [0.5, 0.52, 0.45], mark: [0.85, 0.74, 0.3], pattern: [2, 0.62, 0.05, 0.15],
+        eye: [0.08, 0.035, 0.04], shine: [0.85, 0.85, 0.5, 0], sheen: [0.85, 0.2, 270, 18], swim: [4.5, 0.07], habit: [0, 0.6], reach: 75, shadows: 35
+    },
+    // bluefin trevally, hunting the lagoon in small packs, silver, spotted, their fins electric blue
+    trevally: {
+        length: [0.45, 0.65],
+        shape: { depth: 0.36, width: 0.13, peak: 0.38, peduncle: 0.08, tail: 0.2, span: 1, fork: 1, dorsal: [0.32, 0.85, 0.22], anal: [0.55, 0.85, 0.18] },
+        back: [0.32, 0.4, 0.46], belly: [0.8, 0.82, 0.84], fins: [0.15, 0.45, 0.85], mark: [0, 0, 0], pattern: [0, 0, 0, 0],
+        eye: [0.08, 0.05, 0.025], shine: [0.7, 0.8, 0.5, 0.6], sheen: [0.8, 0.6, 270, 18], swim: [2.6, 0.065], habit: [0, 0.5], reach: 70, shadows: 35
+    },
+    // raccoon butterflyfish, in pairs about the coral heads, a black mask through their eyes
+    butterfly: {
+        length: [0.14, 0.18],
+        shape: { depth: 0.62, width: 0.09, peak: 0.42, peduncle: 0.18, tail: 0.15, span: 0.8, fork: 0, dorsal: [0.25, 0.92, 0.3], anal: [0.45, 0.92, 0.28] },
+        back: [1, 0.64, 0.1], belly: [1, 0.74, 0.28], fins: [1, 0.68, 0.14], mark: [0.05, 0.04, 0.05], pattern: [3, 0, 0, 0],
+        eye: [0.13, 0.08, 0.025], shine: [0, 0.55, 0.4, 0], sheen: [0.2, 0, 195, 15], swim: [3, 0.07], habit: [0, 0.2], reach: 45, shadows: 22
+    }
+};
+
+/** How many floats each fish takes in its species' instance buffer: four vec4s (see fishChunks). */
+const FISH_STRIDE = 16;
+
+/**
+ * The reef's fish, in groups that keep to their own haunts: clouds of chromis over the coral
+ * heads, with pairs of butterflyfish and shoals of yellow tangs about them; shoals of convict tangs
+ * grazing the flats; sergeant majors under the jetty; tight schools of bigeye scad over the sand;
+ * and packs of trevally roaming the lagoon. How they swim is worked out on the GPU (see
+ * fishChunks): each fish is a few numbers, set once, and the fish move without the CPU. Each
+ * species is one instanced draw of the groups near the eye, which this script picks.
+ */
+export class NoonFish extends Script {
+    static scriptName = 'noonFish';
+
+    /**
+     * The camera: the groups near it are drawn.
+     *
+     * @attribute
+     * @type {EntityType}
+     */
+    camera = null;
+
+    initialize() {
+        const island = getIsland(this.app);
+        const device = this.app.graphicsDevice;
+        const rng = random(5150);
+        const depthAt = (x, z) => SEA_LEVEL - island.heightAt(x, z);
+
+        // The groups
+        this.groups = [];
+        /**
+         * Adds a group, if its lead can roam its haunt in water deep enough for it, roaming less
+         * if not.
+         *
+         * @param {string} species - Its species.
+         * @param {number} count - How many fish.
+         * @param {object} ways - How it swims: the middle of its haunt, x and z; how far its lead
+         * roams; how fast; how high above the floor and how far under the surface at least it
+         * keeps; whether its fish keep their places in its own frame, as a school's do; how far
+         * they spread about it, across, up and along; how far behind its lead the last of them
+         * follows, in seconds; and how far and how fast each strays from its place.
+         */
+        const addGroup = (species, count, { x, z, roam, speed, height, top = 0.35, school = false, spread, lag = 0, stray, strayRate }) => {
+            // water enough that its fish keep under the surface and still clear the floor (those
+            // that swim high just come up under the surface over the shallows)
+            const need = top + Math.min(height, 0.6);
+            const reach = Math.max(spread[0], spread[2]) + stray;
+            for (let tries = 0; tries < 4; tries++, roam *= 0.6) {
+                // the lead's loop, sampled round, and the water about each point of it
+                let ok = true;
+                for (let k = 0; k < 160 && ok; k++) {
+                    const u = k * 0.47;
+                    const lx = x + roam * 0.74 * (Math.sin(u) + 0.35 * Math.sin(2.3 * u + 1.7));
+                    const lz = z + roam * 0.74 * (Math.cos(0.83 * u) + 0.35 * Math.cos(1.9 * u + 0.4));
+                    ok = depthAt(lx, lz) > need && depthAt(lx + reach, lz) > need * 0.6 && depthAt(lx - reach, lz) > need * 0.6 &&
+                        depthAt(lx, lz + reach) > need * 0.6 && depthAt(lx, lz - reach) > need * 0.6;
+                }
+                if (!ok) continue;
+                const info = FISH_SPECIES[species];
+                const data = new Float32Array(count * FISH_STRIDE);
+                const clock = rng() * 100;
+                for (let i = 0; i < count; i++) {
+                    const o = i * FISH_STRIDE;
+                    // a place in the group: spread through an oval about its middle, and for a
+                    // school, back along the lead's way by how far behind it the fish follows
+                    let px;
+                    let pz;
+                    do {
+                        px = rng() * 2 - 1;
+                        pz = rng() * 2 - 1;
+                    } while (px * px + pz * pz > 1);
+                    data.set([x, roam, z, clock], o);
+                    data.set([speed, height, top, school ? 1 : 0], o + 4);
+                    data.set([px * spread[0], (rng() * 2 - 1) * spread[1], pz * spread[2], rng() * lag], o + 8);
+                    const size = info.length[0] + rng() * (info.length[1] - info.length[0]);
+                    data.set([size, stray * (0.6 + rng() * 0.8), strayRate * (0.7 + rng() * 0.6), rng() * 60], o + 12);
+                }
+                this.groups.push({ species, count, data, x, z, radius: roam + reach + (school ? lag * speed : 0), near: false });
+                return;
+            }
+        };
+
+        // About the coral heads: chromis over the coral in clouds of their own, here and there
+        // on each head, butterflyfish in pairs, and yellow tangs
+        for (const b of BOMMIES) {
+            const clouds = 3 + Math.floor(b.radius / 3);
+            for (let i = 0; i < clouds; i++) {
+                const a = rng() * Math.PI * 2;
+                const d = Math.sqrt(rng()) * b.radius;
+                addGroup('chromis', 15 + Math.floor(rng() * 16), {
+                    x: b.x + Math.cos(a) * d, z: b.z + Math.sin(a) * d, roam: 0.3, speed: 0.05,
+                    height: 1.1, top: 0.25, spread: [0.7, 0.25, 0.7], stray: 0.25, strayRate: 0.8
+                });
+            }
+            // (the head by the jetty has every kind, for the view from it)
+            const jetty = b === BOMMIES[BOMMIES.length - 1];
+            if (jetty || rng() < 0.75) {
+                addGroup('butterfly', 2, {
+                    x: b.x, z: b.z, roam: b.radius * 1.1, speed: 0.15, height: 0.6, top: 0.3,
+                    school: true, spread: [0.35, 0.1, 0.2], lag: 0.8, stray: 0.15, strayRate: 0.5
+                });
+            }
+            if (jetty || rng() < 0.5) {
+                addGroup('yellow', 8 + Math.floor(rng() * 9), {
+                    x: b.x, z: b.z, roam: b.radius * (jetty ? 0.8 : 1.3), speed: 0.22, height: 0.5, top: 0.3,
+                    spread: [1.2, 0.3, 1.2], lag: 2, stray: 0.4, strayRate: 0.45
+                });
+            }
+        }
+
+        // Convict tangs on the flats, where the coral grows in the shallows, and two shoals beside
+        // the jetty, in view of it
+        const flats = (count) => {
+            for (let n = 0, tries = 0; n < count && tries < 4000; tries++) {
+                const angle = rng() * Math.PI * 2;
+                const r = shoreRadius(angle) + 15 + rng() * 200;
+                const x = Math.cos(angle) * r;
+                const z = Math.sin(angle) * r;
+                const depth = depthAt(x, z);
+                if (depth > 0.9 && depth < 2.6 && reefCover(island, x, z, depth) > 0.5) {
+                    addGroup('convict', 20 + Math.floor(rng() * 20), {
+                        x, z, roam: 10 + rng() * 6, speed: 0.3, height: 0.3, top: 0.3,
+                        spread: [1.6, 0.25, 1.6], lag: 2, stray: 0.4, strayRate: 0.5
+                    });
+                    n++;
+                }
+            }
+        };
+        flats(14);
+        for (const [along, across, count] of [[34, -14, 32], [38, -7, 40]]) {
+            const [x, z] = onJetty(along, across);
+            addGroup('convict', count, {
+                x, z, roam: 6, speed: 0.3, height: 0.3, top: 0.3,
+                spread: [1.6, 0.25, 1.6], lag: 2, stray: 0.4, strayRate: 0.5
+            });
+        }
+
+        // Sergeant majors in the jetty's shade, about its piles
+        for (const along of [30, 44, 58]) {
+            const [x, z] = onJetty(along, 0);
+            addGroup('sergeant', 25 + Math.floor(rng() * 15), {
+                x, z, roam: 4, speed: 0.12, height: 0.8, top: 0.4,
+                spread: [1.8, 0.45, 1.8], lag: 2, stray: 0.4, strayRate: 0.5
+            });
+        }
+
+        // Bigeye scad schooling off the jetty's head, and out in the lagoon
+        const schools = [onJetty(JETTY.length + 8, -12)];
+        for (let tries = 0; schools.length < 3 && tries < 2000; tries++) {
+            const angle = rng() * Math.PI * 2;
+            const r = shoreRadius(angle) + 40 + rng() * 180;
+            const x = Math.cos(angle) * r;
+            const z = Math.sin(angle) * r;
+            if (depthAt(x, z) > 4) schools.push([x, z]);
+        }
+        for (const [x, z] of schools) {
+            addGroup('scad', 140 + Math.floor(rng() * 80), {
+                x, z, roam: 14, speed: 0.55, height: 1.1, top: 0.5, school: true,
+                spread: [1.3, 0.5, 0.3], lag: 5, stray: 0.12, strayRate: 0.8
+            });
+        }
+
+        // Trevally hunting the lagoon, one pack off the jetty
+        const packs = [onJetty(JETTY.length - 10, 16)];
+        for (let tries = 0; packs.length < 5 && tries < 2000; tries++) {
+            const angle = rng() * Math.PI * 2;
+            const r = shoreRadius(angle) + 30 + rng() * 200;
+            const x = Math.cos(angle) * r;
+            const z = Math.sin(angle) * r;
+            const depth = depthAt(x, z);
+            if (depth > 2 && depth < 8) packs.push([x, z]);
+        }
+        for (const [x, z] of packs) {
+            addGroup('trevally', 3 + Math.floor(rng() * 4), {
+                x, z, roam: 30, speed: 1.1, height: 0.8, top: 0.4, school: true,
+                spread: [1.8, 0.5, 0.8], lag: 2.5, stray: 0.4, strayRate: 0.5
+            });
+        }
+
+        // One draw a species, of whichever of its groups are near the eye
+        // (iridescent: the film's own strength and thickness are the fish's, see fishChunks; it is
+        // guanine, the platelets in their skin)
+        const material = islandMaterial({
+            name: 'fish', diffuseVertexColor: true, vertexColorGamma: false,
+            useIridescence: true, iridescence: 1, iridescenceRefractionIndex: 1.83
+        }, fishChunks());
+        material.setAttribute('fishHaunt', SEMANTIC_ATTR11);
+        material.setAttribute('fishWays', SEMANTIC_ATTR12);
+        material.setAttribute('fishPlace', SEMANTIC_ATTR13);
+        material.setAttribute('fishOwn', SEMANTIC_ATTR14);
+        material.update();
+        const format = new VertexFormat(device, [
+            { semantic: SEMANTIC_ATTR11, components: 4, type: TYPE_FLOAT32 },
+            { semantic: SEMANTIC_ATTR12, components: 4, type: TYPE_FLOAT32 },
+            { semantic: SEMANTIC_ATTR13, components: 4, type: TYPE_FLOAT32 },
+            { semantic: SEMANTIC_ATTR14, components: 4, type: TYPE_FLOAT32 }
+        ]);
+        const color = c => linear(new Color(...c), 1, [0, 0, 0]);
+        this.species = [];
+        for (const name in FISH_SPECIES) {
+            const info = FISH_SPECIES[name];
+            const groups = this.groups.filter(g => g.species === name);
+            const total = groups.reduce((n, g) => n + g.count, 0);
+            if (!total) continue;
+            const vb = new VertexBuffer(device, format, total, { usage: BUFFER_DYNAMIC });
+            const mi = new MeshInstance(buildMesh(device, buildFish(info.shape)), material);
+            mi.setInstancing(vb, true);
+            mi.instancingCount = 0;
+            mi.visible = false;
+            mi.setParameter('fishBack', color(info.back));
+            mi.setParameter('fishBelly', color(info.belly));
+            mi.setParameter('fishFins', color(info.fins));
+            mi.setParameter('fishMark', color(info.mark));
+            mi.setParameter('fishPattern', info.pattern);
+            mi.setParameter('fishEye', [...info.eye, 0]);
+            mi.setParameter('fishShine', info.shine);
+            mi.setParameter('fishSheen', info.sheen);
+            mi.setParameter('fishSwim', [...info.swim, info.reach, info.shadows]);
+            mi.setParameter('fishHabit', [...info.habit, 0, 0]);
+            this.species.push({ info, groups, vb, mi, data: new Float32Array(total * FISH_STRIDE), aabb: new BoundingBox() });
+        }
+        this.entity.addComponent('render', { meshInstances: this.species.map(s => s.mi), castShadows: true, receiveShadows: true });
+    }
+
+    postUpdate() {
+        // (after the camera has moved, so a cut in the demo finds its fish in the same frame)
+        const eye = this.camera.getPosition();
+        for (const species of this.species) {
+            // a group is near while any of it is within reach, and stays so until 10 m beyond,
+            // so one on the edge is not packed in and out as the eye moves about
+            let changed = false;
+            for (const g of species.groups) {
+                const d = Math.hypot(g.x - eye.x, g.z - eye.z) - g.radius;
+                const near = d < species.info.reach + (g.near ? 10 : 0);
+                if (near !== g.near) {
+                    g.near = near;
+                    changed = true;
+                }
+            }
+            if (changed) {
+                this._pack(species);
+            }
+        }
+    }
+
+    /**
+     * Packs the groups of a species that are near the eye into its instance buffer, and bounds them.
+     *
+     * @param {object} species - The species.
+     * @private
+     */
+    _pack(species) {
+        const { data, aabb, mi } = species;
+        let n = 0;
+        const min = new Vec3(Infinity, -30, Infinity);
+        const max = new Vec3(-Infinity, SEA_LEVEL, -Infinity);
+        for (const g of species.groups) {
+            if (!g.near) continue;
+            data.set(g.data, n * FISH_STRIDE);
+            n += g.count;
+            min.x = Math.min(min.x, g.x - g.radius);
+            min.z = Math.min(min.z, g.z - g.radius);
+            max.x = Math.max(max.x, g.x + g.radius);
+            max.z = Math.max(max.z, g.z + g.radius);
+        }
+        species.vb.setData(data.buffer);
+        mi.instancingCount = n;
+        mi.visible = n > 0;
+        if (n > 0) {
+            aabb.setMinMax(min, max);
+            mi.setCustomAabb(aabb);
         }
     }
 }
