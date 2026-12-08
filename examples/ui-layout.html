@@ -25,7 +25,7 @@
                  Both frames carry a border, so both can be nine-sliced: the panel's is its 10px
                  rounded corner, and the button's bottom border is the 10px bevel that would
                  otherwise squash when the control row stretches it. -->
-            <pc-asset id="ui-sheet" type="textureatlas" src="assets/textures/ui-spritesheet.png" min-filter="linear-mip-linear" mag-filter="linear" anisotropy="1" mipmaps srgb data='{"rgbm":false,"frames":{"0":{"name":"blue_button","border":[8,10,8,7],"rect":[1,150,190,45],"pivot":[0.5,0.5]},"3":{"name":"grey_panel","border":[10,10,10,10],"rect":[41,1,100,100],"pivot":[0.5,0.5]}}}'></pc-asset>
+            <pc-asset id="ui-sheet" type="textureatlas" src="assets/textures/ui-spritesheet.webp" min-filter="linear-mip-linear" mag-filter="linear" anisotropy="1" mipmaps srgb data='{"rgbm":false,"frames":{"0":{"name":"blue_button","border":[8,10,8,7],"rect":[1,150,190,45],"pivot":[0.5,0.5]},"3":{"name":"grey_panel","border":[10,10,10,10],"rect":[41,1,100,100],"pivot":[0.5,0.5]}}}'></pc-asset>
             <!-- Sprites. pixels-per-unit="1" keeps one atlas pixel to one screen unit, so a
                  sliced border stays the size the atlas declares at any element size. -->
             <pc-asset id="panel-sprite" type="sprite" atlas="ui-sheet" frame-keys="3" pixels-per-unit="1" render-mode="sliced"></pc-asset>
