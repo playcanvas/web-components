@@ -79,6 +79,22 @@ const toTextureJson = (name: string) => name.replace(/-/g, '_');
 type TextureOptionProperty =
     'addressU' | 'addressV' | 'anisotropy' | 'flipY' | 'magFilter' | 'minFilter' | 'mipmaps' | 'srgb';
 
+// The packed HDR encodings a texture's pixels can hold, decoded by the engine when it samples them
+const textureEncodings = ['rgbe', 'rgbp'];
+
+// What a texture holding a packed encoding needs, in the engine texture JSON - the settings the
+// engine's own .hdr parser applies. Filtering or mipmapping averages the encoded bytes, which does
+// not average the colors they decode to; the data is not gamma-encoded color; and clamping V keeps
+// an equirect's poles from bleeding into each other. Applied only where neither an attribute nor
+// the data JSON says otherwise.
+const encodingDefaults: Record<string, string | boolean> = {
+    addressv: 'clamp',
+    magfilter: 'nearest',
+    minfilter: 'nearest',
+    mipmaps: false,
+    srgb: false
+};
+
 // Engine Texture constructor defaults, restored on a loaded texture when a texture option
 // attribute is removed.
 const textureOptionDefaults: Record<TextureOptionProperty, number | boolean> = {
@@ -99,6 +115,7 @@ const typeScopedAttributes: [attributes: string[], types: string[]][] = [
         ['address-u', 'address-v', 'anisotropy', 'flip-y', 'mag-filter', 'min-filter', 'mipmaps', 'srgb'],
         ['texture', 'textureatlas']
     ],
+    [['encoding'], ['texture']],
     [['atlas', 'frame-keys', 'pixels-per-unit', 'render-mode'], ['sprite']]
 ];
 
@@ -157,6 +174,9 @@ meshoptInitialize({ decoder: MeshoptDecoder });
  * overrides the matching key in the `data` JSON; options left unset write nothing, leaving the
  * engine's per-format defaults in force.
  *
+ * A `texture` asset whose pixels hold packed HDR data, such as RGBE stored in a lossless WebP,
+ * declares it with `encoding`. The `.hdr` format says so itself and needs no attribute.
+ *
  * Apart from `lazy` and the texture options, these attributes are read once when the asset is
  * created, so changing them later has no effect.
  *
@@ -168,6 +188,9 @@ meshoptInitialize({ decoder: MeshoptDecoder });
  * @attribute {string} src - The URL of the asset to load.
  * @attribute {string} type - The asset type. Inferred from the `src` file extension when omitted.
  * @attribute {string} data - Additional asset data, as a JSON object.
+ * @attribute {'rgbe' | 'rgbp'} encoding - For a `texture` asset, the packed HDR encoding its
+ * pixels hold. Also sets the sampling the encoding needs - nearest filtering, no mipmaps, no
+ * `srgb` and a clamped `address-v` - wherever no texture option or `data` key sets it.
  * @attribute {string} atlas - For a `sprite` asset, the `id` of the texture atlas asset it uses.
  * The atlas must be declared before the sprite.
  * @attribute {string} frame-keys - For a `sprite` asset, the atlas frame keys it uses, separated
@@ -373,6 +396,12 @@ class AssetElement extends AsyncElement {
             if (this._srgb !== null) {
                 data.srgb = this._srgb;
             }
+
+            // After the options, which it must not override
+            const encoding = this.getAttribute('encoding');
+            if (type === 'texture' && encoding !== null) {
+                this._applyEncoding(data, encoding);
+            }
         }
 
         if (type === 'sprite') {
@@ -414,6 +443,43 @@ class AssetElement extends AsyncElement {
         }
 
         return data;
+    }
+
+    /**
+     * Writes a packed encoding into texture asset data: the engine's `type` key, and the sampling
+     * the encoding needs for any setting the data does not already hold. An explicit setting is
+     * kept, with a warning when it would break the decode.
+     * @param data - The texture asset data, with the texture options already applied.
+     * @param value - The `encoding` attribute value.
+     */
+    private _applyEncoding(data: Record<string, any>, value: string) {
+        // An unrecognized value writes nothing: falling back to either encoding would decode
+        // ordinary color as packed HDR
+        if (!textureEncodings.includes(value)) {
+            console.warn(
+                `Invalid value '${value}' for attribute 'encoding'. Valid values: ${textureEncodings.join(', ')}. Ignoring it.`
+            );
+            return;
+        }
+
+        data.type = value;
+
+        const conflicts: string[] = [];
+        for (const [key, required] of Object.entries(encodingDefaults)) {
+            if (!Object.prototype.hasOwnProperty.call(data, key)) {
+                data[key] = required;
+            } else if (key !== 'addressv' && data[key] !== required) {
+                // The address mode is a default only - any mode decodes correctly
+                conflicts.push(key);
+            }
+        }
+
+        if (conflicts.length > 0) {
+            const id = this.getAttribute('id') || this.getAttribute('src');
+            console.warn(
+                `pc-asset '${id}' uses encoding '${value}', which needs nearest filtering, no mipmaps and no srgb - these settings will corrupt the decoded colors: ${conflicts.join(', ')}`
+            );
+        }
     }
 
     /**

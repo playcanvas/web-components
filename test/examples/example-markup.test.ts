@@ -36,7 +36,7 @@ const GLOBAL_ATTRIBUTES = new Set(['class', 'hidden', 'id', 'slot', 'style', 'ti
  * observed instead.
  */
 const READ_ONCE_ATTRIBUTES: Record<string, string[]> = {
-    'pc-asset': ['atlas', 'data', 'frame-keys', 'pixels-per-unit', 'render-mode', 'src', 'type'],
+    'pc-asset': ['atlas', 'data', 'encoding', 'frame-keys', 'pixels-per-unit', 'render-mode', 'src', 'type'],
     'pc-wasm': ['fallback', 'glue', 'name', 'wasm']
 };
 
