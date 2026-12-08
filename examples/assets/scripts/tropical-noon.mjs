@@ -67,7 +67,8 @@ import {
     paintFrond,
     paintLeaves,
     paintWood,
-    paintWrack
+    paintWrack,
+    whiteTexture
 } from './tropical-noon-meshes.mjs';
 import {
     barkChunks,
@@ -76,16 +77,15 @@ import {
     RING_STEP,
     coralChunks,
     hullChunks,
-    dryChunks,
     farIslandChunks,
     fishChunks,
     foliageChunks,
     litChunks,
+    propChunks,
     rippleGLSL,
     rootChunks,
     sprayFragmentGLSL,
     sprayVertexGLSL,
-    strandChunks,
     terrainChunks,
     waterFragmentGLSL,
     waterVertexGLSL
@@ -1350,8 +1350,10 @@ export class NoonReef extends Script {
             grown++;
         }
 
-        // Each kind in batches by squares of the reef
+        // Each kind in batches by squares of the reef; all but the fans share their shaders, as
+        // what differs between the kinds are uniforms (see coralChunks)
         const sways = { fan: [1.1, 0.12, 0.3], soft: [1.0, 0.1, 0.6], anemone: [0.35, 0.05, 1] };
+        const chunks = { plain: coralChunks(false, CORAL_DETAIL), textured: coralChunks(true, CORAL_DETAIL) };
         const meshInstances = [];
         const quiet = [];
         for (const kind in colonies) {
@@ -1359,7 +1361,6 @@ export class NoonReef extends Script {
             if (!list.length) continue;
             const textured = kind === 'fan';
             const reach = CORAL_KINDS[kind].reach ?? CORAL_REACH;
-            const sway = kind in sways;
             // the big colonies throw shade on the sand; the small ones' shadows are not worth drawing
             const casts = ['table', 'boulder', 'brain'].includes(kind);
             // (the ao map switches ambient occlusion on, for the shade low among the colonies)
@@ -1376,14 +1377,16 @@ export class NoonReef extends Script {
                     alphaToCoverage: true,
                     cull: CULLFACE_NONE
                 } : {})
-            }, coralChunks(sway, textured, CORAL_KINDS[kind].relief ?? 0, reach, CORAL_DETAIL, casts ? CORAL_SHADOWS : reach));
+            }, textured ? chunks.textured : chunks.plain);
             // a material with an attribute of its own maps the instance's matrix itself
             material.setAttribute('instance_line1', SEMANTIC_ATTR11);
             material.setAttribute('instance_line2', SEMANTIC_ATTR12);
             material.setAttribute('instance_line3', SEMANTIC_ATTR14);
             material.setAttribute('instance_line4', SEMANTIC_ATTR15);
             material.setAttribute('instance_color', SEMANTIC_ATTR13);
-            if (sway) material.setParameter('swayParams', sways[kind]);
+            material.setParameter('swayParams', sways[kind] ?? [1, 0, 0]);
+            material.setParameter('coralReach', [reach, casts ? CORAL_SHADOWS : reach]);
+            material.setParameter('coralRelief', CORAL_KINDS[kind].relief ?? 0);
             material.setParameter('coralDetailSide', 0);
             material.update();
 
@@ -2071,6 +2074,7 @@ export class NoonVegetation extends Script {
                 gloss
             }, foliageChunks);
             m.setParameter('swayParams', [height, sway, flutter, fade]);
+            m.setParameter('litAsLeaves', 1);
             return m;
         };
 
@@ -2422,6 +2426,7 @@ export class NoonVegetation extends Script {
         }
         const tuftMaterial = islandMaterial({ name: 'grass-tufts', diffuseVertexColor: true, cull: CULLFACE_NONE, gloss: 0.3, aoMap: shade }, foliageChunks);
         tuftMaterial.setParameter('swayParams', [0.6, 0.12, 1, TUFT_FADE]);
+        tuftMaterial.setParameter('litAsLeaves', 1);
         tuftKinds.forEach((kind, i) => {
             meshInstances.push(...instanceBatches(device, make(kind), tuftMaterial, tuftPlacements[i], { cell: 30, farthest: TUFT_FADE }));
         });
@@ -2616,20 +2621,26 @@ export class NoonStrand extends Script {
             m.setParameter('swayParams', [1, 0, 0, fade]);
             return m;
         };
-        const tangled = (map, name, fade) => material(name, {
-            diffuseMap: map,
-            opacityMap: map,
-            opacityMapChannel: 'a',
-            alphaTest: 0.45,
-            alphaToCoverage: true,
-            cull: CULLFACE_NONE,
-            gloss: 0.15
-        }, strandChunks, fade);
+        // (the wrack and the fallen fronds share the leaves' shaders, lit as the ground is; the
+        // coconuts and the fallen stalks, the bark's, with a plain white texture)
+        const tangled = (map, name, fade) => {
+            const m = material(name, {
+                diffuseMap: map,
+                opacityMap: map,
+                opacityMapChannel: 'a',
+                alphaTest: 0.45,
+                alphaToCoverage: true,
+                cull: CULLFACE_NONE,
+                gloss: 0.15
+            }, foliageChunks, fade);
+            m.setParameter('litAsLeaves', 0);
+            return m;
+        };
         const wrackMaterial = tangled(canvasTexture(device, paintWrack(), 'wrack', true, false), 'wrack', WRACK_FADE);
         const frondMaterial = tangled(canvasTexture(device, paintFrond(true), 'fallen-frond', true, false), 'fallen-fronds', FALLEN_FADE);
         const driftMaterial = material('driftwood', { diffuseMap: canvasTexture(device, paintDriftwood(), 'driftwood'), gloss: 0.2 }, barkChunks, DRIFTWOOD_FADE);
-        const nutMaterial = material('coconuts', { gloss: 0.25 }, barkChunks, NUT_FADE);
-        const stalkMaterial = material('fallen-stalks', { gloss: 0.2 }, barkChunks, FALLEN_FADE);
+        const nutMaterial = material('coconuts', { diffuseMap: whiteTexture(device), gloss: 0.25 }, barkChunks, NUT_FADE);
+        const stalkMaterial = material('fallen-stalks', { diffuseMap: whiteTexture(device), gloss: 0.2 }, barkChunks, FALLEN_FADE);
 
         const meshInstances = [];
         // in patches of the beach, the sparser things in larger ones
@@ -2666,6 +2677,23 @@ export class NoonStrand extends Script {
 const BAKED_OCCLUSION = { aoVertexColor: true, aoVertexColorChannel: 'a' };
 
 /**
+ * Makes a material for the jetty or the boat. They all share their shaders: each takes its
+ * colors from its vertices, times its texture, a plain white one if it has none, with its shade
+ * baked into its vertices' alpha, and whether it stays dry below sea level is a uniform (see
+ * propChunks).
+ *
+ * @param {import('playcanvas').GraphicsDevice} device - The device.
+ * @param {object} options - Material properties to set.
+ * @param {boolean} [dry] - Whether it stays dry below sea level, inside the boat's hull.
+ * @returns {StandardMaterial} The material.
+ */
+const propMaterial = (device, options, dry = false) => {
+    const material = islandMaterial({ diffuseMap: whiteTexture(device), diffuseVertexColor: true, ...BAKED_OCCLUSION, ...options }, propChunks);
+    material.setParameter('propDry', dry ? 1 : 0);
+    return material;
+};
+
+/**
  * The jetty: timber piles and a plank deck running from the beach out into the lagoon, with a
  * lantern post or two.
  */
@@ -2682,15 +2710,10 @@ export class NoonJetty extends Script {
         for (const [x, z, radius] of piles) {
             addContact(island, x, z, radius, 0.45, 0.4);
         }
-        const woodMaterial = islandMaterial({
-            name: 'jetty-wood',
-            diffuseMap: canvasTexture(device, paintWood(), 'jetty-wood'),
-            diffuseVertexColor: true,
-            ...BAKED_OCCLUSION,
-            gloss: 0.32
-        });
-        const metalMaterial = islandMaterial({ name: 'jetty-metal', diffuseVertexColor: true, ...BAKED_OCCLUSION, metalness: 0.7, gloss: 0.55 });
-        const glassMaterial = islandMaterial({ name: 'jetty-glass', diffuse: new Color(0.1, 0.08, 0.05), gloss: 0.8 });
+        const woodMaterial = propMaterial(device, { name: 'jetty-wood', diffuseMap: canvasTexture(device, paintWood(), 'jetty-wood'), gloss: 0.32 });
+        const metalMaterial = propMaterial(device, { name: 'jetty-metal', metalness: 0.7, gloss: 0.55 });
+        // (the glass's vertices are white, its alpha unshaded: its color is its own)
+        const glassMaterial = propMaterial(device, { name: 'jetty-glass', diffuse: new Color(0.1, 0.08, 0.05), gloss: 0.8 });
         const instance = (geo, material, shadows = true) => {
             const mi = new MeshInstance(buildMesh(device, geo), material);
             mi.castShadow = shadows;
@@ -2736,18 +2759,12 @@ export class NoonBoat extends Script {
         bakeOcclusion([skin, paint, inside, wood, bracket], { reach: 1.1, rays: 32, occluders: [tilted] });
         bakeOcclusion([tilted], { reach: 0.35, rays: 32, occluders: [skin, paint, wood, bracket] });
         const skinMaterial = islandMaterial({ name: 'boat-skin', ...BAKED_OCCLUSION, gloss: 0.72 }, hullChunks(BOAT));
-        const paintMaterial = islandMaterial({ name: 'boat-paint', diffuseVertexColor: true, ...BAKED_OCCLUSION, gloss: 0.72 });
+        const paintMaterial = propMaterial(device, { name: 'boat-paint', gloss: 0.72 });
         // the outboard's cowls are semi-gloss; its casts and its lower parts duller
-        const motorMaterial = islandMaterial({ name: 'boat-motor', diffuseVertexColor: true, ...BAKED_OCCLUSION, gloss: 0.62 });
+        const motorMaterial = propMaterial(device, { name: 'boat-motor', gloss: 0.62 });
         // the inside of the hull, and the woodwork in it, dip below the waterline but stay dry
-        const insideMaterial = islandMaterial({ name: 'boat-inside', diffuseVertexColor: true, ...BAKED_OCCLUSION, gloss: 0.72 }, dryChunks);
-        const woodMaterial = islandMaterial({
-            name: 'boat-wood',
-            diffuseMap: canvasTexture(device, paintWood(), 'boat-wood'),
-            diffuseVertexColor: true,
-            ...BAKED_OCCLUSION,
-            gloss: 0.6
-        }, dryChunks);
+        const insideMaterial = propMaterial(device, { name: 'boat-inside', gloss: 0.72 }, true);
+        const woodMaterial = propMaterial(device, { name: 'boat-wood', diffuseMap: canvasTexture(device, paintWood(), 'boat-wood'), gloss: 0.6 }, true);
         const make = (geo, material) => new MeshInstance(buildMesh(device, geo), material);
 
         this.hull = new Entity('hull');

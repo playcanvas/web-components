@@ -575,6 +575,35 @@ export const canvasTexture = (device, canvas, name, srgb = true, repeat = true) 
     return texture;
 };
 
+const _whites = new WeakMap();
+
+/**
+ * A plain white texture, for a material that takes its colors from its vertices alone, so it can
+ * share its shaders with materials that have a texture of their own: the engine builds a program
+ * for each set of textures a material has, its shadows' included.
+ *
+ * @param {import('playcanvas').GraphicsDevice} device - The device.
+ * @returns {Texture} The texture, one for the device.
+ */
+export const whiteTexture = (device) => {
+    let texture = _whites.get(device);
+    if (!texture) {
+        texture = new Texture(device, {
+            name: 'white',
+            width: 1,
+            height: 1,
+            format: PIXELFORMAT_SRGBA8,
+            mipmaps: false,
+            minFilter: FILTER_LINEAR,
+            magFilter: FILTER_LINEAR
+        });
+        texture.lock().fill(255);
+        texture.unlock();
+        _whites.set(device, texture);
+    }
+    return texture;
+};
+
 /**
  * A canvas of a given size, and its context.
  *

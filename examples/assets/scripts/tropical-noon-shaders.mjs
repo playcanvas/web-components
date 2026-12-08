@@ -887,9 +887,9 @@ const occlusionGLSL = /* glsl */ `
  * ground's light bounced up onto it (islandGroundBounce), and for leaves, the sunlight that has
  * passed through the leaves above and bounced between them, green-gold, lighting the shaded
  * leaves inside a crown far more than the sky alone does; without it a crown goes black inside,
- * and a jungle with it (islandLeafFill is the sun's light times the fraction that gets through).
- * Both take the surface's own color, and as much of the canopy's and its own shade as the sky's
- * light does (dAo, see occlusionGLSL).
+ * and a jungle with it (islandLeafFill is the sun's light times the fraction that gets through;
+ * what lies on the beach takes none, see foliageChunks). Both take the surface's own color, and
+ * as much of the canopy's and its own shade as the sky's light does (dAo, see occlusionGLSL).
  *
  * @param {boolean} [leaves] - Whether it is for leaves.
  * @returns {string} The chunk.
@@ -899,7 +899,7 @@ const bounceGLSL = (leaves = false) => /* glsl */ `
 
     void getEmission() {
         #ifdef FORWARD_PASS
-            vec3 light = islandGroundBounce(vPositionW, dNormalW)${leaves ? ' + islandLeafFill' : ''};
+            vec3 light = islandGroundBounce(vPositionW, dNormalW)${leaves ? ' + islandLeafFill * litAsLeaves' : ''};
             #ifdef STD_AO
                 light *= dAo;
             #endif
@@ -909,33 +909,6 @@ const bounceGLSL = (leaves = false) => /* glsl */ `
         #endif
     }
 `;
-
-/**
- * Chunk overrides for a surface below sea level that stays dry, inside the boat's hull: it takes
- * the air between it and the eye as if it lay at the surface, with none of the sea's dimming,
- * glow, caustics or bend.
- */
-export const dryChunks = {
-    litUserMainEndVS: '',
-    fogPS: /* glsl */ `
-        float dBlendModeFogFactor = 1.0;
-
-        #ifdef VERTEXSHADER
-            vec3 addFog(vec3 color, float depth) {
-                return color;
-            }
-        #else
-            vec3 addFog(vec3 color) {
-                return islandMedium(color, vec3(vPositionW.x, max(vPositionW.y, islandWater.x), vPositionW.z));
-            }
-        #endif
-    `,
-    lightDiffuseLambertPS: /* glsl */ `
-        float getLightDiffuse(vec3 worldNormal, vec3 viewDir, vec3 lightDirNorm) {
-            return max(dot(worldNormal, -lightDirNorm), 0.0);
-        }
-    `
-};
 
 /**
  * The air before the far islands, 15 to 25 km out. The sky's haze thins over 250 m of height,
@@ -989,6 +962,51 @@ export const litChunks = (declarations = '', { vertexDeclarations = '', vertexEn
     aoPS: occlusionGLSL,
     emissivePS: bounceGLSL()
 });
+
+/** Whether a surface of the jetty or the boat stays dry below sea level: 1 if so, else 0. */
+const propDryGLSL = /* glsl */ `
+    uniform float propDry;
+`;
+
+/**
+ * Chunk overrides for the jetty and the boat. A surface below sea level that stays dry, inside the
+ * boat's hull, takes the air between it and the eye as if it lay at the surface, with none of the
+ * sea's dimming, glow, caustics or bend. Whether a surface does is a uniform, propDry, which every
+ * material that takes these sets, rather than chunks of its own, so the dry and the wet surfaces
+ * share their shaders.
+ */
+export const propChunks = {
+    ...litChunks(propDryGLSL, {
+        bends: false,
+        vertexDeclarations: propDryGLSL,
+        vertexEnd: /* glsl */ `
+            #ifdef FORWARD_PASS
+                gl_Position.xy += islandBent(vPositionW) * 2.0 * gl_Position.w * (1.0 - propDry);
+            #endif
+        `
+    }),
+    fogPS: /* glsl */ `
+        float dBlendModeFogFactor = 1.0;
+
+        #ifdef VERTEXSHADER
+            vec3 addFog(vec3 color, float depth) {
+                return color;
+            }
+        #else
+            vec3 addFog(vec3 color) {
+                vec3 p = vPositionW;
+                if (propDry > 0.5) p.y = max(p.y, islandWater.x);
+                return islandMedium(color, p);
+            }
+        #endif
+    `,
+    lightDiffuseLambertPS: /* glsl */ `
+        float getLightDiffuse(vec3 worldNormal, vec3 viewDir, vec3 lightDirNorm) {
+            float diffuse = max(dot(worldNormal, -lightDirNorm), 0.0);
+            return propDry > 0.5 ? diffuse : diffuse * islandCaustic(vPositionW);
+        }
+    `
+};
 
 // ---------------------------------------------------------------------------------------------
 // The swash's foam
@@ -2274,11 +2292,13 @@ const swayGLSL = /* glsl */ `
 
 /**
  * Leaves: lit softly all round, as a crown of leaves is, and glowing where the sun shines through
- * them toward the eye.
+ * them toward the eye. What lies on the beach (litAsLeaves 0, see foliageChunks) is lit as the
+ * ground is, with the caustics.
  */
 const foliageDiffuseGLSL = /* glsl */ `
     float getLightDiffuse(vec3 worldNormal, vec3 viewDir, vec3 lightDirNorm) {
         float nDotL = dot(worldNormal, -lightDirNorm);
+        if (litAsLeaves == 0.0) return max(nDotL, 0.0) * islandCaustic(vPositionW);
         float wrap = max((nDotL + 0.45) / 1.45, 0.0);
         float through = pow(max(dot(dViewDirW, lightDirNorm), 0.0), 4.0) * 0.7;
         return wrap * 0.9 + through;
@@ -2334,14 +2354,22 @@ const foliageAlphaTestGLSL = /* glsl */ `
     }
 `;
 
-/** A plant's leaves: the medium, the sway, and leaves' light. */
-export const foliageChunks = { ...litChunks(), transformVS: swayGLSL, lightDiffuseLambertPS: foliageDiffuseGLSL, alphaTestPS: foliageAlphaTestGLSL, emissivePS: bounceGLSL(true) };
-
 /**
- * What lies on the beach, the wrack and the fallen fronds: alpha tested as leaves are, but lit as
- * the ground is, and shrinking away far off (swayParams.w).
+ * A plant's leaves: the medium, the sway, and leaves' light, where litAsLeaves is 1. What lies on
+ * the beach, the wrack and the fallen fronds, takes them too, with litAsLeaves 0: alpha tested as
+ * leaves are, but lit as the ground is, and shrinking away far off (swayParams.w). That is a
+ * uniform rather than chunks of their own, so the two share their shaders; every material that
+ * takes these chunks sets it.
  */
-export const strandChunks = { ...litChunks(), transformVS: swayGLSL, alphaTestPS: foliageAlphaTestGLSL };
+export const foliageChunks = {
+    ...litChunks(/* glsl */ `
+        uniform float litAsLeaves;
+    `),
+    transformVS: swayGLSL,
+    lightDiffuseLambertPS: foliageDiffuseGLSL,
+    alphaTestPS: foliageAlphaTestGLSL,
+    emissivePS: bounceGLSL(true)
+};
 
 // ---------------------------------------------------------------------------------------------
 // The reef
@@ -2356,21 +2384,23 @@ const coralInstancingGLSL = /* glsl */ `
     attribute vec4 instance_color;
     // which copies this batch draws: 1, those nearer than CORAL_DETAIL; -1, those farther; 0, all
     uniform float coralDetailSide;
+    // x: how far from the eye the kind is drawn; y: how far from the eye it casts a shadow, in meters
+    uniform vec2 coralReach;
 
     mat4 getModelMatrix() {
         mat4 m = matrix_model * mat4(instance_line1, instance_line2, instance_line3, instance_line4);
         float d = distance(m[3].xyz, islandEye);
         // far off, a colony shrinks into the sea floor before its square of the reef stops being
         // drawn, so the reef fades out of the view rather than pops
-        float s = max(1.0 - smoothstep(CORAL_REACH * 0.6, CORAL_REACH, d), 1e-3);
+        float s = max(1.0 - smoothstep(coralReach.x * 0.6, coralReach.x, d), 1e-3);
         // a square of the reef that reaches across CORAL_DETAIL draws both its full batch and its
         // coarse one, and each colony is drawn by the one for its own distance (the other
         // collapses it to a point, which draws nothing), so the colonies change one by one
         if (coralDetailSide * (CORAL_DETAIL - d) < 0.0) s = 0.0;
         #ifdef SHADOW_PASS
-            // its shadow grows in from nothing as it comes within CORAL_SHADOWS, so the shadows
-            // of a square of the reef never appear all at once as the square starts casting them
-            s *= 1.0 - smoothstep(CORAL_SHADOWS * 0.8, CORAL_SHADOWS, d);
+            // its shadow grows in from nothing as it comes within coralReach.y, so the shadows of
+            // a square of the reef never appear all at once as the square starts casting them
+            s *= 1.0 - smoothstep(coralReach.y * 0.8, coralReach.y, d);
         #endif
         m[0].xyz *= s;
         m[1].xyz *= s;
@@ -2381,11 +2411,12 @@ const coralInstancingGLSL = /* glsl */ `
 
 /**
  * The swell's surge, rocking whatever stands up into the water to and fro: sea fans, soft corals
- * and anemones' tentacles. Stiff at the base, loose at the top.
+ * and anemones' tentacles. Stiff at the base, loose at the top. Stony corals take it too, with
+ * no sway (swayParams.y 0), so they share their shaders with the soft ones.
  */
 const surgeGLSL = /* glsl */ `
     uniform vec4 islandBreeze;
-    uniform vec3 swayParams;
+    uniform vec3 swayParams;        // x: how tall it stands; y: how far it sways; z: how much its tips flicker
 
     vec4 getPosition() {
         dModelMatrix = getModelMatrix();
@@ -2416,6 +2447,8 @@ const surgeGLSL = /* glsl */ `
  */
 const coralSurfaceGLSL = /* glsl */ `
     uniform sampler2D islandNoiseMap;
+    // how far its lobes stand out of its mesh, a share of 5 cm; 0 for none
+    uniform float coralRelief;
     varying vec4 vCoralTint;
 
     // (only the forward pass has the surface's normal)
@@ -2446,38 +2479,33 @@ const coralSurfaceGLSL = /* glsl */ `
         float crease = min(abs(rise), 1.0);
         float lobes = 1.0 - (1.0 - crease) * (1.0 - crease);
         // (creases finer than a few pixels would only bump the normal into noise: their shading stays)
-        float relief = CORAL_RELIEF * 0.05 * (1.0 - smoothstep(0.015, 0.04, footprint));
+        float relief = coralRelief * 0.05 * (1.0 - smoothstep(0.015, 0.04, footprint));
         // how the lobes rise to the next pixel across and down: the noise's own change, which is
         // smooth, through the creases' V at this very pixel (the V's change read off the block of
         // pixels the GPU shades together would step along the creases like stairs)
         coralSlope = vec2(dFdx(rise), dFdy(rise)) * 2.0 * (1.0 - crease) * sign(rise) * relief;
         float polyps = mix(0.5, coralNoise(p, w, 1.0 / 0.045, vec2(0.53, 0.19), 0.0).g, 1.0 - smoothstep(0.004, 0.012, footprint));
         float patches = coralNoise(p, w, 1.0 / 1.3, vec2(0.29, 0.83), 0.0).b;
-        coralHeight = CORAL_RELIEF * polyps * 0.003;
+        coralHeight = coralRelief * polyps * 0.003;
         // the knobs' tops paler, the creases between them dark
-        coralShade = mix(1.0, mix(0.6, 1.1, lobes), min(CORAL_RELIEF * 1.5, 1.0)) * mix(0.8, 1.12, patches) * mix(0.94, 1.04, polyps);
+        coralShade = mix(1.0, mix(0.6, 1.1, lobes), min(coralRelief * 1.5, 1.0)) * mix(0.8, 1.12, patches) * mix(0.94, 1.04, polyps);
     }
     #endif
 `;
 
 /**
- * Chunks for a coral, or anything else on the reef.
+ * Chunks for a coral, or anything else on the reef. What differs from one kind to the next are
+ * uniforms, so the kinds share their shaders: coralReach (how far from the eye it is drawn and
+ * casts a shadow; it shrinks away toward each), coralRelief (how far its lobes stand out of its
+ * mesh) and swayParams (how it rocks in the surge; see surgeGLSL).
  *
- * @param {boolean} sway - Whether it rocks in the surge.
  * @param {boolean} textured - Whether its color comes from its texture rather than its vertices.
- * @param {number} relief - How far its lobes stand out of its mesh, a share of 5 cm; 0 for none.
- * @param {number} reach - How far from the eye it is drawn, in meters: it shrinks away toward it.
  * @param {number} detail - How far from the eye its full mesh gives way to its coarse one, in
  * meters, for the batches that draw one of the two (see coralDetailSide).
- * @param {number} shadows - How far from the eye it casts a shadow, in meters: its shadow shrinks
- * away toward it.
  * @returns {Record<string, string>} The chunks.
  */
-export const coralChunks = (sway, textured, relief, reach, detail, shadows) => ({
-    ...litChunks(/* glsl */ `
-        #define CORAL_RELIEF ${relief.toFixed(3)}
-        ${coralSurfaceGLSL}
-    `, {
+export const coralChunks = (textured, detail) => ({
+    ...litChunks(coralSurfaceGLSL, {
         vertexDeclarations: /* glsl */ `
             varying vec4 vCoralTint;
         `,
@@ -2489,20 +2517,23 @@ export const coralChunks = (sway, textured, relief, reach, detail, shadows) => (
             #endif
         `
     }),
-    transformInstancingVS: `#define CORAL_REACH ${reach.toFixed(1)}\n#define CORAL_DETAIL ${detail.toFixed(1)}\n#define CORAL_SHADOWS ${shadows.toFixed(1)}\n${coralInstancingGLSL}`,
+    transformInstancingVS: `#define CORAL_DETAIL ${detail.toFixed(1)}\n${coralInstancingGLSL}`,
+    transformVS: surgeGLSL,
     ...(textured ? {} : {
         diffusePS: /* glsl */ `
             void getAlbedo() {
                 coralPrepare();
                 dAlbedo = saturate(vVertexColor.rgb) * vCoralTint.rgb * coralShade;
             }
-        `
-    }),
-    ...(relief > 0 ? {
+        `,
         // the lobes and polyps bump the surface's normal, by the way their height changes from
         // pixel to pixel (Mikkelsen's bump mapping, which needs no tangents)
         normalMapPS: /* glsl */ `
             void getNormal() {
+                if (coralRelief == 0.0) {
+                    dNormalW = dVertexNormalW;
+                    return;
+                }
                 coralPrepare();
                 vec3 n = dVertexNormalW;
                 vec3 p = vPositionW;
@@ -2515,8 +2546,7 @@ export const coralChunks = (sway, textured, relief, reach, detail, shadows) => (
                 dNormalW = normalize(abs(det) * n - grad);
             }
         `
-    } : {}),
-    ...(sway ? { transformVS: surgeGLSL } : {})
+    })
 });
 
 
