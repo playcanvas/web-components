@@ -1,9 +1,11 @@
 import {
     ADDRESS_CLAMP_TO_EDGE,
     ADDRESS_MIRRORED_REPEAT,
+    ADDRESS_REPEAT,
     FILTER_LINEAR_MIPMAP_LINEAR,
     FILTER_NEAREST,
     FILTER_NEAREST_MIPMAP_LINEAR,
+    TEXTURETYPE_RGBE,
     Texture,
     TextureAtlas
 } from 'playcanvas';
@@ -170,6 +172,103 @@ describe('<pc-asset> texture options', () => {
         // A later live write is a silent no-op - the warning fires once, at creation
         element.setAttribute('anisotropy', '8');
         expect(element.asset!.data).toEqual({});
+    });
+
+    describe('encoding', () => {
+        const RGBE_DATA = {
+            type: 'rgbe',
+            addressv: 'clamp',
+            magfilter: 'nearest',
+            minfilter: 'nearest',
+            mipmaps: false,
+            srgb: false
+        };
+
+        it('writes the type and the sampling a packed encoding needs', async () => {
+            const { get } = await bootApp('<pc-asset id="t" src="t.webp" lazy encoding="rgbe"></pc-asset>');
+
+            expect(get<AssetElement>('pc-asset').asset!.data).toEqual(RGBE_DATA);
+        });
+
+        it('applies the same sampling to rgbp', async () => {
+            const { get } = await bootApp('<pc-asset id="t" src="t.webp" lazy encoding="rgbp"></pc-asset>');
+
+            expect(get<AssetElement>('pc-asset').asset!.data).toEqual({ ...RGBE_DATA, type: 'rgbp' });
+        });
+
+        it('reaches the engine TextureHandler as the texture options an .hdr gets', async () => {
+            const { app, get } = await bootApp('<pc-asset id="t" src="t.webp" lazy encoding="rgbe"></pc-asset>');
+            const asset = get<AssetElement>('pc-asset').asset!;
+
+            // The handler's own asset-data reader, so an engine-side rename of a key fails here
+            const handler = app.loader.getHandler('texture') as unknown as {
+                _getTextureOptions(asset: unknown): Record<string, unknown>;
+            };
+            const texture = new Texture(app.graphicsDevice, {
+                width: 1,
+                height: 1,
+                ...handler._getTextureOptions(asset)
+            });
+
+            expect(texture.type).toBe(TEXTURETYPE_RGBE);
+            expect(texture.encoding).toBe('rgbe');
+            expect(texture.addressU).toBe(ADDRESS_REPEAT);
+            expect(texture.addressV).toBe(ADDRESS_CLAMP_TO_EDGE);
+            expect(texture.minFilter).toBe(FILTER_NEAREST);
+            expect(texture.magFilter).toBe(FILTER_NEAREST);
+            expect(texture.mipmaps).toBe(false);
+            expect(texture.srgb).toBe(false);
+        });
+
+        it('keeps an explicit address mode without a warning', async () => {
+            const { get } = await bootApp(`
+                <pc-asset id="t" src="t.webp" lazy encoding="rgbe" address-v="repeat"></pc-asset>
+            `);
+
+            expect(get<AssetElement>('pc-asset').asset!.data).toEqual({ ...RGBE_DATA, addressv: 'repeat' });
+        });
+
+        it('keeps settings that break the decode, from attributes or data, and warns', async () => {
+            const { get } = await bootApp(`
+                <pc-asset id="t" src="t.webp" lazy encoding="rgbe" min-filter="linear"
+                    data='{"mipmaps": true}'></pc-asset>
+            `);
+
+            warnings.expect(
+                "pc-asset 't' uses encoding 'rgbe', which needs nearest filtering, no mipmaps and no srgb - these settings will corrupt the decoded colors: minfilter, mipmaps"
+            );
+            expect(get<AssetElement>('pc-asset').asset!.data).toEqual({
+                ...RGBE_DATA,
+                minfilter: 'linear',
+                mipmaps: true
+            });
+        });
+
+        it('overrides a type in the data JSON', async () => {
+            const { get } = await bootApp(`
+                <pc-asset id="t" src="t.webp" lazy encoding="rgbe" data='{"type": "rgbm"}'></pc-asset>
+            `);
+
+            expect(get<AssetElement>('pc-asset').asset!.data).toEqual(RGBE_DATA);
+        });
+
+        it('writes nothing for an invalid value, and says so', async () => {
+            const { get } = await bootApp('<pc-asset id="t" src="t.webp" lazy encoding="hdr"></pc-asset>');
+
+            warnings.expect("Invalid value 'hdr' for attribute 'encoding'. Valid values: rgbe, rgbp. Ignoring it.");
+            expect(get<AssetElement>('pc-asset').asset!.data).toEqual({});
+        });
+
+        it('is ignored on a textureatlas, and says so', async () => {
+            const { get } = await bootApp(`
+                <pc-asset id="a" type="textureatlas" src="a.png" lazy encoding="rgbe"></pc-asset>
+            `);
+
+            warnings.expect(
+                "pc-asset 'a' has attributes that do not apply to asset type 'textureatlas' and are ignored: encoding"
+            );
+            expect(get<AssetElement>('pc-asset').asset!.data).toEqual({});
+        });
     });
 
     it('warns about sprite attributes on a texture asset', async () => {
