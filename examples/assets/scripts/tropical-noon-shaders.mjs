@@ -1042,6 +1042,12 @@ const swashLipGLSL = /* glsl */ `
 // ---------------------------------------------------------------------------------------------
 
 /**
+ * The crabs that throw a shade on the sand under them, too small for the sun's shadow map to show
+ * its own: how many, the nearest the eye, and how far from it, in meters (see NoonCrabs).
+ */
+export const CRAB_SHADES = { count: 8, reach: 14 };
+
+/**
  * The land and the sea floor, painted by height and slope: coral sand bright as flour under the
  * lagoon, rippled by the currents, with dark patches of sea grass, coralline rubble toward the
  * reef and pink crusted rock on its crest; on land, wet sand at the water's edge, dry sand above
@@ -1061,9 +1067,24 @@ export const terrainChunks = {
         uniform sampler2D islandNoiseMap;
         uniform sampler2D islandSeaMap;
         uniform vec4 islandSeaParams;
+        uniform vec4 crabShade[${CRAB_SHADES.count}];   // each: its middle, x and z; how far it reaches; how dark it is there
+        uniform float crabShades;                       // how many there are
 
         ${swashGLSL()}
         ${swashLipGLSL}
+
+        // The shade the crabs nearest the eye throw on the sand under them, darkest under their
+        // middles and fading out to their edges
+        float terrainCrabShade(vec2 xz) {
+            float shade = 0.0;
+            for (int i = 0; i < ${CRAB_SHADES.count}; i++) {
+                if (float(i) >= crabShades) break;
+                vec4 crab = crabShade[i];
+                vec2 d = (xz - crab.xy) / crab.z;
+                shade = max(shade, crab.w * (1.0 - smoothstep(0.0, 1.0, dot(d, d))));
+            }
+            return shade;
+        }
 
         // The foam a wave carried up, lying on the sand where it stopped: at first just as the
         // water's lip was, then fading, and opening into a lace as its bubbles burst. below: how
@@ -1538,6 +1559,11 @@ export const terrainChunks = {
             // on land, the sand there is stirred and darker, and roots and husks lie in it
             float contact = islandContactGround(xz);
             dAlbedo *= 1.0 - contact * mix(0.25, 0.7, smoothstep(0.05, 0.6, -h));
+            // and under the crabs near the eye, the shade each throws, in the sun's light and the
+            // sky's alike
+            if (crabShades > 0.0 && distance(xz, islandEye.xz) < ${CRAB_SHADES.reach.toFixed(1)}) {
+                dAlbedo *= 1.0 - terrainCrabShade(xz);
+            }
         }
     `,
     glossPS: /* glsl */ `
@@ -3105,14 +3131,16 @@ export const birdChunks = () => ({
  * Where a crab is and how it stands, worked out from its few numbers and the time. A crab lives
  * by rounds of its own length. In each it stands a while, then turns on the spot and goes to a
  * place about its home, picked for the round, walking head first, speeding up at the start and
- * slowing at the end. Some rounds, once it has stopped, it pulls back into its shell a while. It
- * stands on the sand, tilted to its slope, its legs stepping in two groups in turn, a whole number
- * of strides to each turn and each trip, so it stops with its legs at rest (see crabBodyGLSL).
+ * slowing at the end. Some rounds, once it has stopped, it pulls back into its shell a while; and
+ * when the eye comes near, it takes fright, stops where it is and pulls back into its shell until
+ * a while after the eye has gone off (the script keeps when, see NoonCrabs). It stands on the
+ * sand, tilted to its slope, its legs stepping in two groups in turn, a whole number of strides to
+ * each turn and each trip, so it stops with its legs at rest (see crabBodyGLSL).
  */
 const crabPoseGLSL = /* glsl */ `
     attribute vec4 crabHome;    // xy: the middle of where it wanders, x and z; z: which way it faces at home, radians; w: its own clock
     attribute vec4 crabWays;    // x: how far from home it goes; y: how long a round takes, s; z: how fast it goes, m/s; w: the share of its rounds it ends in its shell
-    attribute vec4 crabPlace;   // xy: which way and how far further it may go; z, w: the least and the most share of a round it stands before it goes
+    attribute vec4 crabPlace;   // x: when it took fright, on the sea's clock, or -1 if it has not; y: when it is walking again; z, w: the least and the most share of a round it stands before it goes
     attribute vec4 crabOwn;     // x: its size, m; y: its seed; z: how much of its other look it takes; w: how fast it turns, radians a second
     attribute vec4 crabPart;    // the vertex's part (see crabGeo)
     attribute vec4 crabAlt;     // the vertex's color in the other look
@@ -3131,18 +3159,28 @@ const crabPoseGLSL = /* glsl */ `
     float crabInside;       // how far it is in its shell
     float crabRock;         // how far its shell is rocked
 
-    vec4 crabHash(vec2 p) {
-        vec4 p4 = fract(p.xyxy * vec4(0.1031, 0.103, 0.0973, 0.1099));
-        p4 += dot(p4, p4.wzxy + 33.33);
-        return fract((p4.xxyz + p4.yzzw) * p4.zywx);
+    // four numbers from 0 to 1 for its round k, a set for each salt: an integer hash (pcg4d), so
+    // the script, which works out where the crabs near the eye are, gets the same to the bit
+    vec4 crabHash(float k, uint salt) {
+        uvec4 v = uvec4(uint(k + 16.0), floatBitsToUint(crabOwn.y), salt, 7u) * 1664525u + 1013904223u;
+        v.x += v.y * v.w;
+        v.y += v.z * v.x;
+        v.z += v.x * v.y;
+        v.w += v.y * v.z;
+        v ^= v >> 16u;
+        v.x += v.y * v.w;
+        v.y += v.z * v.x;
+        v.z += v.x * v.y;
+        v.w += v.y * v.z;
+        return vec4(v >> 8u) / 16777216.0;
     }
 
     // where it goes in a round, x and z; and z, 1 if it ends the round in its shell
     vec3 crabGoal(float k) {
-        vec4 h = crabHash(vec2(k, crabOwn.y));
+        vec4 h = crabHash(k, 0u);
         float hide = step(h.x, crabWays.w);
         float a = h.z * 6.2831853;
-        vec2 away = vec2(cos(a), sin(a)) * (crabWays.x * sqrt(h.y)) + crabPlace.xy * h.w;
+        vec2 away = vec2(cos(a), sin(a)) * (crabWays.x * sqrt(h.y));
         return vec3(crabHome.xy + away, hide);
     }
 
@@ -3191,18 +3229,26 @@ const crabPoseGLSL = /* glsl */ `
         #else
             float reach = crabReach.x;
         #endif
-        if (distance(crabHome.xy, islandEye.xz) > reach + crabWays.x + length(crabPlace.xy)) {
+        if (distance(crabHome.xy, islandEye.xz) > reach + crabWays.x) {
             return mat4(0.0);
         }
         float s = crabOwn.x;
-        float t = islandWater.y + crabHome.w;
+        // its clock, which stands still from when it takes fright, and draws back into its shell,
+        // until it is walking again, a while after the eye has gone off (see NoonCrabs)
+        float now = islandWater.y;
+        float t = now + crabHome.w;
+        float fright = 0.0;
+        if (crabPlace.x >= 0.0) {
+            t -= clamp(now - crabPlace.x, 0.0, crabPlace.y - crabPlace.x);
+            fright = smoothstep(0.0, 0.25, now - crabPlace.x) * (1.0 - smoothstep(-0.9, -0.1, now - crabPlace.y));
+        }
         float period = crabWays.y;
         float k = floor(t / period);
         float tau = t - k * period;
         vec3 before = crabGoal(k - 2.0);
         vec3 from = crabGoal(k - 1.0);
         vec3 to = crabGoal(k);
-        vec4 h = crabHash(vec2(k, crabOwn.y + 0.25));
+        vec4 h = crabHash(k, 1u);
 
         // Which way it faces: as it went last round, then as it goes this one
         float facing1 = crabFacing(from.xy, to.xy);
@@ -3259,6 +3305,7 @@ const crabPoseGLSL = /* glsl */ `
                 crabInside = smoothstep(0.0, 0.5, e) * (1.0 - smoothstep(left - 2.0, left - 0.2, e));
             }
         }
+        crabInside = max(crabInside, fright);
 
         // Where it stands, tilted to the sand
         vec2 xz = mix(from.xy, to.xy, along);

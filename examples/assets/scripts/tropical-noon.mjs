@@ -30,6 +30,7 @@ import {
     SORTMODE_FRONT2BACK,
     STENCILOP_INCREMENT,
     Script,
+    ShaderChunks,
     ShaderMaterial,
     ShaderUtils,
     StandardMaterial,
@@ -75,6 +76,7 @@ import {
     whiteTexture
 } from './tropical-noon-meshes.mjs';
 import {
+    CRAB_SHADES,
     barkChunks,
     birdChunks,
     RING_SAMPLES,
@@ -723,6 +725,29 @@ export class NoonLight extends Script {
 const TERRAIN_CHUNKS = 8;
 
 /**
+ * The engine's chunk that looks up the sun's shadow, for the ground. The engine looks it up a set
+ * distance off the surface (the light's normal offset, 20 cm here, which the far cascades need),
+ * and a set share of the shadow map's depth before it, which here, with the map's depth spread
+ * over hundreds of meters, is some centimeters more: together they lose the shadow of anything on
+ * the ground less than a hand high, a crab or a shell. Here both are shares of the texel of the
+ * cascade it is looked up in instead, a centimeter or two near the eye, more far off.
+ *
+ * @param {import('playcanvas').GraphicsDevice} device - The device.
+ * @returns {string} The chunk.
+ */
+const groundShadowGLSL = (device) => {
+    const chunk = ShaderChunks.get(device, SHADERLANGUAGE_GLSL).get('lightFunctionShadowPS');
+    // (the size of one of the cascade's texels, in meters across, and the share of the map's
+    // depth in a meter)
+    const texel = '1.0 / (length(vec3(shadowTransform[0][0], shadowTransform[1][0], shadowTransform[2][0])) * shadowParams.x)';
+    const depth = 'length(vec3(shadowTransform[0][2], shadowTransform[1][2], shadowTransform[2][2]))';
+    return chunk
+        .replace('vec3 surfacePosition = worldPosition;', `vec3 surfacePosition = worldPosition;\nfloat shadowTexel = ${texel};`)
+        .replace('surfacePosition = surfacePosition + normal * shadowParams.y;', 'surfacePosition = surfacePosition + normal * (shadowTexel * 1.5);')
+        .replace('positionInShadowSpace.z = saturate(positionInShadowSpace.z) - 0.0001;', `positionInShadowSpace.z = saturate(positionInShadowSpace.z) - shadowTexel * 0.5 * ${depth};`);
+};
+
+/**
  * The island and the sea floor around it, raised from the heightfield in chunks, and beyond them a
  * deep ocean floor out to the horizon.
  */
@@ -745,7 +770,7 @@ export class NoonTerrain extends Script {
         // (the canopy's shade: set, the ao map switches ambient occlusion on, and the terrain's
         // shader works out the occlusion from the jungle's crowns above each point)
         material.aoMap = island.canopyMap;
-        setChunks(material, terrainChunks);
+        setChunks(material, { ...terrainChunks, lightFunctionShadowPS: groundShadowGLSL(device) });
         material.update();
         this.material = material;
 
@@ -3088,22 +3113,184 @@ const CRAB_STRIDE = 16;
 const CRAB_CELL = 20;
 
 /**
- * Where hermit crabs gather on purpose, in view of the demo's wrack and swash shots (see
- * NoonView): a few meters ahead of the wrack shot's camera, and at the right of the swash shot's;
- * a span of bearings, a span of meters inland, and how many crabs.
+ * Where hermit crabs live on purpose, in view of the demo's wrack shot (see NoonView): 4 to 6 m
+ * ahead of its camera, far enough off that they keep walking; a span of bearings, a span of
+ * meters inland, and how many crabs. (The swash shot has none: all it sees of the sand, the swash
+ * runs up over.)
  */
 const CRAB_SPOTS = [
-    { angles: [3.616, 3.626], inland: [4.5, 5.5], count: 5 },
-    { angles: [2.826, 2.856], inland: [1.8, 2.8], count: 5 }
+    { angles: [3.636, 3.642], inland: [6, 7], count: 2 }
 ];
 
 /**
- * The beach's crabs: land hermit crabs in their shells, in loose bands on the upper beach along
- * some stretches of it and none along others, about the foot of a palm, in its shade, and along
- * the wrack line, walking slowly head first, stopping often, now and then pulling back into their
- * shells. How they go is worked out on the GPU (see crabChunks): each crab is a few numbers, set
- * once. Each kind is one instanced draw of those near the eye, which this script picks, as the
- * fish's does.
+ * How thinly the crabs are spread: the share of the places picked for them that keep one, at
+ * random, and the most that may live within a radius, in meters, of another, so that from
+ * anywhere on the beach a few are in sight at most, and often none.
+ */
+const CRAB_CROWD = { share: 0.2, radius: 22, most: 3 };
+
+/**
+ * How near the eye comes to a crab, in meters, before it takes fright and pulls back into its
+ * shell; how far the eye must go off before it dares come out; and how long after that, in
+ * seconds, it is walking again, the last of it spent coming out (see crabPoseGLSL).
+ */
+const CRAB_FRIGHT = { near: 2.6, far: 3.6, wait: 2.5 };
+
+/** When a crab still frightened, the eye still near, is walking again: not until it has gone. */
+const CRAB_FRIGHTENED = 1e9;
+
+/**
+ * The shade a crab throws on the sand under it (see CRAB_SHADES), in its sizes: where its middle
+ * lies, across to the crab's right and back from its middle, how far it reaches, and how dark it
+ * is there, the crab standing on its legs, and drawn into its shell, its shell on the sand; and
+ * how high the shell's middle is, which the shade lies off from away from the sun.
+ */
+const CRAB_SHADE = { standing: [0.06, 0, 0.5, 0.45], inside: [0.124, 0.095, 0.36, 0.6], height: 0.22 };
+
+const _crabBits = new DataView(new ArrayBuffer(4));
+const _crabHash = [0, 0, 0, 0];
+const _crabGoals = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+
+/**
+ * Four numbers from 0 to 1 for a crab's round, as crabHash in the crabs' shader works them out
+ * (see crabPoseGLSL), to the bit: an integer hash (pcg4d).
+ *
+ * @param {number} k - The round.
+ * @param {number} seed - The crab's seed.
+ * @param {number} salt - Which set.
+ * @returns {number[]} The four numbers, in a shared array.
+ */
+const crabHash = (k, seed, salt) => {
+    _crabBits.setFloat32(0, seed);
+    const start = v => (Math.imul(v, 1664525) + 1013904223) >>> 0;
+    let x = start(k + 16);
+    let y = start(_crabBits.getUint32(0));
+    let z = start(salt);
+    let w = start(7);
+    for (let pass = 0; pass < 2; pass++) {
+        x = (x + Math.imul(y, w)) >>> 0;
+        y = (y + Math.imul(z, x)) >>> 0;
+        z = (z + Math.imul(x, y)) >>> 0;
+        w = (w + Math.imul(y, z)) >>> 0;
+        if (pass === 0) {
+            x = (x ^ (x >>> 16)) >>> 0;
+            y = (y ^ (y >>> 16)) >>> 0;
+            z = (z ^ (z >>> 16)) >>> 0;
+            w = (w ^ (w >>> 16)) >>> 0;
+        }
+    }
+    _crabHash[0] = (x >>> 8) / 16777216;
+    _crabHash[1] = (y >>> 8) / 16777216;
+    _crabHash[2] = (z >>> 8) / 16777216;
+    _crabHash[3] = (w >>> 8) / 16777216;
+    return _crabHash;
+};
+
+/**
+ * Where a crab goes in a round, as crabGoal in the crabs' shader works it out.
+ *
+ * @param {Float32Array} c - Crabs' numbers.
+ * @param {number} o - Where the crab's numbers start in them.
+ * @param {number} k - The round.
+ * @param {number[]} out - Set to x and z, and 1 if it ends the round in its shell, else 0.
+ * @returns {number[]} The out array.
+ */
+const crabGoal = (c, o, k, out) => {
+    const h = crabHash(k, c[o + 13], 0);
+    const a = h[2] * 6.2831853;
+    const r = c[o + 4] * Math.sqrt(h[1]);
+    out[0] = c[o] + Math.cos(a) * r;
+    out[1] = c[o + 1] + Math.sin(a) * r;
+    out[2] = h[0] <= c[o + 7] ? 1 : 0;
+    return out;
+};
+
+/**
+ * Which way a crab faces on a trip, as crabFacing in the crabs' shader works it out.
+ *
+ * @param {Float32Array} c - Crabs' numbers.
+ * @param {number} o - Where the crab's numbers start in them.
+ * @param {number[]} from - Where the trip starts.
+ * @param {number[]} to - Where it ends.
+ * @returns {number} The turn about y.
+ */
+const crabFacing = (c, o, from, to) => {
+    const dx = to[0] - from[0];
+    const dz = to[1] - from[1];
+    return dx * dx + dz * dz < 1e-6 ? c[o + 2] : Math.atan2(-dx, -dz);
+};
+
+/**
+ * Where a crab is, as the crabs' shader works it out (see crabPoseGLSL), for the crabs near the
+ * eye: so they take fright when it comes near, and throw their shade where they are.
+ *
+ * @param {Float32Array} c - Crabs' numbers.
+ * @param {number} o - Where the crab's numbers start in them.
+ * @param {number} now - The sea's clock.
+ * @param {number} ramp - The share of a trip it speeds up over, and slows down over.
+ * @param {{ x: number, z: number, facing: number, inside: number }} out - Set to where it is, x
+ * and z, which way it faces, and how far it is in its shell.
+ * @returns {object} The out object.
+ */
+const crabWhere = (c, o, now, ramp, out) => {
+    let t = now + c[o + 3];
+    let fright = 0;
+    if (c[o + 8] >= 0) {
+        t -= math.clamp(now - c[o + 8], 0, c[o + 9] - c[o + 8]);
+        fright = math.smoothstep(0, 0.25, now - c[o + 8]) * (1 - math.smoothstep(-0.9, -0.1, now - c[o + 9]));
+    }
+    const period = c[o + 5];
+    const k = Math.floor(t / period);
+    const tau = t - k * period;
+    const [before, from, to] = _crabGoals;
+    crabGoal(c, o, k - 2, before);
+    crabGoal(c, o, k - 1, from);
+    crabGoal(c, o, k, to);
+    const h = crabHash(k, c[o + 13], 1);
+
+    const facing1 = crabFacing(c, o, from, to);
+    const facing0 = crabFacing(c, o, before, from);
+    const wound = facing1 - facing0 + Math.PI;
+    const turn = wound - Math.PI * 2 * Math.floor(wound / (Math.PI * 2)) - Math.PI;
+    const span = Math.hypot(to[0] - from[0], to[1] - from[1]);
+    const turning = Math.abs(turn) < 0.02 ? 0 : Math.max(Math.abs(turn) / c[o + 15], 0.12);
+    let trip = Math.max(span / c[o + 6], 0.15);
+    let start = period * math.lerp(c[o + 10], c[o + 11], h[0]);
+    start = math.clamp(start, turning + 0.3, Math.max(period - trip - 0.6, turning + 0.3));
+    trip = Math.min(trip, period - start - 0.4);
+
+    let along = 0;
+    out.facing = facing0;
+    if (tau < start) {
+        out.facing += turn * math.smoothstep(0, 1, math.clamp((tau - start + turning) / Math.max(turning, 1e-3), 0, 1));
+    } else {
+        out.facing = facing1;
+        // (as crabAlong)
+        const u = math.clamp((tau - start) / trip, 0, 1);
+        const top = 1 / (1 - ramp);
+        along = u < ramp ? 0.5 * top * u * u / ramp : u > 1 - ramp ? 1 - 0.5 * top * (1 - u) * (1 - u) / ramp : top * (u - 0.5 * ramp);
+    }
+    out.x = math.lerp(from[0], to[0], along);
+    out.z = math.lerp(from[1], to[1], along);
+    out.inside = fright;
+    if (to[2] > 0.5) {
+        const e = tau - (start + trip + 0.8);
+        const left = period - (start + trip + 0.8);
+        if (left > 3) {
+            out.inside = Math.max(fright, math.smoothstep(0, 0.5, e) * (1 - math.smoothstep(left - 2, left - 0.2, e)));
+        }
+    }
+    return out;
+};
+
+/**
+ * The beach's crabs: land hermit crabs in their shells, a few here and there on the upper beach,
+ * about the foot of a palm, in its shade, and along the wrack line, walking slowly head first,
+ * stopping often, now and then pulling back into their shells, and taking fright, pulling back
+ * into them, when the eye comes near. How they go is worked out on the GPU (see crabChunks): each
+ * crab is a few numbers, set once but for its fright. Each kind is one instanced draw of those
+ * near the eye, which this script picks, as the fish's does. It works out where those are too,
+ * as the GPU does, to frighten them, and to lay the shade of the nearest on the sand under them.
  */
 export class NoonCrabs extends Script {
     static scriptName = 'noonCrabs';
@@ -3129,8 +3316,9 @@ export class NoonCrabs extends Script {
          * @param {string} kind - Its kind.
          * @param {number[]} numbers - Its numbers (see crabChunks): its home, x and z, which way it
          * faces there, its clock; how far it goes, how long a round takes, how fast it goes, the
-         * share of rounds it hides; which way and how far further it goes, the least and most
-         * share of a round it stands; its size, its seed, its look and how fast it turns.
+         * share of rounds it hides; when it took fright, -1 if it has not, and when it is walking
+         * again (see postUpdate), the least and most share of a round it stands; its size, its
+         * seed, its look and how fast it turns.
          */
         const addCrab = (kind, numbers) => {
             const [x, z] = numbers;
@@ -3141,19 +3329,21 @@ export class NoonCrabs extends Script {
                 cells[kind].set(key, cell);
             }
             cell.list.push(numbers);
-            const roams = numbers[4] + Math.hypot(numbers[8], numbers[9]) + 0.2;
+            const roams = numbers[4] + 0.2;
             cell.min = [Math.min(cell.min[0], x - roams), Math.min(cell.min[1], z - roams)];
             cell.max = [Math.max(cell.max[0], x + roams), Math.max(cell.max[1], z + roams)];
         };
 
         // Hermit crabs: about the foot of a palm, in its shade, and along the wrack line, wandering
         // slowly; and, bigger, brisker and mostly red, foraging out on the upper beach in loose
-        // bands along some stretches of it and none along others, and where the demo looks
-        const addHermit = (x, z, brisk = 0) => {
-            addCrab('hermit', [
+        // bands along some stretches of it and none along others, and where the demo looks; the
+        // places picked first, then thinned out (see CRAB_CROWD)
+        const places = [];
+        const addHermit = (x, z, brisk = 0, list = places) => {
+            list.push([
                 x, z, rng() * Math.PI * 2, rng() * 1000,
                 0.25 + rng() * 0.35 + brisk * 0.3, (18 + rng() * 16) * (1 - brisk * 0.5), (0.025 + rng() * 0.025) * (1 + brisk), 0.2 * (1 - brisk * 0.5),
-                0, 0, 0.15 * (1 - brisk * 0.5), 0.5 * (1 - brisk * 0.4),
+                -1, 0, 0.15 * (1 - brisk * 0.5), 0.5 * (1 - brisk * 0.4),
                 brisk ? 0.05 + rng() * 0.025 : 0.03 + rng() * 0.025, rng() * 97, brisk ? rng() * 0.35 : rng(), 0.9
             ]);
         };
@@ -3188,12 +3378,30 @@ export class NoonCrabs extends Script {
                 if (clearOfSteps(x, z) && island.heightAt(x, z) > 0.5) addHermit(x, z, 1);
             }
         }
+        const kept = [];
         for (const spot of CRAB_SPOTS) {
             for (let i = 0; i < spot.count; i++) {
                 const along = math.lerp(spot.angles[0], spot.angles[1], (i + rng()) / spot.count);
                 const [x, z] = onShore(along, math.lerp(spot.inland[0], spot.inland[1], rng()));
-                addHermit(x, z, 1);
+                addHermit(x, z, 1, kept);
             }
+        }
+        // (those where the demo looks first, then the rest in a random order, so no stretch of
+        // the beach is thinned before another)
+        for (let i = places.length - 1; i > 0; i--) {
+            const j = Math.floor(rng() * (i + 1));
+            [places[i], places[j]] = [places[j], places[i]];
+        }
+        for (const place of places) {
+            if (rng() > CRAB_CROWD.share) continue;
+            let crowd = 0;
+            for (const other of kept) {
+                if (Math.hypot(other[0] - place[0], other[1] - place[1]) < CRAB_CROWD.radius) crowd++;
+            }
+            if (crowd < CRAB_CROWD.most) kept.push(place);
+        }
+        for (const numbers of kept) {
+            addCrab('hermit', numbers);
         }
 
         // One draw a kind, of whichever of its crabs are near the eye
@@ -3248,11 +3456,25 @@ export class NoonCrabs extends Script {
         }
         this.entity.addComponent('render', { meshInstances: this.kinds.map(k => k.mi), castShadows: true, receiveShadows: true });
         nearDraws.push(...this.kinds.map(k => k.mi));
+
+        // The shade under the crabs nearest the eye, for the ground's shader (see terrainChunks),
+        // none of them throwing any to begin with
+        this.island = island;
+        this.where = { x: 0, z: 0, facing: 0, inside: 0 };
+        this.nearest = [];
+        this.shades = new Float32Array(CRAB_SHADES.count * 4);
+        this.shadesId = device.scope.resolve('crabShade[0]');
+        this.shadeCountId = device.scope.resolve('crabShades');
+        this._layShades();
     }
 
     postUpdate() {
         // (after the camera has moved, so a cut in the demo finds its crabs in the same frame)
         const eye = this.camera.getPosition();
+        const now = this.island.state.time;
+        const where = this.where;
+        const nearest = this.nearest;
+        nearest.length = 0;
         for (const kind of this.kinds) {
             // a square is near while any of it is within reach, and stays so until 10 m beyond
             let changed = false;
@@ -3264,10 +3486,79 @@ export class NoonCrabs extends Script {
                     changed = true;
                 }
             }
+
+            // Each crab near the eye takes fright as it comes near, and stands still in its shell
+            // until a while after it has gone off; then, its clock taking in the time it stood
+            // still, goes on as if it never stopped
+            for (const g of kind.groups) {
+                if (!g.near) continue;
+                const c = g.data;
+                for (let o = 0; o < c.length; o += CRAB_STRIDE) {
+                    crabWhere(c, o, now, kind.info.gait[3], where);
+                    const y = this.island.heightAt(where.x, where.z);
+                    const d = Math.hypot(where.x - eye.x, y - eye.y, where.z - eye.z);
+                    if (c[o + 8] < 0) {
+                        if (d < CRAB_FRIGHT.near) {
+                            c[o + 8] = now;
+                            c[o + 9] = CRAB_FRIGHTENED;
+                            changed = true;
+                        }
+                    } else if (c[o + 9] === CRAB_FRIGHTENED) {
+                        if (d > CRAB_FRIGHT.far) {
+                            c[o + 9] = now + CRAB_FRIGHT.wait;
+                            changed = true;
+                        }
+                    } else if (now >= c[o + 9]) {
+                        c[o + 3] -= c[o + 9] - c[o + 8];
+                        c[o + 8] = -1;
+                        c[o + 9] = 0;
+                        changed = true;
+                    } else if (d < CRAB_FRIGHT.near) {
+                        // (frightened again before it is out)
+                        c[o + 9] = CRAB_FRIGHTENED;
+                        changed = true;
+                    }
+                    if (d < CRAB_SHADES.reach) {
+                        nearest.push({ d, x: where.x, z: where.z, facing: where.facing, inside: where.inside, size: c[o + 12] });
+                    }
+                }
+            }
             if (changed) {
                 this._pack(kind);
             }
         }
+        this._layShades();
+    }
+
+    /**
+     * Lays the shade of each of the crabs nearest the eye, found by postUpdate, on the sand under
+     * it: under its shell and its legs, a little off away from the sun, and when it is in its
+     * shell, under the shell alone, darker; fading out as it goes out of reach.
+     *
+     * @private
+     */
+    _layShades() {
+        const { nearest, shades } = this;
+        const sun = this.island.state.sunDirection;
+        const off = CRAB_SHADE.height / Math.max(sun[1], 0.2);
+        nearest.sort((a, b) => a.d - b.d);
+        for (let i = 0; i < CRAB_SHADES.count; i++) {
+            const crab = nearest[i];
+            if (!crab) {
+                shades.set([0, 0, 1, 0], i * 4);
+                continue;
+            }
+            const { size, facing, inside } = crab;
+            const [across, back, reach, dark] = CRAB_SHADE.standing.map((v, k) => math.lerp(v, CRAB_SHADE.inside[k], inside));
+            const cos = Math.cos(facing);
+            const sin = Math.sin(facing);
+            shades[i * 4] = crab.x + (across * cos + back * sin - sun[0] * off) * size;
+            shades[i * 4 + 1] = crab.z + (back * cos - across * sin - sun[2] * off) * size;
+            shades[i * 4 + 2] = reach * size;
+            shades[i * 4 + 3] = dark * (1 - math.smoothstep(CRAB_SHADES.reach - 3, CRAB_SHADES.reach, crab.d));
+        }
+        this.shadesId.setValue(shades);
+        this.shadeCountId.setValue(Math.min(nearest.length, CRAB_SHADES.count));
     }
 
     /**
