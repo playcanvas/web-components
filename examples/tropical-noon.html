@@ -20,14 +20,15 @@
                 --pc-loading-bar-background: rgba(95, 225, 212, 0.14);
             }
 
-            /* A small card of sea glass in the corner: what the place is, and how to look around */
+            /* A small card of sea glass in the corner: what the place is, and how to look around. It
+               is as wide as its head, and the hint wraps within that. */
             .noon-panel {
                 position: absolute;
                 left: max(16px, env(safe-area-inset-left));
                 bottom: max(16px, env(safe-area-inset-bottom));
                 box-sizing: border-box;
-                width: min(330px, calc(100vw - 32px));
-                padding: 13px 16px 12px;
+                width: fit-content;
+                padding: 10px 10px 11px 16px;
                 background: linear-gradient(180deg, rgba(8, 44, 52, 0.55), rgba(4, 22, 30, 0.72));
                 border: 1px solid rgba(95, 225, 212, 0.26);
                 border-radius: 14px;
@@ -37,18 +38,23 @@
                 font: 400 13px/1.45 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
             }
 
+            /* (on the narrowest screens the title runs into its own padding, rather than push the
+               switches off the card) */
             .noon-panel h1 {
+                flex: 1 1 auto;
+                min-width: 0;
                 margin: 0;
+                padding-right: 10px;
                 font: 400 20px/1.1 'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, serif;
                 color: #fff4dc;
+                white-space: nowrap;
             }
 
-            /* The title, and beside it the sound's switch */
+            /* The title, and beside it the switch between the demo and walking, and the sound's */
             .noon-head {
                 display: flex;
                 align-items: center;
-                justify-content: space-between;
-                gap: 10px;
+                gap: 8px;
             }
 
             .noon-sound {
@@ -91,9 +97,11 @@
                 display: none;
             }
 
+            /* The hint, which never widens the card */
             .noon-panel p {
-                margin: 0;
+                margin: 6px 0 0;
                 color: rgba(246, 236, 214, 0.7);
+                contain: inline-size;
             }
 
             .noon-panel kbd {
@@ -101,23 +109,24 @@
                 color: #5fe1d4;
             }
 
-            /* The switch between the demo, exploring and walking */
+            /* The switch between the demo and walking, its two halves the same width */
             .noon-modes {
-                display: flex;
+                flex: none;
+                display: grid;
+                grid-auto-columns: 1fr;
+                grid-auto-flow: column;
                 gap: 2px;
-                margin: 8px 0 9px;
                 padding: 2px;
                 background: rgba(4, 22, 30, 0.5);
                 border: 1px solid rgba(95, 225, 212, 0.18);
-                border-radius: 9px;
+                border-radius: 14px;
             }
 
             .noon-mode {
-                flex: 1;
-                padding: 5px 0;
+                padding: 4px 10px;
                 background: none;
                 border: 0;
-                border-radius: 7px;
+                border-radius: 12px;
                 color: rgba(246, 236, 214, 0.7);
                 font: 500 12px/1.2 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
                 letter-spacing: 0.02em;
@@ -148,7 +157,6 @@
             }
 
             @media (hover: hover) {
-                .noon-panel[data-mode="explore"] .noon-hint[data-mode="explore"][data-input="keys"],
                 .noon-panel[data-mode="walk"][data-mouse="captured"] .noon-hint[data-mouse="captured"],
                 .noon-panel[data-mode="walk"]:not([data-mouse="captured"]) .noon-hint[data-mouse="free"] {
                     display: block;
@@ -156,7 +164,6 @@
             }
 
             @media (hover: none) {
-                .noon-panel[data-mode="explore"] .noon-hint[data-mode="explore"][data-input="touch"],
                 .noon-panel[data-mode="walk"] .noon-hint[data-mode="walk"][data-input="touch"] {
                     display: block;
                 }
@@ -206,7 +213,6 @@
             <pc-wasm name="Ammo" glue="modules/ammo/ammo.wasm.js" wasm="modules/ammo/ammo.wasm.wasm" fallback="modules/ammo/ammo.js"></pc-wasm>
             <pc-asset src="../node_modules/playcanvas/scripts/esm/camera-frame.mjs"></pc-asset>
             <pc-asset src="../node_modules/playcanvas/scripts/esm/dynamic-sky.mjs"></pc-asset>
-            <pc-asset src="../node_modules/playcanvas/scripts/esm/camera-controls.mjs"></pc-asset>
             <pc-asset src="../node_modules/playcanvas/scripts/esm/first-person-controller.mjs"></pc-asset>
             <pc-asset src="assets/scripts/tropical-noon.mjs"></pc-asset>
             <pc-scene>
@@ -216,12 +222,11 @@
                      sun's light kept in step with it, the scene's lighting from the sky, and the
                      haze that fades the distance into it. The sky's script comes before the camera
                      frame's, so the sky joins the frame, and colors the sun, before the first frame
-                     is drawn. Its view films the island in cut shots, hands it to the camera
-                     controls, or lends it to the walker. -->
+                     is drawn. Its view films the island in cut shots, or lends it to the
+                     walker. -->
                 <pc-entity name="camera">
                     <pc-camera fov="50" near-clip="0.1" far-clip="30000"></pc-camera>
                     <pc-script>
-                        <pc-script-instance name="cameraControls" move-speed="8" move-fast-speed="24" move-slow-speed="2" zoom-range="1 400"></pc-script-instance>
                         <pc-script-instance name="dynamicSkyEffect" attributes='{
                             "sun": { "azimuth": 340, "elevation": 70, "light": "entity:sun", "sunIntensity": 7 },
                             "day": { "turbidity": 2.0, "rayleigh": 2.0, "mieCoefficient": 0.004, "luminance": 0.55 },
@@ -343,6 +348,10 @@
         <div class="noon-panel example-panel" data-mode="demo" data-mouse="free">
             <div class="noon-head">
                 <h1>Tropical Noon</h1>
+                <div class="noon-modes" role="group" aria-label="View">
+                    <button type="button" class="noon-mode" data-mode="demo" aria-pressed="true">Demo</button>
+                    <button type="button" class="noon-mode" data-mode="walk" aria-pressed="false">Walk</button>
+                </div>
                 <button type="button" class="noon-sound" id="sound-toggle" aria-pressed="true" aria-label="Sound" title="Sound">
                     <svg class="sound-on" viewBox="0 0 24 24" aria-hidden="true">
                         <path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/>
@@ -352,14 +361,7 @@
                     </svg>
                 </button>
             </div>
-            <div class="noon-modes" role="group" aria-label="View">
-                <button type="button" class="noon-mode" data-mode="demo" aria-pressed="true">Demo</button>
-                <button type="button" class="noon-mode" data-mode="explore" aria-pressed="false">Explore</button>
-                <button type="button" class="noon-mode" data-mode="walk" aria-pressed="false">Walk</button>
-            </div>
-            <p class="noon-hint" data-mode="demo">The island, shot by shot. Choose Explore or Walk to take the camera.</p>
-            <p class="noon-hint" data-mode="explore" data-input="keys">Drag to look, <kbd>W A S D</kbd> to move, <kbd>1</kbd>&ndash;<kbd>6</kbd> for the viewpoints.</p>
-            <p class="noon-hint" data-mode="explore" data-input="touch">Drag to look, pinch to zoom, drag two fingers to move.</p>
+            <p class="noon-hint" data-mode="demo">The island, shot by shot. Choose Walk to explore it on foot.</p>
             <p class="noon-hint" data-mode="walk" data-input="keys" data-mouse="captured">The mouse looks, <kbd>W A S D</kbd> walk, <kbd>Shift</kbd> runs, <kbd>Space</kbd> jumps. <kbd>Esc</kbd> frees the mouse.</p>
             <p class="noon-hint" data-mode="walk" data-input="keys" data-mouse="free">Drag to look, <kbd>W A S D</kbd> walk, <kbd>Shift</kbd> runs, <kbd>Space</kbd> jumps.<span class="noon-capture"> Click the view to capture the mouse.</span></p>
             <p class="noon-hint" data-mode="walk" data-input="touch">Drag on the left to walk, further to run, and on the right to look. Double-tap to jump.</p>
