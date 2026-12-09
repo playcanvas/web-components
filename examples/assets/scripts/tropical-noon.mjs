@@ -467,6 +467,11 @@ export class NoonLight extends Script {
         const chooseFromEye = () => chooseBatches(this.camera.getPosition());
         this.app.on('prerender', chooseFromEye);
 
+        // and the shaders of what it draws only once near, compiled before the first frame rather
+        // than as the demo first comes near them
+        const warm = () => warmShaders(this.app, this.camera.getPosition());
+        this.app.once('framerender', warm);
+
         // a cut in the demo moves the eye at once, and the shadows' reach jumps with it rather
         // than easing in after it (see postUpdate)
         const cut = () => {
@@ -476,6 +481,7 @@ export class NoonLight extends Script {
 
         this.on('destroy', () => {
             this.app.off('prerender', chooseFromEye);
+            this.app.off('framerender', warm);
             this.app.off('noon:cut', cut);
             this._ripplePass?.destroy();
             this._rippleTarget.destroy();
@@ -1687,7 +1693,8 @@ export class NoonFish extends Script {
             const groups = this.groups.filter(g => g.species === name);
             const total = groups.reduce((n, g) => n + g.count, 0);
             if (!total) continue;
-            const vb = new VertexBuffer(device, format, total, { usage: BUFFER_DYNAMIC });
+            const data = new Float32Array(total * FISH_STRIDE);
+            const vb = new VertexBuffer(device, format, total, { usage: BUFFER_DYNAMIC, data });
             const mi = new MeshInstance(buildMesh(device, buildFish(info.shape)), material);
             mi.setInstancing(vb, true);
             mi.instancingCount = 0;
@@ -1702,9 +1709,10 @@ export class NoonFish extends Script {
             mi.setParameter('fishSheen', info.sheen);
             mi.setParameter('fishSwim', [...info.swim, info.reach, info.shadows]);
             mi.setParameter('fishHabit', [...info.habit, 0, 0]);
-            this.species.push({ info, groups, vb, mi, data: new Float32Array(total * FISH_STRIDE), aabb: new BoundingBox() });
+            this.species.push({ info, groups, vb, mi, data, aabb: new BoundingBox() });
         }
         this.entity.addComponent('render', { meshInstances: this.species.map(s => s.mi), castShadows: true, receiveShadows: true });
+        nearDraws.push(...this.species.map(s => s.mi));
     }
 
     postUpdate() {
@@ -1817,6 +1825,52 @@ const chooseBatches = (eye) => {
             near.castShadows = d < shadows;
             if (far) far.castShadows = d < shadows;
         }
+    }
+};
+
+/** The draws, besides the batches above, made only once the eye is near them: the fish. */
+const nearDraws = [];
+
+/**
+ * Compiles the shaders of everything drawn only once the eye is near it, which would otherwise
+ * compile as the demo first cuts to it, a stall of up to half a second on a first visit. One of
+ * each kind of batch, and each near draw, is shown, casting shadows if it ever does, and drawn
+ * wherever it lies (in view or not) in a render of its own before the first frame, which then
+ * draws over it.
+ *
+ * @param {import('playcanvas').AppBase} app - The app.
+ * @param {Vec3} eye - Where the eye is.
+ */
+const warmShaders = (app, eye) => {
+    // the first frame's choice first, so the throwaway render's own choosing leaves this be
+    chooseBatches(eye);
+    const kinds = new Map();
+    const add = (mi, casts) => {
+        const key = `${mi.material.id}/${mi.mesh.id}`;
+        const prior = kinds.get(key);
+        if (!prior || mi.instancingCount < prior.mi.instancingCount) {
+            kinds.set(key, { mi, casts: casts || !!prior?.casts });
+        }
+    };
+    for (const { near, far, shadows } of reachBatches) {
+        add(near, shadows !== null || near.castShadows);
+        if (far) add(far, shadows !== null || far.castShadows);
+    }
+    for (const mi of nearDraws) add(mi, mi.castShadows);
+    const shown = [...kinds.values()].map(({ mi, casts }) => {
+        const was = { mi, visible: mi.visible, castShadows: mi.castShadows, cull: mi.cull, count: mi.instancingCount };
+        mi.visible = true;
+        mi.castShadows = casts;
+        mi.cull = false;
+        mi.instancingCount = Math.max(mi.instancingCount, 1);
+        return was;
+    });
+    app.render();
+    for (const { mi, visible, castShadows, cull, count } of shown) {
+        mi.visible = visible;
+        mi.castShadows = castShadows;
+        mi.cull = cull;
+        mi.instancingCount = count;
     }
 };
 
