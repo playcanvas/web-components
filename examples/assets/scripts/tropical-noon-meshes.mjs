@@ -3673,3 +3673,335 @@ export const buildBird = (shape, colors, marks = false) => {
     }
     return geo;
 };
+
+// ---------------------------------------------------------------------------------------------
+// Crabs
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Starts a crab: the kit's geometry with what the crabs' shaders read besides (see crabChunks).
+ * `parts` is each vertex's part: x, what it is, 0 the body, 1 an eye, 2 a leg's thigh, 3 the
+ * rest of the leg below its knee, 4 a shell, 5 a feeler; y, which one, a leg's index (0-3 the
+ * right legs, front to back, 4-7 the left) or a side; z, how far out along it. `alts` is each
+ * vertex's color in the crab's other look, linear. `limbs` are its walking legs' links, as
+ * crabLeg leaves them. Whatever is added inside `as` takes the part and the other look given.
+ *
+ * @returns {Geo} The geometry, with `parts`, `alts`, `limbs` and `as`.
+ */
+const crabGeo = () => {
+    const geo = new Geo();
+    geo.parts = [];
+    geo.alts = [];
+    geo.limbs = [];
+    geo.as = (part, alt, add) => {
+        const first = geo.count;
+        add();
+        for (let i = first; i < geo.count; i++) {
+            const p = [geo.positions[i * 3], geo.positions[i * 3 + 1], geo.positions[i * 3 + 2]];
+            const c = typeof alt === 'function' ? alt(p, i - first) : alt;
+            geo.parts.push(part[0], part[1] ?? 0, typeof part[2] === 'function' ? part[2](p) : (part[2] ?? 0), 0);
+            geo.alts.push(c[0], c[1], c[2], 1);
+        }
+    };
+    return geo;
+};
+
+/**
+ * Adds a crab's walking leg, standing on the ground: from its hip a thigh up and out to its knee,
+ * then the rest of it out and down, bent again at its last joint so its tip points into the sand,
+ * with a knob at each joint. What its shaders bend it by goes in `geo.limbs`: its hip, its heading
+ * out, its thigh's length and the length from its knee to its tip, and their angles up from level.
+ *
+ * @param {Geo} geo - The crab (see crabGeo).
+ * @param {number} index - The leg: 0-3 the right legs, front to back, 4-7 the left.
+ * @param {number[]} hip - Where its hip is.
+ * @param {number} yaw - Which way it heads out from the hip: its angle from +x toward +z.
+ * @param {object} leg - Its shape.
+ * @param {number} leg.thigh - Its thigh's length.
+ * @param {number} leg.shin - How far its tip is from its knee.
+ * @param {number} leg.reach - How far out from its hip its tip stands.
+ * @param {number} leg.ground - How high the ground is.
+ * @param {number} leg.radius - How thick it is at its hip.
+ * @param {number[][]} colors - Its colors, linear: its thigh's, its shin's, its tip's and its
+ * joints'.
+ * @param {number[][]} alts - The same, in the other look.
+ */
+const crabLeg = (geo, index, hip, yaw, { thigh, shin, reach, ground, radius }, colors, alts) => {
+    const out = [Math.cos(yaw), 0, Math.sin(yaw)];
+    const at = ([r, y]) => [hip[0] + out[0] * r, hip[1] + y, hip[2] + out[2] * r];
+    // the knee up, the tip reach out and down on the ground
+    const tip = [reach, ground - hip[1]];
+    const d = Math.min(Math.hypot(tip[0], tip[1]), thigh + shin - 1e-4);
+    const up = Math.atan2(tip[1], tip[0]) + Math.acos(math.clamp((thigh * thigh + d * d - shin * shin) / (2 * thigh * d), -1, 1));
+    const knee = [thigh * Math.cos(up), thigh * Math.sin(up)];
+    const chord = [tip[0] - knee[0], tip[1] - knee[1]];
+    const span = Math.hypot(chord[0], chord[1]);
+    const down = Math.atan2(chord[1], chord[0]);
+    // the last joint up and out of the line from knee to tip, so the leg arches over
+    const bend = [knee[0] + chord[0] * 0.64 - chord[1] / span * span * 0.1, knee[1] + chord[1] * 0.64 + chord[0] / span * span * 0.1];
+    const [thighColor, shinColor, tipColor, jointColor] = colors;
+    const [thighAlt, shinAlt, tipAlt, jointAlt] = alts;
+    geo.as([2, index, 0.25], thighAlt, () => geo.cylinder(hip, at(knee), radius, radius * 0.82, 5, 1, () => thighColor, false));
+    geo.as([3, index, 0.5], jointAlt, () => geo.sphere(at(knee), [radius * 0.85, radius * 0.85, radius * 0.85], 5, 3, jointColor));
+    geo.as([3, index, 0.6], shinAlt, () => geo.cylinder(at(knee), at(bend), radius * 0.78, radius * 0.6, 5, 1, () => shinColor, false));
+    geo.as([3, index, 0.8], jointAlt, () => geo.sphere(at(bend), [radius * 0.6, radius * 0.6, radius * 0.6], 5, 3, jointColor));
+    geo.as([3, index, 0.95], tipAlt, () => geo.cylinder(at(bend), at(tip), radius * 0.55, radius * 0.08, 4, 1, () => tipColor, true));
+    geo.limbs[index] = { hip, yaw, thigh, shin: span, up, down };
+};
+
+/**
+ * A ghost crab, a meter across its carapace, its eyes to -z, standing with its middle at the
+ * origin and its feet on the ground 0.8 below: a near square, domed carapace, two eyes on long
+ * stalks topped with horns, a big white claw held across its front and a small one by it, and four
+ * pairs of long walking legs (see crabGeo for its parts).
+ *
+ * @param {object} colors - Its colors, linear: `back`, `under`, `front`, the carapace's; `claw`;
+ * `stalk`, `eye`, `horn`; `thigh`, `shin`, `tip`, `joint`, its legs'.
+ * @param {object} alts - The same, in its other look.
+ * @returns {Geo} The crab.
+ */
+export const buildGhostCrab = (colors, alts) => {
+    const geo = crabGeo();
+    const ground = -0.8;
+    const mottle = (c, p) => lerp(c, scale(c, 0.72), math.smoothstep(0.1, 0.5, noise(p[0] * 9 + 3.1, p[2] * 9 - 1.7, 0, 61)));
+
+    // The carapace: rings of rounded squares from its front to its back, closed at both ends
+    const profile = [
+        [-0.43, 0.44, 0.1, 0.14], [-0.36, 0.49, 0.15, 0.19], [-0.22, 0.5, 0.18, 0.21], [-0.05, 0.5, 0.19, 0.21],
+        [0.12, 0.49, 0.18, 0.2], [0.26, 0.46, 0.16, 0.18], [0.36, 0.41, 0.12, 0.15], [0.42, 0.33, 0.07, 0.1]
+    ];
+    const sides = 14;
+    const rings = profile.map(([z, half, top, bottom]) => {
+        const ring = [];
+        for (let k = 0; k < sides; k++) {
+            const a = (k / sides) * Math.PI * 2;
+            const c = Math.cos(a);
+            const s = Math.sin(a);
+            ring.push([Math.sign(c) * Math.pow(Math.abs(c), 0.55) * half, Math.sign(s) * Math.pow(Math.abs(s), 0.75) * (s > 0 ? top : bottom), z]);
+        }
+        return ring;
+    });
+    rings.unshift(rings[0].map(() => [0, 0.01, -0.46]));
+    rings.push(rings[rings.length - 1].map(() => [0, 0, 0.44]));
+    const shell = (look, p) => {
+        if (p[2] < -0.4) return look.front;
+        return p[1] > 0.02 ? mottle(look.back, p) : look.under;
+    };
+    geo.as([0, 0, 0], p => shell(alts, p), () => geo.loft(rings, p => shell(colors, p)));
+
+    // The eyes, on stalks standing up from the front corners, each topped with a horn
+    for (const side of [1, -1]) {
+        const which = side > 0 ? 0 : 1;
+        const base = [side * 0.3, 0.06, -0.38];
+        geo.as([1, which, 0.3], alts.stalk, () => geo.cylinder(base, [side * 0.34, 0.4, -0.43], 0.045, 0.04, 5, 1, () => colors.stalk, false));
+        geo.as([1, which, 0.7], alts.eye, () => geo.sphere([side * 0.345, 0.47, -0.435], [0.065, 0.12, 0.065], 6, 4, colors.eye));
+        geo.as([1, which, 1], alts.horn, () => geo.cylinder([side * 0.345, 0.56, -0.435], [side * 0.36, 0.74, -0.42], 0.022, 0.004, 4, 1, () => colors.horn, true));
+    }
+
+    // The claws: the big one's arm reaching forward from under the right front corner, its palm
+    // across the front, its fingers pointing down past the middle; the small one tucked under
+    // the left
+    const arm = [[0.3, -0.12, -0.34], [0.26, -0.2, -0.56], [0.12, -0.17, -0.64]];
+    geo.as([0, 0, 0], alts.claw, () => {
+        geo.cylinder(arm[0], arm[1], 0.07, 0.065, 5, 1, () => colors.claw, false);
+        geo.cylinder(arm[1], arm[2], 0.065, 0.075, 5, 1, () => colors.claw, false);
+        geo.sphere([0.0, -0.15, -0.68], [0.18, 0.12, 0.075], 8, 5, colors.claw);
+        geo.cylinder([-0.14, -0.2, -0.68], [-0.3, -0.33, -0.66], 0.05, 0.012, 4, 1, () => colors.claw, true);
+        geo.cylinder([-0.12, -0.1, -0.69], [-0.29, -0.26, -0.67], 0.04, 0.01, 4, 1, () => colors.claw, true);
+        geo.cylinder([-0.3, -0.1, -0.33], [-0.24, -0.2, -0.5], 0.045, 0.045, 5, 1, () => colors.claw, false);
+        geo.sphere([-0.16, -0.22, -0.53], [0.09, 0.065, 0.055], 6, 4, colors.claw);
+        geo.cylinder([-0.09, -0.25, -0.55], [-0.01, -0.33, -0.56], 0.028, 0.008, 4, 1, () => colors.claw, true);
+    });
+
+    // Four pairs of legs, the middle two the longest, splayed out to the sides, their knees about
+    // as high as the carapace's top
+    const legs = [
+        { z: -0.22, yaw: -0.85, thigh: 0.55, shin: 0.85, reach: 0.8, radius: 0.064 },
+        { z: -0.06, yaw: -0.3, thigh: 0.66, shin: 1, reach: 1.02, radius: 0.072 },
+        { z: 0.1, yaw: 0.25, thigh: 0.66, shin: 0.98, reach: 1, radius: 0.072 },
+        { z: 0.25, yaw: 0.8, thigh: 0.55, shin: 0.82, reach: 0.78, radius: 0.064 }
+    ];
+    legs.forEach((leg, i) => {
+        for (const side of [1, -1]) {
+            const hip = [side * 0.46, -0.1, leg.z];
+            crabLeg(geo, side > 0 ? i : i + 4, hip, side > 0 ? leg.yaw : Math.PI - leg.yaw, { ...leg, ground },
+                [colors.thigh, colors.shin, colors.tip, colors.joint], [alts.thigh, alts.shin, alts.tip, alts.joint]);
+        }
+    });
+    return geo;
+};
+
+/**
+ * A land hermit crab in a turban snail's shell, the shell some 0.6 across and as long, its eyes to
+ * -z, standing with its middle at the origin and its feet on the ground 0.22 below: the shell
+ * resting on the ground behind it, its mouth facing forward and down, its spire pointing back and
+ * up over the crab's right; and out of its mouth the crab's front, its eyes on short stalks, two
+ * long feelers and two short, its big left claw across the mouth and its small right one, and its
+ * two pairs of walking legs (see crabGeo for its parts).
+ *
+ * @param {object} colors - Its colors, linear: `body`, `claw`, `tip`, its legs' tips; `eye`,
+ * `feeler`; `shell`, `band`, its shell's and the bands on it, `lip`, its mouth's rim, and
+ * `mouth`, inside its mouth.
+ * @param {object} alts - The same, in its other look.
+ * @returns {Geo} The crab.
+ */
+export const buildHermitCrab = (colors, alts) => {
+    const geo = crabGeo();
+    const ground = -0.22;
+    const rng = random(77);
+    const grains = (c, p) => {
+        const g = noise(p[0] * 60 + 5.3, p[2] * 60 + p[1] * 40, 0, 71);
+        return g > 0.35 ? lerp(c, [0.85, 0.8, 0.74], 0.55) : c;
+    };
+
+    // The shell, a turban snail's: a tube coiled round its axis, growing as it goes, each whorl
+    // wrapped over the last, from the apex to the mouth, where the crab comes out of it; built on
+    // its own axes, the apex at the origin, the axis up z, then turned so its mouth faces forward
+    // and down and its spire points back and up, over the crab's right
+    const growth = 2.3;
+    const climb = 1.4;
+    const whorl = 0.19;
+    const turns = 3.4;
+    const sides = 12;
+    const perTurn = 12;
+    const scaleAt = theta => Math.pow(growth, theta / (Math.PI * 2));
+    const centerAt = theta => scale([Math.cos(theta), -Math.sin(theta), -climb], whorl * scaleAt(theta));
+    const ringAt = (theta, size, color, alt) => {
+        const center = centerAt(theta);
+        const out = [Math.cos(theta), -Math.sin(theta), 0];
+        const radius = whorl * scaleAt(theta) * size;
+        const ring = [];
+        for (let k = 0; k < sides; k++) {
+            const a = (k / sides) * Math.PI * 2;
+            // spiral cords along the coil
+            const r = radius * (1 + 0.05 * Math.max(0, Math.cos(a * 4)) + 0.02 * (rng() - 0.5));
+            ring.push(add(center, add(scale(out, Math.cos(a) * r), [0, 0, Math.sin(a) * r])));
+            const banded = k === 2 || k === 3 || k === 8;
+            shellColors.push(color ?? (banded ? colors.band : colors.shell));
+            shellAlts.push(alt ?? (banded ? alts.band : alts.shell));
+        }
+        return ring;
+    };
+    const shellColors = [];
+    const shellAlts = [];
+    const rings = [];
+    // in from the lip of the mouth to the dark inside, then out round the whorls to the apex
+    rings.push(ringAt(-0.7, 0, colors.mouth, alts.mouth));
+    rings.push(ringAt(-0.25, 0.8, colors.mouth, alts.mouth));
+    for (let r = 0; r <= turns * perTurn; r++) {
+        rings.push(ringAt(-(r / perTurn) * Math.PI * 2, 1, r === 0 ? colors.lip : null, r === 0 ? alts.lip : null));
+    }
+    rings.push(rings[rings.length - 1].map(() => [0, 0, 0]));
+    for (let k = 0; k < sides; k++) {
+        shellColors.push(colors.shell);
+        shellAlts.push(alts.shell);
+    }
+    // turned and set in place: the mouth's middle just behind the crab's front
+    const mouthAt = centerAt(0);
+    const spire = normalize([0.35, 0.8, 0.55]);
+    const facing = normalize(sub([0, -0.3, -1], scale(spire, dot([0, -0.3, -1], spire))));
+    const across = cross(scale(facing, -1), spire);
+    const place = p => {
+        const q = sub(p, mouthAt);
+        return add([0, 0.05, -0.02], add(add(scale(across, q[0]), scale(facing, -q[1])), scale(spire, q[2])));
+    };
+    for (const ring of rings) ring.forEach((p, k) => (ring[k] = place(p)));
+    let next = 0;
+    geo.as([4, 0, 0], (p, i) => shellAlts[i], () => geo.loft(rings, () => shellColors[next++]));
+
+    // The crab's front, out of the shell's mouth
+    geo.as([0, 0, 0], alts.body, () => geo.sphere([0, 0.1, -0.12], [0.1, 0.07, 0.1], 7, 4, colors.body));
+    for (const side of [1, -1]) {
+        const which = side > 0 ? 0 : 1;
+        geo.as([1, which, 0.5], alts.body, () => geo.cylinder([side * 0.04, 0.13, -0.19], [side * 0.06, 0.23, -0.24], 0.018, 0.016, 4, 1, () => colors.body, false));
+        geo.as([1, which, 1], alts.eye, () => geo.sphere([side * 0.062, 0.245, -0.25], [0.026, 0.03, 0.026], 5, 3, colors.eye));
+        // the long feelers, curving forward and out, and the short ones
+        const root = [side * 0.025, 0.12, -0.22];
+        const points = [root, [side * 0.07, 0.24, -0.4], [side * 0.15, 0.3, -0.6], [side * 0.27, 0.3, -0.82]];
+        for (let s = 0; s < 3; s++) {
+            geo.as([5, which, p => Math.min(distance(p, root) / 0.75, 1)], alts.feeler, () => geo.cylinder(points[s], points[s + 1], 0.008 - s * 0.002, 0.006 - s * 0.002, 3, 1, () => colors.feeler, s === 2));
+        }
+        geo.as([5, which, p => Math.min(distance(p, root) / 0.75, 1) * 0.4], alts.feeler, () => geo.cylinder([side * 0.015, 0.1, -0.22], [side * 0.05, 0.17, -0.34], 0.006, 0.003, 3, 1, () => colors.feeler, true));
+    }
+    // the big left claw across the mouth, the small right one by it
+    geo.as([0, 0, 0], p => grains(alts.claw, p), () => {
+        geo.sphere([-0.08, 0.02, -0.23], [0.12, 0.1, 0.07], 8, 5, colors.claw);
+        geo.cylinder([-0.03, -0.02, -0.29], [0.04, -0.06, -0.33], 0.035, 0.01, 4, 1, () => colors.claw, true);
+        geo.sphere([0.1, 0.0, -0.25], [0.055, 0.05, 0.05], 6, 4, colors.claw);
+        geo.cylinder([0.12, -0.02, -0.29], [0.1, -0.06, -0.33], 0.022, 0.006, 4, 1, () => colors.claw, true);
+    });
+    for (let i = 0; i < geo.count; i++) {
+        if (geo.parts[i * 4] === 0 && geo.positions[i * 3 + 2] < -0.18) {
+            const p = [geo.positions[i * 3], geo.positions[i * 3 + 1], geo.positions[i * 3 + 2]];
+            const g = grains([geo.colors[i * 4], geo.colors[i * 4 + 1], geo.colors[i * 4 + 2]], p);
+            geo.colors[i * 4] = g[0];
+            geo.colors[i * 4 + 1] = g[1];
+            geo.colors[i * 4 + 2] = g[2];
+        }
+    }
+
+    // Two pairs of walking legs, reaching forward and out
+    const legs = [
+        { z: -0.16, yaw: -1.05, thigh: 0.24, shin: 0.34, reach: 0.34, radius: 0.036 },
+        { z: -0.08, yaw: -0.55, thigh: 0.26, shin: 0.36, reach: 0.38, radius: 0.036 }
+    ];
+    legs.forEach((leg, i) => {
+        for (const side of [1, -1]) {
+            const hip = [side * 0.08, 0.03, leg.z];
+            crabLeg(geo, side > 0 ? i : i + 4, hip, side > 0 ? leg.yaw : Math.PI - leg.yaw, { ...leg, ground },
+                [colors.body, colors.body, colors.tip, colors.body], [alts.body, alts.body, alts.tip, alts.body]);
+        }
+    });
+    return geo;
+};
+
+/**
+ * A ghost crab's burrow, its mouth at the origin, the sand it dug out thrown along +z: the hole,
+ * black inside, its wall in shade round its rim, and a fan of pellets of sand.
+ *
+ * @param {() => number} rng - Random numbers.
+ * @param {number[]} sand - The pellets' color.
+ * @returns {Geo} The burrow.
+ */
+export const buildBurrow = (rng, sand) => {
+    const geo = new Geo();
+    const sides = 14;
+    const up = [0, 1, 0];
+    const dark = [0.035, 0.03, 0.025, 1];
+    const wall = [sand[0] * 0.55, sand[1] * 0.52, sand[2] * 0.5, 1];
+    // a little oval, a little uneven
+    const radius = 0.022 + rng() * 0.008;
+    const round = Array.from({ length: sides }, (_, k) => {
+        const a = (k / sides) * Math.PI * 2;
+        const r = radius * (1 + 0.07 * Math.sin(a * 3 + rng() * 6));
+        return [Math.cos(a) * r, Math.sin(a) * r * 0.85];
+    });
+    const center = geo.vertex([0, 0.002, 0], up, 0, 0, dark);
+    const inner = geo.count;
+    for (const [x, z] of round) geo.vertex([x * 0.7, 0.002, z * 0.7], up, 0, 0, dark);
+    const outer = geo.count;
+    for (const [x, z] of round) geo.vertex([x, 0.002, z], up, 0, 0, wall);
+    for (let k = 0; k < sides; k++) {
+        const next = (k + 1) % sides;
+        geo.tri(center, inner + next, inner + k);
+        geo.tri(inner + k, outer + next, outer + k);
+        geo.tri(inner + k, inner + next, outer + next);
+    }
+    // the pellets, thrown out in a fan, fewer and further apart toward its end
+    // (lit as the sand under them is, their normals turned most of the way up, so the light the
+    // sand sends back up onto their sides does not make little lenses of them)
+    const pellets = 18 + Math.floor(rng() * 14);
+    for (let i = 0; i < pellets; i++) {
+        const along = radius + 0.01 + Math.pow(rng(), 1.4) * (0.18 + rng() * 0.1);
+        const off = (rng() - 0.5) * (0.03 + along * 0.8);
+        const r = 0.0015 + rng() * 0.0025;
+        const tint = 0.95 + rng() * 0.1;
+        const first = geo.count;
+        geo.sphere([off, 0, along], [r, r * 0.55, r], 5, 3, [sand[0] * tint, sand[1] * tint, sand[2] * tint, 1]);
+        for (let k = first; k < geo.count; k++) {
+            const n = normalize([geo.normals[k * 3] * 0.35, geo.normals[k * 3 + 1] * 0.35 + 1, geo.normals[k * 3 + 2] * 0.35]);
+            geo.normals.splice(k * 3, 3, ...n);
+        }
+    }
+    return geo;
+};

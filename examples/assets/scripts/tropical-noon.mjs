@@ -18,6 +18,7 @@ import {
     Quat,
     RenderPassShaderQuad,
     RenderTarget,
+    SEMANTIC_ATTR9,
     SEMANTIC_ATTR10,
     SEMANTIC_ATTR11,
     SEMANTIC_ATTR12,
@@ -48,11 +49,14 @@ import {
     bakeOcclusion,
     buildBird,
     buildBoat,
+    buildBurrow,
     buildCoconut,
     buildCorals,
     buildDeadwood,
     buildDriftwood,
     buildFish,
+    buildGhostCrab,
+    buildHermitCrab,
     buildFallenFrond,
     buildJetty,
     buildFarIsland,
@@ -79,6 +83,7 @@ import {
     RING_SOURCES,
     RING_STEP,
     coralChunks,
+    crabChunks,
     hullChunks,
     farIslandChunks,
     fishChunks,
@@ -2799,6 +2804,69 @@ const DRIFTWOOD_FADE = 150;
 const FALLEN_FADE = 150;
 
 /**
+ * How far inland of the beach line, on a bearing, the beach rises to a height.
+ *
+ * @param {object} island - The island.
+ * @param {number} angle - The bearing, atan2(z, x).
+ * @param {number} height - The height, in meters above the sea's datum.
+ * @returns {number} Meters inland.
+ */
+const beachInland = (island, angle, height) => {
+    let lo = 0;
+    let hi = 30;
+    for (let i = 0; i < 14; i++) {
+        const mid = (lo + hi) / 2;
+        const [x, z] = onShore(angle, mid);
+        if (island.heightAt(x, z) < height) lo = mid;
+        else hi = mid;
+    }
+    return (lo + hi) / 2;
+};
+
+/**
+ * Whether a point on the beach is clear of the jetty's steps.
+ *
+ * @param {number} x - World x.
+ * @param {number} z - World z.
+ * @returns {boolean} True if nothing there is in their way.
+ */
+const clearOfSteps = (x, z) => {
+    const { along, across } = jettyLocal(x, z);
+    return !(along > -4 && along < 6 && Math.abs(across) < 1.8);
+};
+
+const groundNormal = [0, 1, 0];
+const worldUp = new Vec3(0, 1, 0);
+
+/**
+ * A transform for something lying on the ground, tilted to its slope.
+ *
+ * @param {object} island - The island.
+ * @param {number} x - World x.
+ * @param {number} z - World z.
+ * @param {number} yaw - Its turn about the ground's normal, in degrees.
+ * @param {number} size - Its scale.
+ * @param {number} [sink] - How far it is sunk into the ground, in meters.
+ * @returns {Mat4} The transform.
+ */
+const lieOnSand = (island, x, z, yaw, size, sink = 0) => {
+    island.normalAt(x, z, groundNormal);
+    const n = new Vec3(groundNormal[0], groundNormal[1], groundNormal[2]);
+    const axis = new Vec3().cross(worldUp, n);
+    const tilt = axis.length() > 1e-5 ? new Quat().setFromAxisAngle(axis.normalize(), Math.acos(math.clamp(n.y, -1, 1)) * math.RAD_TO_DEG) : new Quat();
+    const q = tilt.mul(new Quat().setFromEulerAngles(0, yaw, 0));
+    return new Mat4().setTRS(new Vec3(x, island.heightAt(x, z) - sink, z), q, new Vec3(size, size, size));
+};
+
+/**
+ * The yaw that lays something's x along the beach at a bearing.
+ *
+ * @param {number} angle - The bearing, atan2(z, x).
+ * @returns {number} The yaw, in degrees.
+ */
+const alongShore = angle => Math.atan2(-Math.cos(angle), -Math.sin(angle)) * math.RAD_TO_DEG;
+
+/**
  * What the sea and the palms leave on the beach. Along every beach, a little above the wet sand,
  * the wrack line of the last high tide: mats and heaps of sea grass and weed, in clumps with gaps
  * between, thick along some stretches and thin along others, with driftwood and coconuts among
@@ -2816,36 +2884,9 @@ export class NoonStrand extends Script {
         const rng = random(4096);
         const make = geo => buildMesh(device, geo);
 
-        // How far inland on a bearing the beach rises to a height
-        const inlandAt = (angle, height) => {
-            let lo = 0;
-            let hi = 30;
-            for (let i = 0; i < 14; i++) {
-                const mid = (lo + hi) / 2;
-                const [x, z] = onShore(angle, mid);
-                if (island.heightAt(x, z) < height) lo = mid;
-                else hi = mid;
-            }
-            return (lo + hi) / 2;
-        };
-        // nothing on the jetty's steps
-        const clear = (x, z) => {
-            const { along, across } = jettyLocal(x, z);
-            return !(along > -4 && along < 6 && Math.abs(across) < 1.8);
-        };
-        // a transform lying on the ground there, tilted to its slope, turned to a yaw (degrees)
-        const normal = [0, 1, 0];
-        const up = new Vec3(0, 1, 0);
-        const lie = (x, z, yaw, size, sink = 0) => {
-            island.normalAt(x, z, normal);
-            const n = new Vec3(normal[0], normal[1], normal[2]);
-            const axis = new Vec3().cross(up, n);
-            const tilt = axis.length() > 1e-5 ? new Quat().setFromAxisAngle(axis.normalize(), Math.acos(math.clamp(n.y, -1, 1)) * math.RAD_TO_DEG) : new Quat();
-            const q = tilt.mul(new Quat().setFromEulerAngles(0, yaw, 0));
-            return new Mat4().setTRS(new Vec3(x, island.heightAt(x, z) - sink, z), q, new Vec3(size, size, size));
-        };
-        // the yaw that lays something's x along the beach at a bearing
-        const alongShore = angle => Math.atan2(-Math.cos(angle), -Math.sin(angle)) * math.RAD_TO_DEG;
+        const inlandAt = (angle, height) => beachInland(island, angle, height);
+        const clear = clearOfSteps;
+        const lie = (x, z, yaw, size, sink = 0) => lieOnSand(island, x, z, yaw, size, sink);
 
         const mats = [[], [], []];
         // a few shapes of each, as few as pass for many, for each is drawn in its own batches
@@ -3012,6 +3053,315 @@ export class NoonStrand extends Script {
         meshInstances.forEach((mi) => {
             mi.castShadow = ['driftwood', 'coconuts'].includes(mi.material.name);
         });
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The crabs
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * The beach's crabs: what each kind looks like, in its two looks, linear (see buildGhostCrab and
+ * buildHermitCrab); how they step: how far a stride takes them and how high a foot lifts, in sizes,
+ * the share of a stride a foot is down, and the share of a trip they speed up over, and slow down
+ * over; how high their middles stand, in sizes, how much higher running, and how far a hermit
+ * crab's shell rocks with each step, in degrees; how glossy they are; and how far off they are
+ * drawn, and cast shadows.
+ */
+const CRAB_SPECIES = {
+    // horn-eyed ghost crabs, dashing about their burrows on the upper beach: dark brown-violet
+    // adults with a white claw, and pale ones the sand's color
+    ghost: {
+        build: buildGhostCrab,
+        colors: {
+            back: [0.045, 0.023, 0.025], under: [0.3, 0.25, 0.19], front: [0.08, 0.05, 0.045], claw: [0.83, 0.79, 0.72],
+            stalk: [0.36, 0.3, 0.2], eye: [0.42, 0.4, 0.31], horn: [0.03, 0.025, 0.02],
+            thigh: [0.52, 0.36, 0.16], shin: [0.45, 0.31, 0.15], tip: [0.22, 0.13, 0.06], joint: [0.3, 0.19, 0.09]
+        },
+        alts: {
+            back: [0.42, 0.35, 0.22], under: [0.55, 0.48, 0.36], front: [0.45, 0.38, 0.26], claw: [0.72, 0.67, 0.56],
+            stalk: [0.55, 0.47, 0.32], eye: [0.2, 0.18, 0.14], horn: [0.3, 0.25, 0.17],
+            thigh: [0.58, 0.48, 0.31], shin: [0.56, 0.47, 0.31], tip: [0.38, 0.31, 0.2], joint: [0.5, 0.41, 0.26]
+        },
+        gait: [2.6, 0.35, 0.5, 0.15], body: [0.8, 0.18, 0], gloss: 0.12, reach: 28, shadows: 12
+    },
+    // land hermit crabs, under the palms and along the wrack: strawberry-red ones in chalky white
+    // shells, and pale ones in banded shells
+    hermit: {
+        build: buildHermitCrab,
+        colors: {
+            body: [0.58, 0.045, 0.032], claw: [0.6, 0.05, 0.035], tip: [0.62, 0.12, 0.03], eye: [0.02, 0.02, 0.02],
+            feeler: [0.72, 0.16, 0.025], shell: [0.79, 0.73, 0.61], band: [0.64, 0.56, 0.44], lip: [0.86, 0.8, 0.7], mouth: [0.12, 0.05, 0.035]
+        },
+        alts: {
+            body: [0.58, 0.46, 0.3], claw: [0.68, 0.55, 0.38], tip: [0.7, 0.25, 0.05], eye: [0.02, 0.02, 0.02],
+            feeler: [0.6, 0.3, 0.1], shell: [0.75, 0.65, 0.49], band: [0.19, 0.08, 0.03], lip: [0.82, 0.74, 0.6], mouth: [0.25, 0.12, 0.06]
+        },
+        gait: [0.32, 0.1, 0.6, 0.3], body: [0.22, 0, 7], gloss: 0.15, reach: 22, shadows: 10
+    }
+};
+
+/** How many floats each crab takes in its kind's instance buffer: four vec4s (see crabChunks). */
+const CRAB_STRIDE = 16;
+
+/** The sides of the squares of beach the crabs are gathered by, to be drawn while near the eye. */
+const CRAB_CELL = 20;
+
+/** How far off a burrow is drawn, in meters: a few pixels across there. */
+const BURROW_FADE = 30;
+
+/** The color of the sand ghost crabs dig out of their burrows: a little paler than the beach's. */
+const SPOIL = [0.88, 0.82, 0.72];
+
+/**
+ * Where ghost crabs have their burrows on purpose, lower down the beach than most, in view of the
+ * demo's wrack and swash shots (see NoonView): a few meters ahead of the wrack shot's camera, and
+ * at the right of the swash shot's, their crabs running down into it; a span of bearings, a span
+ * of meters inland, how many burrows, and how far further toward the sea their crabs run, at the
+ * most.
+ */
+const CRAB_SPOTS = [
+    { angles: [3.612, 3.624], inland: [6, 7], count: 4, lean: 1.5 },
+    { angles: [2.835, 2.86], inland: [5.5, 6.5], count: 4, lean: 3.5 }
+];
+
+/**
+ * The beach's crabs: ghost crabs by their burrows on the upper beach, in colonies along some
+ * stretches of it and none along others, standing a while, then dashing sideways a meter or two
+ * and stopping dead, or vanishing into their burrows to come out again later, eyes first; and
+ * land hermit crabs in their shells, in the palms' shade and along the wrack line, walking slowly
+ * head first, stopping often, now and then pulling back into their shells. How they go is worked
+ * out on the GPU (see crabChunks): each crab is a few numbers, set once. Each kind is one
+ * instanced draw of those near the eye, which this script picks, as the fish's does. The burrows,
+ * a dark hole and a fan of dug sand each, are drawn in batches of their own.
+ */
+export class NoonCrabs extends Script {
+    static scriptName = 'noonCrabs';
+
+    /**
+     * The camera: the crabs near it are drawn.
+     *
+     * @attribute
+     * @type {EntityType}
+     */
+    camera = null;
+
+    initialize() {
+        const island = getIsland(this.app);
+        const device = this.app.graphicsDevice;
+        const rng = random(3313);
+
+        // Each kind's crabs, by the square of the beach they live in
+        const cells = { ghost: new Map(), hermit: new Map() };
+        /**
+         * Adds a crab.
+         *
+         * @param {string} kind - Its kind.
+         * @param {number[]} numbers - Its numbers (see crabChunks): its home, x and z, which way it
+         * faces there, its clock; how far it goes, how long a round takes, how fast it goes, the
+         * share of rounds it hides; which way and how far further it goes, the least and most
+         * share of a round it stands; its size, its seed, its look and how fast it turns.
+         */
+        const addCrab = (kind, numbers) => {
+            const [x, z] = numbers;
+            const key = `${Math.floor(x / CRAB_CELL)},${Math.floor(z / CRAB_CELL)}`;
+            let cell = cells[kind].get(key);
+            if (!cell) {
+                cell = { list: [], min: [Infinity, Infinity], max: [-Infinity, -Infinity] };
+                cells[kind].set(key, cell);
+            }
+            cell.list.push(numbers);
+            const roams = numbers[4] + Math.hypot(numbers[8], numbers[9]) + 0.2;
+            cell.min = [Math.min(cell.min[0], x - roams), Math.min(cell.min[1], z - roams)];
+            cell.max = [Math.max(cell.max[0], x + roams), Math.max(cell.max[1], z + roams)];
+        };
+
+        // Ghost crabs, each by its burrow on the upper beach, from a little above the wrack to the
+        // edge of the scrub, pale young ones lower down, facing the sea at home and running
+        // further toward it; and burrows whose crabs are long gone
+        const burrows = [];
+        let angle = rng();
+        while (angle < Math.PI * 2) {
+            angle += (1.2 + rng() * 2.4) / shoreRadius(angle);
+            const cx = Math.cos(angle);
+            const sz = Math.sin(angle);
+            const colony = math.smoothstep(-0.15, 0.3, fbm(cx * 4.3 + 7.1, sz * 4.3 - 3.7, 2));
+            if (rng() > colony) continue;
+            const height = 0.6 + rng() * 0.55;
+            const [x, z] = onShore(angle, beachInland(island, angle, height) + (rng() - 0.5) * 1.2);
+            if (!clearOfSteps(x, z) || island.heightAt(x, z) < 0.5) continue;
+            burrows.push(lieOnSand(island, x, z, rng() * 360, 0.85 + rng() * 0.35));
+            if (rng() < 0.3) continue;
+            const adult = rng() < height - 0.45;
+            const lean = 0.5 + rng() * 1.3;
+            addCrab('ghost', [
+                x, z, Math.atan2(-cx, -sz), rng() * 1000,
+                0.6 + rng() * 1.4, 4 + rng() * 4, 1.1 + rng() * 0.8, 0.18 + rng() * 0.17,
+                cx * lean, sz * lean, 0.3, 0.75,
+                adult ? 0.04 + rng() * 0.01 : 0.03 + rng() * 0.012, rng() * 97, adult ? rng() * 0.15 : 0.75 + rng() * 0.25, 7
+            ]);
+        }
+
+        // and where the demo looks, a busy colony, its crabs out more often and for less long
+        for (const spot of CRAB_SPOTS) {
+            for (let i = 0; i < spot.count; i++) {
+                const along = math.lerp(spot.angles[0], spot.angles[1], (i + rng()) / spot.count);
+                const [x, z] = onShore(along, math.lerp(spot.inland[0], spot.inland[1], rng()));
+                burrows.push(lieOnSand(island, x, z, rng() * 360, 0.85 + rng() * 0.3));
+                const lean = spot.lean * (0.6 + rng() * 0.4);
+                const adult = i % 2 === 0;
+                addCrab('ghost', [
+                    x, z, Math.atan2(-Math.cos(along), -Math.sin(along)), rng() * 1000,
+                    0.6 + rng() * 0.8, 3.5 + rng() * 2, 1.2 + rng() * 0.6, 0.1,
+                    Math.cos(along) * lean, Math.sin(along) * lean, 0.25, 0.6,
+                    adult ? 0.04 + rng() * 0.01 : 0.032 + rng() * 0.01, rng() * 97, adult ? rng() * 0.15 : 0.75 + rng() * 0.25, 7
+                ]);
+            }
+        }
+
+        // Hermit crabs, about the foot of a palm, in its shade, and along the wrack line
+        const addHermit = (x, z) => {
+            addCrab('hermit', [
+                x, z, rng() * Math.PI * 2, rng() * 1000,
+                0.25 + rng() * 0.35, 18 + rng() * 16, 0.025 + rng() * 0.025, 0.2,
+                0, 0, 0.15, 0.5,
+                0.03 + rng() * 0.025, rng() * 97, rng(), 0.9
+            ]);
+        };
+        for (const palm of island.palms) {
+            if (palm.young || rng() < 0.6) continue;
+            const count = 1 + Math.floor(rng() * 2);
+            for (let k = 0; k < count; k++) {
+                const a = rng() * Math.PI * 2;
+                const d = 1 + rng() * 1.5;
+                const x = palm.x + Math.cos(a) * d;
+                const z = palm.z + Math.sin(a) * d;
+                if (island.heightAt(x, z) > 0.45 && clearOfSteps(x, z)) addHermit(x, z);
+            }
+        }
+        angle = rng();
+        while (angle < Math.PI * 2) {
+            angle += (5 + rng() * 12) / shoreRadius(angle);
+            if (rng() < 0.5) continue;
+            const [x, z] = onShore(angle, beachInland(island, angle, 0.5 + rng() * 0.1) + rng() - 0.5);
+            if (clearOfSteps(x, z)) addHermit(x, z);
+        }
+
+        // One draw a kind, of whichever of its crabs are near the eye
+        const material = islandMaterial({ name: 'crab', diffuseVertexColor: true, vertexColorGamma: false }, crabChunks());
+        material.setAttribute('crabHome', SEMANTIC_ATTR11);
+        material.setAttribute('crabWays', SEMANTIC_ATTR12);
+        material.setAttribute('crabPlace', SEMANTIC_ATTR13);
+        material.setAttribute('crabOwn', SEMANTIC_ATTR14);
+        material.setAttribute('crabPart', SEMANTIC_ATTR10);
+        material.setAttribute('crabAlt', SEMANTIC_ATTR9);
+        material.update();
+        const format = new VertexFormat(device, [
+            { semantic: SEMANTIC_ATTR11, components: 4, type: TYPE_FLOAT32 },
+            { semantic: SEMANTIC_ATTR12, components: 4, type: TYPE_FLOAT32 },
+            { semantic: SEMANTIC_ATTR13, components: 4, type: TYPE_FLOAT32 },
+            { semantic: SEMANTIC_ATTR14, components: 4, type: TYPE_FLOAT32 }
+        ]);
+        this.kinds = [];
+        for (const name in CRAB_SPECIES) {
+            const info = CRAB_SPECIES[name];
+            const groups = [...cells[name].values()].map(({ list, min, max }) => ({
+                count: list.length,
+                data: new Float32Array(list.flat()),
+                x: (min[0] + max[0]) / 2,
+                z: (min[1] + max[1]) / 2,
+                radius: Math.hypot(max[0] - min[0], max[1] - min[1]) / 2,
+                near: false
+            }));
+            const total = groups.reduce((n, g) => n + g.count, 0);
+            if (!total) continue;
+            const data = new Float32Array(total * CRAB_STRIDE);
+            const vb = new VertexBuffer(device, format, total, { usage: BUFFER_DYNAMIC, data });
+            const geo = info.build(info.colors, info.alts);
+            const mesh = buildMesh(device, geo, [[SEMANTIC_ATTR10, geo.parts, 4], [SEMANTIC_ATTR9, geo.alts, 4]]);
+            const mi = new MeshInstance(mesh, material);
+            mi.setInstancing(vb, true);
+            mi.instancingCount = 0;
+            mi.visible = false;
+            const limbs = new Float32Array(32);
+            const links = new Float32Array(32);
+            geo.limbs.forEach((limb, i) => {
+                limbs.set([...limb.hip, limb.yaw], i * 4);
+                links.set([limb.thigh, limb.shin, limb.up, limb.down], i * 4);
+            });
+            mi.setParameter('crabLimbs[0]', limbs);
+            mi.setParameter('crabLinks[0]', links);
+            mi.setParameter('crabGait', info.gait);
+            mi.setParameter('crabBody', [info.body[0], name === 'hermit' ? 1 : 0, info.body[1], info.body[2] * math.DEG_TO_RAD]);
+            mi.setParameter('crabReach', [info.reach, info.shadows, 0, 0]);
+            mi.setParameter('crabGloss', info.gloss);
+            this.kinds.push({ info, groups, vb, mi, data, aabb: new BoundingBox() });
+        }
+        this.entity.addComponent('render', { meshInstances: this.kinds.map(k => k.mi), castShadows: true, receiveShadows: true });
+        nearDraws.push(...this.kinds.map(k => k.mi));
+
+        // The burrows, in a few shapes, drawn as the strand's coconuts are, with their shaders
+        const burrowMaterial = islandMaterial({ name: 'burrows', aoMap: island.canopyMap, diffuseMap: whiteTexture(device), diffuseVertexColor: true, gloss: 0.15 }, barkChunks);
+        burrowMaterial.setParameter('swayParams', [1, 0, 0, BURROW_FADE]);
+        const shapes = [[], [], []];
+        for (const m of burrows) shapes[Math.floor(rng() * shapes.length)].push(m);
+        const batches = [];
+        for (const list of shapes) {
+            if (list.length) batches.push(...instanceBatches(device, buildMesh(device, buildBurrow(rng, SPOIL)), burrowMaterial, list, { cell: 40, farthest: BURROW_FADE }));
+        }
+        const holes = new Entity('burrows');
+        this.entity.addChild(holes);
+        addBatches(holes, batches);
+        for (const mi of batches) mi.castShadows = false;
+    }
+
+    postUpdate() {
+        // (after the camera has moved, so a cut in the demo finds its crabs in the same frame)
+        const eye = this.camera.getPosition();
+        for (const kind of this.kinds) {
+            // a square is near while any of it is within reach, and stays so until 10 m beyond
+            let changed = false;
+            for (const g of kind.groups) {
+                const d = Math.hypot(g.x - eye.x, g.z - eye.z) - g.radius;
+                const near = d < kind.info.reach + (g.near ? 10 : 0);
+                if (near !== g.near) {
+                    g.near = near;
+                    changed = true;
+                }
+            }
+            if (changed) {
+                this._pack(kind);
+            }
+        }
+    }
+
+    /**
+     * Packs the crabs of a kind that are near the eye into its instance buffer, and bounds them.
+     *
+     * @param {object} kind - The kind.
+     * @private
+     */
+    _pack(kind) {
+        const { data, aabb, mi } = kind;
+        let n = 0;
+        const min = new Vec3(Infinity, -1, Infinity);
+        const max = new Vec3(-Infinity, 6, -Infinity);
+        for (const g of kind.groups) {
+            if (!g.near) continue;
+            data.set(g.data, n * CRAB_STRIDE);
+            n += g.count;
+            min.x = Math.min(min.x, g.x - g.radius);
+            min.z = Math.min(min.z, g.z - g.radius);
+            max.x = Math.max(max.x, g.x + g.radius);
+            max.z = Math.max(max.z, g.z + g.radius);
+        }
+        kind.vb.setData(data.buffer);
+        mi.instancingCount = n;
+        mi.visible = n > 0;
+        if (n > 0) {
+            aabb.setMinMax(min, max);
+            mi.setCustomAabb(aabb);
+        }
     }
 }
 
