@@ -3104,25 +3104,22 @@ export const birdChunks = () => ({
 /**
  * Where a crab is and how it stands, worked out from its few numbers and the time. A crab lives
  * by rounds of its own length. In each it stands a while, then turns on the spot and goes to a
- * place about its home, picked for the round, speeding up at the start and slowing at the end:
- * a ghost crab dashes sideways, turned so its side leads, and a hermit crab walks head first. A
- * ghost crab's home is its burrow: some rounds it runs back into it and sinks out of sight, to
- * come out in a later round, eyes first, before it runs again. A hermit crab, some rounds, pulls
- * back into its shell a while once it has stopped. It stands on the sand, tilted to its slope,
- * higher as it runs, its legs stepping in two groups in turn, a whole number of strides to each
- * turn and each trip, so it stops with its legs at rest (see crabBodyGLSL).
+ * place about its home, picked for the round, walking head first, speeding up at the start and
+ * slowing at the end. Some rounds, once it has stopped, it pulls back into its shell a while. It
+ * stands on the sand, tilted to its slope, its legs stepping in two groups in turn, a whole number
+ * of strides to each turn and each trip, so it stops with its legs at rest (see crabBodyGLSL).
  */
 const crabPoseGLSL = /* glsl */ `
-    attribute vec4 crabHome;    // xy: its burrow, or the middle of where it wanders, x and z; z: which way it faces at home, radians; w: its own clock
-    attribute vec4 crabWays;    // x: how far from home it goes; y: how long a round takes, s; z: how fast it goes, m/s; w: the share of its rounds it ends in its burrow, or in its shell
-    attribute vec4 crabPlace;   // xy: which way and how far it goes further, toward the sea; z, w: the least and the most share of a round it stands before it goes
+    attribute vec4 crabHome;    // xy: the middle of where it wanders, x and z; z: which way it faces at home, radians; w: its own clock
+    attribute vec4 crabWays;    // x: how far from home it goes; y: how long a round takes, s; z: how fast it goes, m/s; w: the share of its rounds it ends in its shell
+    attribute vec4 crabPlace;   // xy: which way and how far further it may go; z, w: the least and the most share of a round it stands before it goes
     attribute vec4 crabOwn;     // x: its size, m; y: its seed; z: how much of its other look it takes; w: how fast it turns, radians a second
     attribute vec4 crabPart;    // the vertex's part (see crabGeo)
     attribute vec4 crabAlt;     // the vertex's color in the other look
     uniform vec4 crabLimbs[8];  // each leg's hip, xyz, and which way it heads out from it at rest, radians from +x toward +z
     uniform vec4 crabLinks[8];  // each leg's thigh's length, the length from its knee to its tip, and their angles up from level, at rest
     uniform vec4 crabGait;      // x: how far it goes in a stride, in sizes; y: how high a foot lifts, in sizes; z: the share of a stride a foot is down; w: the share of a trip it speeds up over, and slows down over
-    uniform vec4 crabBody;      // x: how high its middle stands, in sizes; y: 1 for a hermit crab; z: how much higher it stands running, in sizes; w: how far its shell rocks with each step, radians
+    uniform vec4 crabBody;      // x: how high its middle stands, in sizes; y: how much higher it stands walking, in sizes; z: how far its shell rocks with each step, radians
     uniform vec4 crabReach;     // x: how far off it is drawn; y: how far off it casts a shadow
 
     // what its legs, eyes and shell need of its pose (see crabBodyGLSL)
@@ -3131,9 +3128,7 @@ const crabPoseGLSL = /* glsl */ `
     float crabSpin;         // how far it turns in a stride, radians
     float crabLift;         // how high a foot lifts, in sizes
     float crabStand;        // how high its middle stands, in sizes
-    float crabTuck;         // how far its legs are drawn in, going into its burrow or coming out
-    float crabEyesDown;     // how far its eyes are folded down
-    float crabInside;       // how far a hermit crab is in its shell
+    float crabInside;       // how far it is in its shell
     float crabRock;         // how far its shell is rocked
 
     vec4 crabHash(vec2 p) {
@@ -3142,31 +3137,22 @@ const crabPoseGLSL = /* glsl */ `
         return fract((p4.xxyz + p4.yzzw) * p4.zywx);
     }
 
-    // where it goes in a round, x and z; and z, 1 if it ends the round in its burrow, or shell
+    // where it goes in a round, x and z; and z, 1 if it ends the round in its shell
     vec3 crabGoal(float k) {
         vec4 h = crabHash(vec2(k, crabOwn.y));
         float hide = step(h.x, crabWays.w);
         float a = h.z * 6.2831853;
         vec2 away = vec2(cos(a), sin(a)) * (crabWays.x * sqrt(h.y)) + crabPlace.xy * h.w;
-        // (a ghost crab's burrow is its home)
-        return vec3(crabHome.xy + away * (1.0 - hide * (1.0 - crabBody.y)), hide);
+        return vec3(crabHome.xy + away, hide);
     }
 
-    // which way it faces on a trip, as a turn about y: a hermit crab head first along it; a ghost
-    // crab side on, whichever side keeps it nearer facing as it does at home
+    // which way it faces on a trip, head first along it, as a turn about y
     float crabFacing(vec2 from, vec2 to) {
         vec2 d = to - from;
         if (dot(d, d) < 1e-6) {
             return crabHome.z;
         }
-        if (crabBody.y > 0.5) {
-            return atan(-d.x, -d.y);
-        }
-        float right = atan(-d.y, d.x);
-        float left = atan(d.y, -d.x);
-        float r = abs(mod(right - crabHome.z + 3.14159265, 6.2831853) - 3.14159265);
-        float l = abs(mod(left - crabHome.z + 3.14159265, 6.2831853) - 3.14159265);
-        return r < l ? right : left;
+        return atan(-d.x, -d.y);
     }
 
     // how far along a move it is, 0 to 1, at a share u of the move's time, speeding up over a share
@@ -3208,7 +3194,6 @@ const crabPoseGLSL = /* glsl */ `
         if (distance(crabHome.xy, islandEye.xz) > reach + crabWays.x + length(crabPlace.xy)) {
             return mat4(0.0);
         }
-        float hermit = crabBody.y;
         float s = crabOwn.x;
         float t = islandWater.y + crabHome.w;
         float period = crabWays.y;
@@ -3219,19 +3204,17 @@ const crabPoseGLSL = /* glsl */ `
         vec3 to = crabGoal(k);
         vec4 h = crabHash(vec2(k, crabOwn.y + 0.25));
 
-        // Which way it faces: as it went last round, then as it goes this one (a ghost crab comes
-        // out of its burrow already turned)
+        // Which way it faces: as it went last round, then as it goes this one
         float facing1 = crabFacing(from.xy, to.xy);
-        float facing0 = hermit < 0.5 && from.z > 0.5 ? facing1 : crabFacing(before.xy, from.xy);
+        float facing0 = crabFacing(before.xy, from.xy);
         float turn = mod(facing1 - facing0 + 3.14159265, 6.2831853) - 3.14159265;
 
         // When: it stands, turns, then goes, in time to stand a little at the end
-        const float emerge = 1.4;
         float span = distance(from.xy, to.xy);
         float turning = abs(turn) < 0.02 ? 0.0 : max(abs(turn) / crabOwn.w, 0.12);
         float trip = max(span / crabWays.z, 0.15);
         float start = period * mix(crabPlace.z, crabPlace.w, h.x);
-        start = clamp(start, emerge + turning + 0.3, max(period - trip - 0.6, emerge + turning + 0.3));
+        start = clamp(start, turning + 0.3, max(period - trip - 0.6, turning + 0.3));
         trip = min(trip, period - start - 0.4);
 
         // Its legs: a whole number of strides to the turn, and to the trip
@@ -3264,36 +3247,12 @@ const crabPoseGLSL = /* glsl */ `
         float stepping = crabPhase - 0.25;
         float going = smoothstep(0.0, 0.12, stepping) * smoothstep(0.0, 0.12, strides - stepping);
         crabLift = crabGait.y * going;
-        crabStand = crabBody.x + crabBody.z * pace + 0.05 * pace * sin(12.566371 * crabPhase) * (1.0 - hermit);
-        crabRock = crabBody.w * going * sin(6.2831853 * crabPhase);
+        crabStand = crabBody.x + crabBody.y * pace;
+        crabRock = crabBody.z * going * sin(6.2831853 * crabPhase);
 
-        // A ghost crab in its burrow: from the end of a round it went in, until it comes out ahead
-        // of a round's turn, eyes first; a hermit crab in its shell
-        float sink = 0.0;
-        crabTuck = 0.0;
-        crabEyesDown = 0.0;
+        // In its shell, a while after it stops, if it ends the round there, and out again in time
         crabInside = 0.0;
-        if (hermit < 0.5) {
-            // (low enough that all but its eyes are under the sand)
-            float deep = crabBody.x + 0.35;
-            if (from.z > 0.5) {
-                float e = tau - (start - turning - emerge);
-                if (to.z > 0.5 || e < 0.0) {
-                    return mat4(0.0);
-                }
-                crabEyesDown = 1.0 - smoothstep(0.0, 0.3, e);
-                sink = deep * (1.0 - smoothstep(0.9, 1.3, e));
-                crabTuck = 1.0 - smoothstep(0.9, 1.35, e);
-            } else if (to.z > 0.5) {
-                float e = tau - (start + trip);
-                if (e > 0.5) {
-                    return mat4(0.0);
-                }
-                crabEyesDown = smoothstep(0.0, 0.15, e);
-                crabTuck = smoothstep(0.0, 0.2, e);
-                sink = (deep + 0.3) * smoothstep(0.05, 0.45, e);
-            }
-        } else if (to.z > 0.5) {
+        if (to.z > 0.5) {
             float e = tau - (start + trip + 0.8);
             float left = period - (start + trip + 0.8);
             if (left > 3.0) {
@@ -3308,19 +3267,17 @@ const crabPoseGLSL = /* glsl */ `
         vec3 back = vec3(sin(facing), 0.0, cos(facing));
         back = normalize(back - up * dot(back, up));
         vec3 right = cross(up, back);
-        vec3 p = vec3(xz.x, ground, xz.y) + up * ((crabStand - sink - 0.04 * crabInside) * s);
+        vec3 p = vec3(xz.x, ground, xz.y) + up * ((crabStand - 0.04 * crabInside) * s);
         return mat4(vec4(right * s, 0.0), vec4(up * s, 0.0), vec4(back * s, 0.0), vec4(p, 1.0));
     }
 `;
 
 /**
- * A crab's legs, eyes and shell, posed. Each leg's foot, while down, keeps its place on the sand
+ * A crab's legs, shell and feelers, posed. Each leg's foot, while down, keeps its place on the sand
  * as the crab goes on or turns, and while lifted swings ahead and up to its next place, a group
  * of legs half a stride behind the other; the leg reaches it with its thigh and the rest of it
- * turned at the knee, kept up, and the whole leg turned about its hip to face it. A ghost crab's
- * eyes fold down to its sides as it goes into its burrow and stand up first as it comes out; its
- * legs draw in as it does. A hermit crab's shell rocks from side to side as it steps, its feelers
- * wave, and it draws itself back into its shell.
+ * turned at the knee, kept up, and the whole leg turned about its hip to face it. Its shell rocks
+ * from side to side as it steps, its feelers wave, and it draws itself back into its shell.
  */
 const crabBodyGLSL = /* glsl */ `
     // a leg's turns, for its normals: x, its heading's turn from rest; y, its thigh's turn up from
@@ -3328,7 +3285,6 @@ const crabBodyGLSL = /* glsl */ `
     vec2 crabBend;
     vec2 crabOut0;
     vec2 crabOut;
-    float crabEyeTurn;
 
     // a point in a plane, turned
     vec2 crabTurn(vec2 p, float a) {
@@ -3342,7 +3298,6 @@ const crabBodyGLSL = /* glsl */ `
         vec3 local = vertex_position.xyz;
         float part = crabPart.x;
         crabBend = vec2(0.0);
-        crabEyeTurn = 0.0;
         if (part == 2.0 || part == 3.0) {
             int i = int(crabPart.y + 0.5);
             vec4 limb = crabLimbs[i];
@@ -3365,7 +3320,6 @@ const crabBodyGLSL = /* glsl */ `
                 foot.xz += ground * (0.5 * duty * cos(3.14159265 * w));
                 lift = crabLift * sin(3.14159265 * w);
             }
-            foot.xz = hip.xz + (foot.xz - hip.xz) * (1.0 - 0.45 * crabTuck);
             foot.y = -crabStand + lift;
             // the leg, reaching for it, its knee up
             vec2 toward = foot.xz - hip.xz;
@@ -3391,11 +3345,6 @@ const crabBodyGLSL = /* glsl */ `
             crabOut = vec2(cos(yaw), sin(yaw));
             vec2 xz = crabOut * plane.x + vec2(-crabOut.y, crabOut.x) * aside;
             local = hip + vec3(xz.x, plane.y, xz.y);
-        } else if (part == 1.0 && crabBody.y < 0.5) {
-            float side = local.x > 0.0 ? 1.0 : -1.0;
-            vec2 base = vec2(side * 0.3, 0.06);
-            crabEyeTurn = -side * 1.35 * crabEyesDown;
-            local.xy = base + crabTurn(local.xy - base, crabEyeTurn);
         } else if (part == 4.0) {
             local.xy = vec2(0.0, 0.09) + crabTurn(local.xy - vec2(0.0, 0.09), crabRock);
         } else if (part == 5.0) {
@@ -3404,8 +3353,8 @@ const crabBodyGLSL = /* glsl */ `
             local.x += 0.07 * w * w * sin(t);
             local.y += 0.05 * w * w * sin(t * 1.37 + 1.0);
         }
-        if (crabBody.y > 0.5 && part != 4.0) {
-            // a hermit crab draws back into its shell
+        if (part != 4.0) {
+            // drawn back into its shell
             vec3 deep = vec3(0.0, 0.035, 0.22);
             local = mix(local, deep + (local - deep) * 0.3, crabInside);
         }
@@ -3419,7 +3368,7 @@ const crabBodyGLSL = /* glsl */ `
     }
 `;
 
-/** A crab's normals, turned with its legs, eyes and shell. */
+/** A crab's normals, turned with its legs and shell. */
 const crabNormalGLSL = /* glsl */ `
     mat3 dNormalMatrix;
 
@@ -3432,8 +3381,6 @@ const crabNormalGLSL = /* glsl */ `
             float aside = dot(n.xz, vec2(-crabOut0.y, crabOut0.x));
             vec2 xz = crabOut * plane.x + vec2(-crabOut.y, crabOut.x) * aside;
             n = vec3(xz.x, plane.y, xz.y);
-        } else if (part == 1.0) {
-            n.xy = crabTurn(n.xy, crabEyeTurn);
         } else if (part == 4.0) {
             n.xy = crabTurn(n.xy, crabRock);
         }

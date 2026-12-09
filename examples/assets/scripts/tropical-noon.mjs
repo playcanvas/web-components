@@ -49,13 +49,11 @@ import {
     bakeOcclusion,
     buildBird,
     buildBoat,
-    buildBurrow,
     buildCoconut,
     buildCorals,
     buildDeadwood,
     buildDriftwood,
     buildFish,
-    buildGhostCrab,
     buildHermitCrab,
     buildFallenFrond,
     buildJetty,
@@ -3061,37 +3059,19 @@ export class NoonStrand extends Script {
 // ---------------------------------------------------------------------------------------------
 
 /**
- * The beach's crabs: what each kind looks like, in its two looks, linear (see buildGhostCrab and
- * buildHermitCrab); how they step: how far a stride takes them and how high a foot lifts, in sizes,
- * the share of a stride a foot is down, and the share of a trip they speed up over, and slow down
- * over; how high their middles stand, in sizes, how much higher running, and how far a hermit
- * crab's shell rocks with each step, in degrees; how glossy they are; and how far off they are
- * drawn, and cast shadows.
+ * The beach's crabs: what each kind looks like, in its two looks, linear (see buildHermitCrab); how
+ * they step: how far a stride takes them and how high a foot lifts, in sizes, the share of a stride
+ * a foot is down, and the share of a trip they speed up over, and slow down over; how high their
+ * middles stand, in sizes, how much higher walking, and how far their shells rock with each step,
+ * in degrees; how glossy they are; and how far off they are drawn, and cast shadows.
  */
 const CRAB_SPECIES = {
-    // horn-eyed ghost crabs, dashing about their burrows on the upper beach: dark brown-violet
-    // adults with a white claw, and pale ones the sand's color
-    ghost: {
-        build: buildGhostCrab,
-        colors: {
-            back: [0.045, 0.023, 0.025], under: [0.3, 0.25, 0.19], front: [0.08, 0.05, 0.045], claw: [0.83, 0.79, 0.72],
-            stalk: [0.36, 0.3, 0.2], eye: [0.42, 0.4, 0.31], horn: [0.03, 0.025, 0.02],
-            thigh: [0.52, 0.36, 0.16], shin: [0.45, 0.31, 0.15], tip: [0.22, 0.13, 0.06], joint: [0.3, 0.19, 0.09]
-        },
-        alts: {
-            back: [0.42, 0.35, 0.22], under: [0.55, 0.48, 0.36], front: [0.45, 0.38, 0.26], claw: [0.72, 0.67, 0.56],
-            stalk: [0.55, 0.47, 0.32], eye: [0.2, 0.18, 0.14], horn: [0.3, 0.25, 0.17],
-            thigh: [0.58, 0.48, 0.31], shin: [0.56, 0.47, 0.31], tip: [0.38, 0.31, 0.2], joint: [0.5, 0.41, 0.26]
-        },
-        gait: [2.6, 0.35, 0.5, 0.15], body: [0.8, 0.18, 0], gloss: 0.12, reach: 28, shadows: 12
-    },
-    // land hermit crabs, under the palms and along the wrack: strawberry-red ones in chalky white
-    // shells, and pale ones in banded shells
+    // land hermit crabs: strawberry-red ones in brown turban shells, and pale ones in banded shells
     hermit: {
         build: buildHermitCrab,
         colors: {
             body: [0.58, 0.045, 0.032], claw: [0.6, 0.05, 0.035], tip: [0.62, 0.12, 0.03], eye: [0.02, 0.02, 0.02],
-            feeler: [0.72, 0.16, 0.025], shell: [0.79, 0.73, 0.61], band: [0.64, 0.56, 0.44], lip: [0.86, 0.8, 0.7], mouth: [0.12, 0.05, 0.035]
+            feeler: [0.72, 0.16, 0.025], shell: [0.36, 0.22, 0.11], band: [0.2, 0.1, 0.05], lip: [0.84, 0.76, 0.64], mouth: [0.12, 0.05, 0.035]
         },
         alts: {
             body: [0.58, 0.46, 0.3], claw: [0.68, 0.55, 0.38], tip: [0.7, 0.25, 0.05], eye: [0.02, 0.02, 0.02],
@@ -3107,33 +3087,23 @@ const CRAB_STRIDE = 16;
 /** The sides of the squares of beach the crabs are gathered by, to be drawn while near the eye. */
 const CRAB_CELL = 20;
 
-/** How far off a burrow is drawn, in meters: a few pixels across there. */
-const BURROW_FADE = 30;
-
-/** The color of the sand ghost crabs dig out of their burrows: a little paler than the beach's. */
-const SPOIL = [0.88, 0.82, 0.72];
-
 /**
- * Where ghost crabs have their burrows on purpose, lower down the beach than most, in view of the
- * demo's wrack and swash shots (see NoonView): a few meters ahead of the wrack shot's camera, and
- * at the right of the swash shot's, their crabs running down into it; a span of bearings, a span
- * of meters inland, how many burrows, and how far further toward the sea their crabs run, at the
- * most.
+ * Where hermit crabs gather on purpose, in view of the demo's wrack and swash shots (see
+ * NoonView): a few meters ahead of the wrack shot's camera, and at the right of the swash shot's;
+ * a span of bearings, a span of meters inland, and how many crabs.
  */
 const CRAB_SPOTS = [
-    { angles: [3.612, 3.624], inland: [6, 7], count: 4, lean: 1.5 },
-    { angles: [2.835, 2.86], inland: [5.5, 6.5], count: 4, lean: 3.5 }
+    { angles: [3.616, 3.626], inland: [4.5, 5.5], count: 5 },
+    { angles: [2.826, 2.856], inland: [1.8, 2.8], count: 5 }
 ];
 
 /**
- * The beach's crabs: ghost crabs by their burrows on the upper beach, in colonies along some
- * stretches of it and none along others, standing a while, then dashing sideways a meter or two
- * and stopping dead, or vanishing into their burrows to come out again later, eyes first; and
- * land hermit crabs in their shells, in the palms' shade and along the wrack line, walking slowly
- * head first, stopping often, now and then pulling back into their shells. How they go is worked
- * out on the GPU (see crabChunks): each crab is a few numbers, set once. Each kind is one
- * instanced draw of those near the eye, which this script picks, as the fish's does. The burrows,
- * a dark hole and a fan of dug sand each, are drawn in batches of their own.
+ * The beach's crabs: land hermit crabs in their shells, in loose bands on the upper beach along
+ * some stretches of it and none along others, about the foot of a palm, in its shade, and along
+ * the wrack line, walking slowly head first, stopping often, now and then pulling back into their
+ * shells. How they go is worked out on the GPU (see crabChunks): each crab is a few numbers, set
+ * once. Each kind is one instanced draw of those near the eye, which this script picks, as the
+ * fish's does.
  */
 export class NoonCrabs extends Script {
     static scriptName = 'noonCrabs';
@@ -3152,7 +3122,7 @@ export class NoonCrabs extends Script {
         const rng = random(3313);
 
         // Each kind's crabs, by the square of the beach they live in
-        const cells = { ghost: new Map(), hermit: new Map() };
+        const cells = Object.fromEntries(Object.keys(CRAB_SPECIES).map(name => [name, new Map()]));
         /**
          * Adds a crab.
          *
@@ -3176,56 +3146,15 @@ export class NoonCrabs extends Script {
             cell.max = [Math.max(cell.max[0], x + roams), Math.max(cell.max[1], z + roams)];
         };
 
-        // Ghost crabs, each by its burrow on the upper beach, from a little above the wrack to the
-        // edge of the scrub, pale young ones lower down, facing the sea at home and running
-        // further toward it; and burrows whose crabs are long gone
-        const burrows = [];
-        let angle = rng();
-        while (angle < Math.PI * 2) {
-            angle += (1.2 + rng() * 2.4) / shoreRadius(angle);
-            const cx = Math.cos(angle);
-            const sz = Math.sin(angle);
-            const colony = math.smoothstep(-0.15, 0.3, fbm(cx * 4.3 + 7.1, sz * 4.3 - 3.7, 2));
-            if (rng() > colony) continue;
-            const height = 0.6 + rng() * 0.55;
-            const [x, z] = onShore(angle, beachInland(island, angle, height) + (rng() - 0.5) * 1.2);
-            if (!clearOfSteps(x, z) || island.heightAt(x, z) < 0.5) continue;
-            burrows.push(lieOnSand(island, x, z, rng() * 360, 0.85 + rng() * 0.35));
-            if (rng() < 0.3) continue;
-            const adult = rng() < height - 0.45;
-            const lean = 0.5 + rng() * 1.3;
-            addCrab('ghost', [
-                x, z, Math.atan2(-cx, -sz), rng() * 1000,
-                0.6 + rng() * 1.4, 4 + rng() * 4, 1.1 + rng() * 0.8, 0.18 + rng() * 0.17,
-                cx * lean, sz * lean, 0.3, 0.75,
-                adult ? 0.04 + rng() * 0.01 : 0.03 + rng() * 0.012, rng() * 97, adult ? rng() * 0.15 : 0.75 + rng() * 0.25, 7
-            ]);
-        }
-
-        // and where the demo looks, a busy colony, its crabs out more often and for less long
-        for (const spot of CRAB_SPOTS) {
-            for (let i = 0; i < spot.count; i++) {
-                const along = math.lerp(spot.angles[0], spot.angles[1], (i + rng()) / spot.count);
-                const [x, z] = onShore(along, math.lerp(spot.inland[0], spot.inland[1], rng()));
-                burrows.push(lieOnSand(island, x, z, rng() * 360, 0.85 + rng() * 0.3));
-                const lean = spot.lean * (0.6 + rng() * 0.4);
-                const adult = i % 2 === 0;
-                addCrab('ghost', [
-                    x, z, Math.atan2(-Math.cos(along), -Math.sin(along)), rng() * 1000,
-                    0.6 + rng() * 0.8, 3.5 + rng() * 2, 1.2 + rng() * 0.6, 0.1,
-                    Math.cos(along) * lean, Math.sin(along) * lean, 0.25, 0.6,
-                    adult ? 0.04 + rng() * 0.01 : 0.032 + rng() * 0.01, rng() * 97, adult ? rng() * 0.15 : 0.75 + rng() * 0.25, 7
-                ]);
-            }
-        }
-
-        // Hermit crabs, about the foot of a palm, in its shade, and along the wrack line
-        const addHermit = (x, z) => {
+        // Hermit crabs: about the foot of a palm, in its shade, and along the wrack line, wandering
+        // slowly; and, bigger, brisker and mostly red, foraging out on the upper beach in loose
+        // bands along some stretches of it and none along others, and where the demo looks
+        const addHermit = (x, z, brisk = 0) => {
             addCrab('hermit', [
                 x, z, rng() * Math.PI * 2, rng() * 1000,
-                0.25 + rng() * 0.35, 18 + rng() * 16, 0.025 + rng() * 0.025, 0.2,
-                0, 0, 0.15, 0.5,
-                0.03 + rng() * 0.025, rng() * 97, rng(), 0.9
+                0.25 + rng() * 0.35 + brisk * 0.3, (18 + rng() * 16) * (1 - brisk * 0.5), (0.025 + rng() * 0.025) * (1 + brisk), 0.2 * (1 - brisk * 0.5),
+                0, 0, 0.15 * (1 - brisk * 0.5), 0.5 * (1 - brisk * 0.4),
+                brisk ? 0.05 + rng() * 0.025 : 0.03 + rng() * 0.025, rng() * 97, brisk ? rng() * 0.35 : rng(), 0.9
             ]);
         };
         for (const palm of island.palms) {
@@ -3239,12 +3168,32 @@ export class NoonCrabs extends Script {
                 if (island.heightAt(x, z) > 0.45 && clearOfSteps(x, z)) addHermit(x, z);
             }
         }
-        angle = rng();
+        let angle = rng();
         while (angle < Math.PI * 2) {
             angle += (5 + rng() * 12) / shoreRadius(angle);
             if (rng() < 0.5) continue;
             const [x, z] = onShore(angle, beachInland(island, angle, 0.5 + rng() * 0.1) + rng() - 0.5);
             if (clearOfSteps(x, z)) addHermit(x, z);
+        }
+        angle = rng();
+        while (angle < Math.PI * 2) {
+            angle += (3 + rng() * 5) / shoreRadius(angle);
+            const band = math.smoothstep(-0.15, 0.3, fbm(Math.cos(angle) * 4.3 + 7.1, Math.sin(angle) * 4.3 - 3.7, 2));
+            if (rng() > band) continue;
+            const [cx, cz] = onShore(angle, beachInland(island, angle, 0.6 + rng() * 0.5));
+            const count = 2 + Math.floor(rng() * 3);
+            for (let k = 0; k < count; k++) {
+                const x = cx + (rng() - 0.5) * 1.6;
+                const z = cz + (rng() - 0.5) * 1.6;
+                if (clearOfSteps(x, z) && island.heightAt(x, z) > 0.5) addHermit(x, z, 1);
+            }
+        }
+        for (const spot of CRAB_SPOTS) {
+            for (let i = 0; i < spot.count; i++) {
+                const along = math.lerp(spot.angles[0], spot.angles[1], (i + rng()) / spot.count);
+                const [x, z] = onShore(along, math.lerp(spot.inland[0], spot.inland[1], rng()));
+                addHermit(x, z, 1);
+            }
         }
 
         // One draw a kind, of whichever of its crabs are near the eye
@@ -3292,27 +3241,13 @@ export class NoonCrabs extends Script {
             mi.setParameter('crabLimbs[0]', limbs);
             mi.setParameter('crabLinks[0]', links);
             mi.setParameter('crabGait', info.gait);
-            mi.setParameter('crabBody', [info.body[0], name === 'hermit' ? 1 : 0, info.body[1], info.body[2] * math.DEG_TO_RAD]);
+            mi.setParameter('crabBody', [info.body[0], info.body[1], info.body[2] * math.DEG_TO_RAD, 0]);
             mi.setParameter('crabReach', [info.reach, info.shadows, 0, 0]);
             mi.setParameter('crabGloss', info.gloss);
             this.kinds.push({ info, groups, vb, mi, data, aabb: new BoundingBox() });
         }
         this.entity.addComponent('render', { meshInstances: this.kinds.map(k => k.mi), castShadows: true, receiveShadows: true });
         nearDraws.push(...this.kinds.map(k => k.mi));
-
-        // The burrows, in a few shapes, drawn as the strand's coconuts are, with their shaders
-        const burrowMaterial = islandMaterial({ name: 'burrows', aoMap: island.canopyMap, diffuseMap: whiteTexture(device), diffuseVertexColor: true, gloss: 0.15 }, barkChunks);
-        burrowMaterial.setParameter('swayParams', [1, 0, 0, BURROW_FADE]);
-        const shapes = [[], [], []];
-        for (const m of burrows) shapes[Math.floor(rng() * shapes.length)].push(m);
-        const batches = [];
-        for (const list of shapes) {
-            if (list.length) batches.push(...instanceBatches(device, buildMesh(device, buildBurrow(rng, SPOIL)), burrowMaterial, list, { cell: 40, farthest: BURROW_FADE }));
-        }
-        const holes = new Entity('burrows');
-        this.entity.addChild(holes);
-        addBatches(holes, batches);
-        for (const mi of batches) mi.castShadows = false;
     }
 
     postUpdate() {
