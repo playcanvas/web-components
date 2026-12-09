@@ -56,6 +56,9 @@ import {
 import {
     BOAT,
     Geo,
+    SAILS,
+    SAIL_OBSTACLES,
+    SAIL_PRINT,
     PALM_SHAPES,
     buildBird,
     buildBoat,
@@ -70,19 +73,25 @@ import {
     buildFarIsland,
     buildFern,
     buildPalm,
+    buildSail,
     buildTuft,
     buildWrack,
     canvasTexture,
     growTree,
     occlusionBvh,
     paintBark,
+    paintDeck,
     paintDriftwood,
     paintJungleBark,
     paintFan,
     paintFrond,
     paintLeaves,
+    paintSail,
+    paintSailMark,
+    paintSailWord,
     paintWood,
     paintWrack,
+    sailPrintUv,
     unwrap,
     whiteTexture
 } from './tropical-noon-meshes.mjs';
@@ -106,6 +115,7 @@ import {
     propChunks,
     rippleGLSL,
     rootChunks,
+    sailChunks,
     sprayFragmentGLSL,
     sprayVertexGLSL,
     terrainChunks,
@@ -3868,13 +3878,379 @@ export class NoonJetty extends Script {
     }
 }
 
-/** How far the boat's outboard is tilted up out of the water while it is moored, in degrees. */
-const MOTOR_TILT = -55;
-
 const _boatPoint = new Vec3();
+const _boatInverse = new Mat4();
+const _sailWind = new Vec3();
+const _sailGravity = new Vec3();
+const _sailSphere = new BoundingSphere();
+
+/** How heavy the sails' cloth is, in kilograms a square meter: light Dacron, a small keelboat's. */
+const SAIL_WEIGHT = 0.17;
+
+/** How many small steps a second the sails' cloth is simulated in. */
+const SAIL_RATE = 480;
 
 /**
- * The boat, moored alongside the jetty's head, riding the lagoon's gentle swell.
+ * How readily the sails' cloth gives, its compliance, in meters a newton: along it, not at
+ * all; across a fold, softly, so it creases; and along a batten, hardly.
+ */
+const SAIL_COMPLIANCE = [0, 1.5e-3, 1e-6];
+
+/**
+ * The wind's push on the sails, in newtons a square meter, for each meter a second squared of
+ * it that meets the cloth square on: half the air's density, times the drag of a flat sheet.
+ */
+const SAIL_PRESSURE = 0.5 * 1.2 * 1.2;
+
+/** How quickly the sails' cloth loses its motion, besides to the air it moves through: a share a second. */
+const SAIL_DAMPING = 0.4;
+
+/**
+ * How long the sails take to fill from the shape they are cut to, in seconds: until then they
+ * are simulated wherever the camera is, so they are never seen filling.
+ */
+const SAIL_SETTLE = 3;
+
+/**
+ * How far from the boat the camera can be, in meters, for the sails to be simulated once they
+ * have filled: beyond it, the cloth's motion is too small to see.
+ */
+const SAIL_REACH = 150;
+
+/**
+ * How hard the trade wind blows at the mooring, in meters a second, at a time on the island's
+ * clock: between 4.9 and 8.5, in the gusts that pass over the island as they sway its palms (see
+ * the palms' shader), so the sails fill as they lean.
+ *
+ * @param {number} time - The island's clock.
+ * @returns {number} The wind's speed.
+ */
+const tradeWind = (time) => {
+    const phase = MOORING.x * 0.13 + MOORING.z * 0.07;
+    return 4.5 + 4 * (0.55 + 0.3 * Math.sin(time * 0.9 + phase) + 0.15 * Math.sin(time * 2.3 + phase * 2.7));
+};
+
+/**
+ * A sail's cloth (see buildSail), simulated in the boat's frame, in small steps of extended
+ * position based dynamics with one pass over its constraints each. Its luff is held, in the
+ * mast's track or along the forestay, and its clew, at the boom's end or by its sheet. Each step,
+ * every other point of it falls under its own weight and is pushed by the wind, which presses on
+ * each triangle of the cloth square to it, as the square of how fast the air meets it there, so
+ * the cloth fills, and is held back by the air it moves through; then the cloth keeps the lengths
+ * between its points, each as readily as it gives (see SAIL_COMPLIANCE), and its points are kept
+ * out of the spars and the rigging it might reach (see SAIL_OBSTACLES).
+ */
+class SailCloth {
+    /**
+     * @param {ReturnType<typeof buildSail>} sail - The cloth, as it is cut.
+     * @param {number[][][]} obstacles - What it is kept out of: each a capsule, from one end to the
+     * other, and its radius.
+     */
+    constructor(sail, obstacles) {
+        const { count, flat, shape, triangles, links, rest, kinds, luff, clew, width, height, frame } = sail;
+        this.count = count;
+        this.triangles = triangles;
+        this.position = new Float32Array(count * 3);
+        this.previous = new Float32Array(count * 3);
+        this.velocity = new Float32Array(count * 3);
+        this.force = new Float32Array(count * 3);
+        this.normal = new Float32Array(count * 3);
+        // the wind over each triangle, for a frame; how much harder it blows at its height; and
+        // how near the triangle is to the cloth's free edges, its leech and its foot, where the
+        // air shed off them tugs at it
+        this.wind = new Float32Array(triangles.length);
+        this.shear = new Float32Array(triangles.length / 3);
+        this.edge = new Float32Array(triangles.length / 3);
+
+        // the cloth as cut, in the boat's frame: from its tack, across from its luff, up it and
+        // to leeward
+        const { tack, up, across, leeward } = frame;
+        const x = this.position;
+        for (let i = 0; i < count; i++) {
+            const u = shape[i * 3];
+            const v = shape[i * 3 + 1];
+            const depth = shape[i * 3 + 2];
+            for (let k = 0; k < 3; k++) {
+                x[i * 3 + k] = tack[k] + across[k] * u + up[k] * v + leeward[k] * depth;
+            }
+        }
+
+        // each point's share of the cloth's weight, a third of each triangle round it, but for
+        // those held; and the wind over each triangle, a little harder the higher it is above the
+        // water, as over the sea it is slowed less (as the height's ninth root)
+        const mass = new Float32Array(count);
+        for (let t = 0; t < triangles.length; t += 3) {
+            const a = triangles[t];
+            const b = triangles[t + 1];
+            const c = triangles[t + 2];
+            const area = 0.5 * Math.abs(
+                (flat[b * 2] - flat[a * 2]) * (flat[c * 2 + 1] - flat[a * 2 + 1]) -
+                (flat[c * 2] - flat[a * 2]) * (flat[b * 2 + 1] - flat[a * 2 + 1])
+            );
+            mass[a] += area * SAIL_WEIGHT / 3;
+            mass[b] += area * SAIL_WEIGHT / 3;
+            mass[c] += area * SAIL_WEIGHT / 3;
+            this.shear[t / 3] = Math.pow((x[a * 3 + 1] + x[b * 3 + 1] + x[c * 3 + 1]) / 12, 0.11);
+            const fx = (flat[a * 2] + flat[b * 2] + flat[c * 2]) / 3;
+            const fy = (flat[a * 2 + 1] + flat[b * 2 + 1] + flat[c * 2 + 1]) / 3;
+            const leech = Math.max(1 - (width(fy / height) - fx) / 0.6, 0);
+            const foot = sail.foot ? Math.max(1 - fy / 0.5, 0) * 0.6 : 0;
+            this.edge[t / 3] = Math.max(leech, foot) ** 2;
+        }
+        this.inverseMass = Float32Array.from(mass, m => 1 / m);
+        for (const i of luff) this.inverseMass[i] = 0;
+        this.inverseMass[clew] = 0;
+
+        // the lengths kept, but between points both held: each pair as where its points are in
+        // the positions and how readily each moves, its length, and how readily it gives
+        const w = this.inverseMass;
+        const kept = [];
+        for (let l = 0; l < rest.length; l++) {
+            if (w[links[l * 2]] + w[links[l * 2 + 1]] > 0) kept.push(l);
+        }
+        this.links = Uint16Array.from(kept.flatMap(l => [links[l * 2] * 3, links[l * 2 + 1] * 3]));
+        this.linkWeights = Float32Array.from(kept.flatMap(l => [w[links[l * 2]], w[links[l * 2 + 1]]]));
+        this.rest = Float32Array.from(kept, l => rest[l]);
+        this.compliance = Float32Array.from(kept, l => SAIL_COMPLIANCE[kinds[l]]);
+
+        // what the cloth is kept out of, each capsule as where it starts, the way to where it
+        // ends, one over that length squared, and its radius; and the points of the cloth that
+        // might reach it, those within a meter of it as cut
+        this.capsules = obstacles.map(([a, b, radius]) => {
+            const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            const shape = new Float32Array([...a, ...ab, 1 / (ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2]), radius]);
+            const near = [];
+            for (let i = 0; i < count; i++) {
+                if (this.inverseMass[i] > 0 && this.capsuleDistance(shape, i) < 1) near.push(i * 3);
+            }
+            return { shape, near: new Uint16Array(near) };
+        });
+        this.updateNormals();
+    }
+
+    /**
+     * How far a point of the cloth is from a capsule's axis.
+     *
+     * @param {Float32Array} shape - The capsule (see the constructor).
+     * @param {number} i - The point.
+     * @returns {number} The distance.
+     */
+    capsuleDistance(shape, i) {
+        const x = this.position;
+        const px = x[i * 3] - shape[0];
+        const py = x[i * 3 + 1] - shape[1];
+        const pz = x[i * 3 + 2] - shape[2];
+        const t = Math.min(Math.max((px * shape[3] + py * shape[4] + pz * shape[5]) * shape[6], 0), 1);
+        return Math.hypot(px - shape[3] * t, py - shape[4] * t, pz - shape[5] * t);
+    }
+
+    /**
+     * Moves the cloth on.
+     *
+     * @param {number} dt - How long to move it on by, in seconds.
+     * @param {number} time - The island's clock.
+     * @param {Vec3} wind - The way the trade wind blows, in the boat's frame.
+     * @param {Vec3} gravity - Gravity, in the boat's frame.
+     * @returns {boolean} Whether it moved.
+     */
+    update(dt, time, wind, gravity) {
+        if (!(dt > 0)) return false;
+        dt = Math.min(dt, 1 / 30);
+
+        // The wind over each triangle: the trade wind in its gusts (see tradeWind), the way it
+        // blows wandering, in eddies it carries along with it at its own speed, and near the
+        // cloth's free edges, beating with the air shed off them, in waves running up the leech
+        const speed = tradeWind(time);
+        const swing = 0.13 * Math.sin(time * 0.53) + 0.08 * Math.sin(time * 1.37 + 1.1);
+        const cos = Math.cos(swing);
+        const sin = Math.sin(swing);
+        const wx = wind.x * cos + wind.z * sin;
+        const wy = wind.y;
+        const wz = wind.z * cos - wind.x * sin;
+        const { position: x, triangles, shear, edge } = this;
+        const air = this.wind;
+        for (let t = 0; t < triangles.length; t += 3) {
+            const a = triangles[t] * 3;
+            const b = triangles[t + 1] * 3;
+            const c = triangles[t + 2] * 3;
+            const cx = (x[a] + x[b] + x[c]) / 3;
+            const cy = (x[a + 1] + x[b + 1] + x[c + 1]) / 3;
+            const cz = (x[a + 2] + x[b + 2] + x[c + 2]) / 3;
+            const down = cx * wx + cz * wz;
+            const across = cz * wx - cx * wz;
+            const eddy = 1 +
+                0.18 * Math.sin(1.1 * down - 7 * time + 0.8 * across + 0.5 * cy) +
+                0.1 * Math.sin(2.3 * down - 14.6 * time + 0.9 * across - 1.3 * cy) +
+                0.35 * edge[t / 3] * Math.sin(13.8 * time - 2.6 * cy + 1.7 * across);
+            const m = speed * shear[t / 3] * eddy;
+            air[t] = wx * m;
+            air[t + 1] = wy * m;
+            air[t + 2] = wz * m;
+        }
+
+        const steps = Math.min(Math.ceil(dt * SAIL_RATE), 16);
+        for (let s = 0; s < steps; s++) {
+            this.step(dt / steps, gravity);
+        }
+        this.updateNormals();
+        return true;
+    }
+
+    /**
+     * One small step.
+     *
+     * @param {number} h - Its length, in seconds.
+     * @param {Vec3} gravity - Gravity, in the boat's frame.
+     */
+    step(h, gravity) {
+        const { count, position: x, previous, velocity: v, force: f, inverseMass: w, triangles, links, linkWeights, rest, compliance, capsules } = this;
+        const air = this.wind;
+
+        // The wind's push on each triangle, square to it, shared among its corners: the area
+        // times the square of the air's speed through it, which is the cross product of two of its
+        // edges, n, over twice that area, so the push is n times the air's speed along n, squared,
+        // over n's length squared, over two
+        f.fill(0);
+        const k = SAIL_PRESSURE / 6;
+        for (let t = 0; t < triangles.length; t += 3) {
+            const a = triangles[t] * 3;
+            const b = triangles[t + 1] * 3;
+            const c = triangles[t + 2] * 3;
+            const e1x = x[b] - x[a];
+            const e1y = x[b + 1] - x[a + 1];
+            const e1z = x[b + 2] - x[a + 2];
+            const e2x = x[c] - x[a];
+            const e2y = x[c + 1] - x[a + 1];
+            const e2z = x[c + 2] - x[a + 2];
+            const nx = e1y * e2z - e1z * e2y;
+            const ny = e1z * e2x - e1x * e2z;
+            const nz = e1x * e2y - e1y * e2x;
+            const rx = air[t] - (v[a] + v[b] + v[c]) / 3;
+            const ry = air[t + 1] - (v[a + 1] + v[b + 1] + v[c + 1]) / 3;
+            const rz = air[t + 2] - (v[a + 2] + v[b + 2] + v[c + 2]) / 3;
+            const through = rx * nx + ry * ny + rz * nz;
+            const s = k * through * Math.abs(through) / (nx * nx + ny * ny + nz * nz + 1e-12);
+            f[a] += s * nx;
+            f[a + 1] += s * ny;
+            f[a + 2] += s * nz;
+            f[b] += s * nx;
+            f[b + 1] += s * ny;
+            f[b + 2] += s * nz;
+            f[c] += s * nx;
+            f[c + 1] += s * ny;
+            f[c + 2] += s * nz;
+        }
+
+        // Each point falls, is pushed, and moves on
+        const damping = Math.exp(-SAIL_DAMPING * h);
+        for (let i = 0; i < count; i++) {
+            const i3 = i * 3;
+            previous[i3] = x[i3];
+            previous[i3 + 1] = x[i3 + 1];
+            previous[i3 + 2] = x[i3 + 2];
+            const wi = w[i];
+            if (wi === 0) continue;
+            v[i3] = (v[i3] + h * (gravity.x + f[i3] * wi)) * damping;
+            v[i3 + 1] = (v[i3 + 1] + h * (gravity.y + f[i3 + 1] * wi)) * damping;
+            v[i3 + 2] = (v[i3 + 2] + h * (gravity.z + f[i3 + 2] * wi)) * damping;
+            x[i3] += h * v[i3];
+            x[i3 + 1] += h * v[i3 + 1];
+            x[i3 + 2] += h * v[i3 + 2];
+        }
+
+        // The lengths kept between its points
+        const stiffness = 1 / (h * h);
+        for (let l = 0; l < rest.length; l++) {
+            const i3 = links[l * 2];
+            const j3 = links[l * 2 + 1];
+            const wi = linkWeights[l * 2];
+            const wj = linkWeights[l * 2 + 1];
+            const dx = x[j3] - x[i3];
+            const dy = x[j3 + 1] - x[i3 + 1];
+            const dz = x[j3 + 2] - x[i3 + 2];
+            const length = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            if (length < 1e-9) continue;
+            const lambda = (rest[l] - length) / ((wi + wj + compliance[l] * stiffness) * length);
+            x[i3] -= wi * lambda * dx;
+            x[i3 + 1] -= wi * lambda * dy;
+            x[i3 + 2] -= wi * lambda * dz;
+            x[j3] += wj * lambda * dx;
+            x[j3 + 1] += wj * lambda * dy;
+            x[j3 + 2] += wj * lambda * dz;
+        }
+
+        // Its points kept out of the spars and the shroud
+        for (let c = 0; c < capsules.length; c++) {
+            const { shape, near } = capsules[c];
+            const [ax, ay, az, abx, aby, abz, inverseLength, radius] = shape;
+            for (let k = 0; k < near.length; k++) {
+                const i3 = near[k];
+                const px = x[i3] - ax;
+                const py = x[i3 + 1] - ay;
+                const pz = x[i3 + 2] - az;
+                const t = Math.min(Math.max((px * abx + py * aby + pz * abz) * inverseLength, 0), 1);
+                const dx = px - abx * t;
+                const dy = py - aby * t;
+                const dz = pz - abz * t;
+                const d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 >= radius * radius || d2 < 1e-12) continue;
+                const push = radius / Math.sqrt(d2) - 1;
+                x[i3] += dx * push;
+                x[i3 + 1] += dy * push;
+                x[i3 + 2] += dz * push;
+            }
+        }
+
+        // The way each point moved, for the next step
+        const over = 1 / h;
+        for (let i = 0; i < count * 3; i++) {
+            v[i] = (x[i] - previous[i]) * over;
+        }
+    }
+
+    /**
+     * Shades the cloth smoothly: each point's normal the sum of those of the triangles round it,
+     * each as large as the triangle.
+     */
+    updateNormals() {
+        const { count, position: x, normal: n, triangles } = this;
+        n.fill(0);
+        for (let t = 0; t < triangles.length; t += 3) {
+            const a = triangles[t] * 3;
+            const b = triangles[t + 1] * 3;
+            const c = triangles[t + 2] * 3;
+            const e1x = x[b] - x[a];
+            const e1y = x[b + 1] - x[a + 1];
+            const e1z = x[b + 2] - x[a + 2];
+            const e2x = x[c] - x[a];
+            const e2y = x[c + 1] - x[a + 1];
+            const e2z = x[c + 2] - x[a + 2];
+            const nx = e1y * e2z - e1z * e2y;
+            const ny = e1z * e2x - e1x * e2z;
+            const nz = e1x * e2y - e1y * e2x;
+            n[a] += nx;
+            n[a + 1] += ny;
+            n[a + 2] += nz;
+            n[b] += nx;
+            n[b + 1] += ny;
+            n[b + 2] += nz;
+            n[c] += nx;
+            n[c + 1] += ny;
+            n[c + 2] += nz;
+        }
+        for (let i = 0; i < count * 3; i += 3) {
+            const scale = 1 / (Math.sqrt(n[i] * n[i] + n[i + 1] * n[i + 1] + n[i + 2] * n[i + 2]) + 1e-12);
+            n[i] *= scale;
+            n[i + 1] *= scale;
+            n[i + 2] *= scale;
+        }
+    }
+}
+
+/**
+ * The boat, a day-sailing keelboat moored alongside the jetty's head, riding the lagoon's gentle
+ * swell, its sails set and filling in the trade wind, which blows from astern: its mainsail
+ * printed with the PlayCanvas mark and name, and both sails simulated as cloth (see SailCloth).
  */
 export class NoonBoat extends Script {
     static scriptName = 'noonBoat';
@@ -3882,76 +4258,93 @@ export class NoonBoat extends Script {
     initialize() {
         this.island = getIsland(this.app);
         const device = this.app.graphicsDevice;
-        const { skin, paint, inside, wood, motor, bracket, cap, motorPivot } = buildBoat();
-        // the shade the hull, its seats and its slats, and the outboard tilted up on the
-        // transom throw on each other, baked once into a map of their own, a texel every 1.6
-        // cm; and the motor's own, as it stands tilted, in its nooks and under its cowl and its
-        // plate, from close by only
-        const size = unwrap([skin, paint, inside, wood, bracket, motor], { density: 64 });
-        const meshes = new Map([skin, paint, inside, wood, bracket, motor].map(geo => [geo, buildMesh(device, geo)]));
-        const tilt = new Mat4().setTRS(new Vec3(...motorPivot), new Quat().setFromEulerAngles(MOTOR_TILT, 0, 0), Vec3.ONE);
-        const tilted = new Geo();
-        const point = new Vec3();
-        for (let i = 0; i < motor.positions.length; i += 3) {
-            tilt.transformPoint(point.set(motor.positions[i], motor.positions[i + 1], motor.positions[i + 2]), point);
-            tilted.positions.push(point.x, point.y, point.z);
+        const { skin, deck, paint, wood, spars, wire, rope } = buildBoat();
+        // the shade the hull, its deck and cockpit, its fittings, its woodwork and its spars throw
+        // on each other, baked once into a map of their own, a texel every 1.6 cm; the wire and
+        // the rope take none, all of it on the one texel of an unshaded map
+        const baked = [skin, deck, paint, wood, spars];
+        const size = unwrap(baked, { density: 64 });
+        for (const geo of [wire, rope]) {
+            geo.uvs1 = new Array(geo.count * 2).fill(0);
         }
-        tilted.indices = motor.indices;
+        const meshes = new Map([...baked, wire, rope].map(geo => [geo, buildMesh(device, geo)]));
         const occlusion = bakeOcclusionMap(device, {
             name: 'boat-occlusion',
             size,
-            parts: [
-                ...[skin, paint, inside, wood, bracket].map(geo => ({ mesh: meshes.get(geo), reach: 1.1 })),
-                { mesh: meshes.get(motor), matrix: tilt, reach: 0.35 }
-            ],
-            occluders: [skin, paint, inside, wood, bracket, tilted],
+            parts: baked.map(geo => ({ mesh: meshes.get(geo), reach: 1.1 })),
+            occluders: baked,
             rays: 24
         });
+        const unshaded = unshadedOcclusion(device);
         const skinMaterial = islandMaterial({ name: 'boat-skin', ...bakedOcclusion(occlusion), gloss: 0.72 }, hullChunks(BOAT));
+        // the deck and the cockpit, gelcoat with its non-skid, and the woodwork stay dry
+        const deckMaterial = propMaterial(device, occlusion, { name: 'boat-deck', diffuseMap: canvasTexture(device, paintDeck(), 'boat-deck', true, false), gloss: 0.62 }, true);
         const paintMaterial = propMaterial(device, occlusion, { name: 'boat-paint', gloss: 0.72 });
-        // the outboard's cowls are semi-gloss; its casts and its lower parts duller
-        const motorMaterial = propMaterial(device, occlusion, { name: 'boat-motor', gloss: 0.62 });
-        // the inside of the hull, and the woodwork in it, dip below the waterline but stay dry
-        const insideMaterial = propMaterial(device, occlusion, { name: 'boat-inside', gloss: 0.72 }, true);
         const woodMaterial = propMaterial(device, occlusion, { name: 'boat-wood', diffuseMap: canvasTexture(device, paintWood(), 'boat-wood'), gloss: 0.6 }, true);
-        const make = (geo, material) => new MeshInstance(meshes.get(geo), material);
+        // the spars anodized aluminum, their fittings black; the wire stainless steel; the rope
+        // braided polyester
+        const sparMaterial = propMaterial(device, occlusion, { name: 'boat-spars', metalness: 0.8, gloss: 0.62 });
+        const wireMaterial = propMaterial(device, unshaded, { name: 'boat-wire', metalness: 0.9, gloss: 0.75 });
+        const ropeMaterial = propMaterial(device, unshaded, { name: 'boat-rope', gloss: 0.3 });
+        const make = (geo, material, shadows = true) => {
+            const mi = new MeshInstance(meshes.get(geo), material);
+            mi.castShadow = shadows;
+            return mi;
+        };
 
         this.hull = new Entity('hull');
         this.hull.addComponent('render', {
-            meshInstances: [make(skin, skinMaterial), make(paint, paintMaterial), make(inside, insideMaterial), make(wood, woodMaterial), make(bracket, motorMaterial)],
+            meshInstances: [
+                make(skin, skinMaterial), make(deck, deckMaterial), make(paint, paintMaterial), make(wood, woodMaterial),
+                // (the wire is too fine to cast a shadow the shadow map could hold)
+                make(spars, sparMaterial), make(wire, wireMaterial, false), make(rope, ropeMaterial)
+            ],
             castShadows: true,
             receiveShadows: true
         });
         this.entity.addChild(this.hull);
 
-        // The cap over the hull's opening: drawn into the depth buffer only, just before the
-        // water, so the sea never shows inside the boat
-        const capMaterial = new StandardMaterial();
-        capMaterial.redWrite = capMaterial.greenWrite = capMaterial.blueWrite = capMaterial.alphaWrite = false;
-        capMaterial.blendType = BLEND_NORMAL;
-        capMaterial.depthWrite = true;
-        capMaterial.cull = CULLFACE_NONE;
-        capMaterial.update();
-        const capInstance = new MeshInstance(buildMesh(device, cap), capMaterial);
-        capInstance.calculateSortDistance = () => 2e9;
-        capInstance.castShadow = false;
-        const capEntity = new Entity('cap');
-        capEntity.addComponent('render', { meshInstances: [capInstance], castShadows: false, receiveShadows: false });
-        this.hull.addChild(capEntity);
-
-        // The outboard, tilted up out of the water while it is moored
-        const motorEntity = new Entity('motor');
-        motorEntity.setLocalPosition(...motorPivot);
-        motorEntity.setLocalEulerAngles(MOTOR_TILT, 0, 0);
-        motorEntity.addComponent('render', { meshInstances: [make(motor, motorMaterial)], castShadows: true, receiveShadows: true });
-        this.hull.addChild(motorEntity);
+        // The sails: each a cloth, simulated, in a mesh rewritten each frame, two sided; the
+        // mainsail printed with the PlayCanvas mark and name, the jib plain (see sailChunks)
+        const markMap = canvasTexture(device, paintSailMark(), 'boat-sail-mark', false, false);
+        const wordMap = canvasTexture(device, paintSailWord(), 'boat-sail-word', false, false);
+        const offCloth = [-4, -4, 1, 1];
+        this.sails = ['main', 'jib'].map((name) => {
+            const cut = SAILS[name];
+            const sail = buildSail(cut);
+            const cloth = new SailCloth(sail, SAIL_OBSTACLES[name]);
+            const mesh = new Mesh(device);
+            mesh.clear(true, false);
+            mesh.setPositions(cloth.position);
+            mesh.setNormals(cloth.normal);
+            mesh.setUvs(0, sail.uvs);
+            mesh.setIndices(sail.triangles);
+            mesh.update();
+            const material = islandMaterial({
+                name: `boat-${name}`,
+                diffuseMap: canvasTexture(device, paintSail(cut), `boat-${name}`, true, false),
+                gloss: 0.42,
+                cull: CULLFACE_NONE,
+                twoSidedLighting: true
+            }, sailChunks);
+            material.setParameter('sailMarkMap', markMap);
+            material.setParameter('sailWordMap', wordMap);
+            material.setParameter('sailMarkRect', name === 'main' ? sailPrintUv(SAIL_PRINT.mark) : offCloth);
+            material.setParameter('sailWordRect', name === 'main' ? sailPrintUv(SAIL_PRINT.word) : offCloth);
+            return { cloth, mesh, instance: new MeshInstance(mesh, material) };
+        });
+        const sailEntity = new Entity('sails');
+        sailEntity.addComponent('render', { meshInstances: this.sails.map(sail => sail.instance), castShadows: true, receiveShadows: true });
+        this.hull.addChild(sailEntity);
 
         this.entity.setPosition(MOORING.x, SEA_LEVEL, MOORING.z);
         this.entity.setEulerAngles(0, MOORING.heading * math.RAD_TO_DEG, 0);
+        this.camera = this.app.root.findByName('camera');
+        this.settle = SAIL_SETTLE;
         this.update();
     }
 
-    update() {
+    update(dt = 0) {
         // the hull rides the water under it: heave with its middle, pitch bow to stern, roll
         // beam to beam, all slowed a little by its weight
         const { island } = this;
@@ -3973,6 +4366,29 @@ export class NoonBoat extends Script {
             0,
             Math.atan2(port - starboard, BOAT.beam * 0.9) * math.RAD_TO_DEG * 0.7
         );
+
+        // the sails fill in the wind, as it blows in the boat's frame; once they have filled, a
+        // sail out of the camera's view, or too far from it to tell it moving, is left as it
+        // is, to move on again when it is seen
+        _boatInverse.copy(this.hull.getWorldTransform()).invert();
+        _boatInverse.transformVector(_sailWind.set(WIND[0], 0, WIND[1]), _sailWind).normalize();
+        _boatInverse.transformVector(_sailGravity.set(0, -9.81, 0), _sailGravity);
+        this.settle -= dt;
+        const eye = this.camera.getPosition();
+        const far = Math.hypot(eye.x - MOORING.x, eye.y - SEA_LEVEL, eye.z - MOORING.z) > SAIL_REACH;
+        for (const { cloth, mesh, instance } of this.sails) {
+            if (this.settle < 0) {
+                const box = instance.aabb;
+                _sailSphere.center.copy(box.center);
+                _sailSphere.radius = box.halfExtents.length();
+                if (far || this.camera.camera.frustum.containsSphere(_sailSphere) === 0) continue;
+            }
+            if (cloth.update(dt, t, _sailWind, _sailGravity)) {
+                mesh.setPositions(cloth.position);
+                mesh.setNormals(cloth.normal);
+                mesh.update();
+            }
+        }
     }
 }
 
@@ -4134,11 +4550,12 @@ const demoShots = (island) => {
             from: { position: at(onJetty(18, 6), 0.6), target: at(onJetty(24, 0), 1) },
             to: { position: at(onJetty(30, 6), 0.6), target: at(onJetty(36, 0), 1) }
         },
-        // close on the boat, turning round behind its outboard to the open sea
+        // close on the boat from off its starboard quarter, rising and swinging round to its
+        // mainsail, full of the trade wind, and the mark printed on it, against the sky
         {
-            name: 'boat', seconds: 6, fov: 45,
-            from: { position: onBoat(2.6, 1.4, 3.4), target: onBoat(0, 0.6, 1.4) },
-            to: { position: onBoat(-1.6, 1.6, 3.9), target: onBoat(0, 0.6, 1.4) }
+            name: 'boat', seconds: 6, fov: 55,
+            from: { position: onBoat(3.5, 1.7, 9), target: onBoat(1, 3.6, -0.8) },
+            to: { position: onBoat(5.6, 2.2, 7.6), target: onBoat(1, 3.9, -0.8) }
         },
         // the hero: from the jetty's head back along it to the beach, the palms and the peak
         {

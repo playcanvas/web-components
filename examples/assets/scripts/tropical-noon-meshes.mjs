@@ -1154,114 +1154,373 @@ export const buildJetty = (heightAt) => {
 // The boat
 // ---------------------------------------------------------------------------------------------
 
-/** The boat's dimensions: its length, its beam, how deep it sits in the water. */
+/**
+ * The boat: a day-sailing keelboat, of the kind of a Sonar or a J/22, its measures in meters (see
+ * buildBoat). Its frame: x to starboard, y up from the waterline, z aft, from the middle of its
+ * deck.
+ */
 export const BOAT = {
-    length: 5.2,
-    beam: 1.9,
-    draft: 0.27,
-    /** The gunwale's height above the keel at the bow and at the stern. */
-    sheer: [0.95, 0.78],
-    /** Where the helmsman sits, in the boat's frame: on the aft seat, by the tiller. */
-    helm: [0.32, 1.3, 1.85],
-    /** The heights of the floor and of the gunwale amidships, above the waterline. */
-    floor: 0.04,
-    /** Where the mooring lines are made fast on the boat: the bow and the stern quarter. */
-    bowCleat: [0, 0.68, -2.45],
-    sternCleat: [0.72, 0.52, 2.35]
+    /** Its length on deck, and its greatest beam. */
+    length: 6.6,
+    beam: 2.3,
+    /** How deep its hull reaches below the waterline at its deepest, its keel aside. */
+    draft: 0.34,
+    /**
+     * Its sheer, the line of its deck's edge: the height above the waterline where it is lowest,
+     * how far aft that is, a share of its length, and how fast it rises from there toward the
+     * bow and the stern, with the square of the share.
+     */
+    sheer: [0.57, 0.8, 0.36],
+    /** Its transom's half beam, at the sheer. */
+    transom: 0.95,
+    /** How far its stem falls for every meter aft: raked back some 40 degrees from upright. */
+    rake: 1.2,
+    /** How much higher the middle of its deck stands than the deck's edges, where it is widest. */
+    camber: 0.045,
+    /**
+     * Its cockpit: where it starts and ends, shares of the length; how far in from the sheer its
+     * sides stand; the heights of its benches and its sole above the waterline; how wide the
+     * benches are; and how high its coaming stands above the deck.
+     */
+    cockpit: { from: 0.46, to: 0.93, inset: 0.27, bench: 0.44, sole: 0.12, seat: 0.42, coaming: 0.09 },
+    /** Its fin keel: where its root's leading and trailing edges are (z), and its tip's, and how deep its tip is. */
+    keel: { root: [-0.45, 0.55], tip: [-0.05, 0.57], depth: 1.2 }
 };
 
 /**
- * The hull's shape: at a fraction t of the way from bow to stern, the half beam at the gunwale,
- * the gunwale's height, the keel's height and the chine's, all above the keel at its lowest.
+ * The sheer's height above the waterline, a share t of the way from the bow to the stern.
  *
  * @param {number} t - From 0 at the bow to 1 at the transom.
- * @returns {{ beam: number, gunwale: number, keel: number, chine: number, chineBeam: number }}
- * The section's dimensions.
+ * @returns {number} The height.
  */
-const hullSection = (t) => {
+const sheerAt = t => BOAT.sheer[0] + BOAT.sheer[2] * (t - BOAT.sheer[1]) ** 2;
+
+/**
+ * The deck's half beam, out to the sheer: fine at the bow, widest a little aft of the middle,
+ * narrowing a little to the transom.
+ *
+ * @param {number} t - From 0 at the bow to 1 at the transom.
+ * @returns {number} The half beam.
+ */
+const halfBeamAt = (t) => {
     const half = BOAT.beam * 0.5;
-    const beam = t <= 0.6 ?
-        half * Math.pow(Math.sin(Math.min(t / 0.6, 1) * Math.PI * 0.5), 0.72) :
-        half - 0.13 * Math.pow((t - 0.6) / 0.4, 2);
-    const gunwale = BOAT.sheer[0] + (BOAT.sheer[1] - BOAT.sheer[0]) * t;
-    const keel = t < 0.4 ? 0.36 * Math.pow(1 - t / 0.4, 2.2) : 0;
-    const chine = keel + 0.15 + 0.12 * (1 - t);
-    return { beam, gunwale, keel, chine, chineBeam: beam * 0.84 };
+    return t <= 0.6 ?
+        half * Math.pow(Math.sin(Math.PI * 0.5 * t / 0.6), 0.8) :
+        half - (half - BOAT.transom) * ((t - 0.6) / 0.4) ** 2;
 };
 
 /**
- * The points of a hull section, from the keel out and up to the gunwale, on the starboard side.
+ * The height of the hull's lowest point, its keel line: the stem, raked, turning in a rounded
+ * forefoot into the long curve of the bottom, which is deepest halfway along and rises aft to
+ * just under the water at the transom.
  *
- * @param {number} t - From bow to stern.
- * @param {number} inset - How far inside the outer skin, for the inner one.
- * @returns {number[][]} Points: x out from the centerline, y up from the keel.
+ * @param {number} t - From 0 at the bow to 1 at the transom.
+ * @returns {number} The height.
  */
-const sectionPoints = (t, inset) => {
-    const s = hullSection(t);
-    const pts = [];
-    // the bottom, a shallow V, then the chine's turn and the flared topsides
-    for (let k = 0; k <= 4; k++) {
-        const f = k / 4;
-        pts.push([s.chineBeam * f, s.keel + (s.chine - s.keel) * Math.pow(f, 1.25)]);
-    }
-    pts.push([s.chineBeam + (s.beam - s.chineBeam) * 0.45, s.chine + 0.05]);
-    for (let k = 1; k <= 3; k++) {
-        const f = k / 3;
-        pts.push([s.chineBeam + (s.beam - s.chineBeam) * (0.45 + 0.55 * f), s.chine + 0.05 + (s.gunwale - s.chine - 0.05) * f]);
-    }
-    return pts.map(([x, y], i) => [Math.max(x - inset, 0), y + (i === 0 ? inset : inset * 0.6)]);
+const keelLineAt = (t) => {
+    const stem = sheerAt(0) - 0.02 - BOAT.rake * t * BOAT.length;
+    const d = BOAT.draft;
+    const bottom = t < 0.5 ? -d * (1 - ((0.5 - t) / 0.45) ** 2) : -d + (d - 0.03) * ((t - 0.5) / 0.5) ** 1.5;
+    // the higher of the two, the corner between them rounded
+    return Math.min(0.5 * (stem + bottom + Math.sqrt((stem - bottom) ** 2 + 0.0144)), sheerAt(t));
 };
 
-// The outboard's paint and metal (sRGB, as the boat's other vertex colors are)
-const OUTBOARD = {
-    cowl: [0.23, 0.25, 0.285, 1],
-    pan: [0.2, 0.215, 0.245, 1],
-    seal: [0.05, 0.05, 0.055, 1],
-    leg: [0.25, 0.265, 0.295, 1],
-    stripe: [0.7, 0.09, 0.08, 1],
-    pinstripe: [0.84, 0.85, 0.84, 1],
-    grip: [0.05, 0.05, 0.05, 1],
-    steel: [0.6, 0.61, 0.63, 1],
-    propeller: [0.47, 0.48, 0.47, 1],
-    algae: [0.27, 0.31, 0.15],
-    crust: [0.52, 0.52, 0.46]
-};
+/** How many points a hull section has up each side, from its keel to its sheer. */
+const SECTION_POINTS = 14;
 
 /**
- * A ring for a loft: a superellipse about a center in the plane of two axes, `a` out along the
- * first and `bFront` and `bBack` along the second, behind the center and ahead of it; squarer as
- * `e` grows, 2 being an ellipse, and narrower toward the front by `taper`.
+ * A section across the hull: points up its starboard side, from the keel line out and up to the
+ * sheer, each as x out from the centerline and y up from the waterline. Each is a quarter of a
+ * superellipse, a V at the bow, round in the bilge amidships and fuller aft, its bottom lifted
+ * toward the keel by the bottom's rise, the deadrise.
  *
- * @param {number[]} center - Its center.
- * @param {number[]} u - Its first axis.
- * @param {number[]} w - Its second, pointing back.
- * @param {number} a - Its half width along u.
- * @param {number} bFront - Its half length ahead of the center.
- * @param {number} bBack - Its half length behind it.
- * @param {number} e - How square it is.
- * @param {number} n - How many points.
- * @param {number} [taper] - How much narrower it is at the front, a share of `a`.
- * @param {number} [eFront] - How square its front half is, if not `e`.
+ * @param {number} t - From 0 at the bow to 1 at the transom.
  * @returns {number[][]} The points.
  */
-const superRing = (center, u, w, a, bFront, bBack, e, n, taper = 0, eFront = e) => {
+const hullSection = (t) => {
+    const b = halfBeamAt(t);
+    const s = sheerAt(t);
+    const h = s - keelLineAt(t);
+    const n = 1.4 + 1.0 * math.smoothstep(0.02, 0.45, t) + 0.4 * math.smoothstep(0.5, 1, t);
+    const rise = 0.06 + 0.12 * (1 - math.smoothstep(0.5, 1, t)) + 0.3 * (1 - math.smoothstep(0.05, 0.4, t));
     const pts = [];
-    for (let k = 0; k < n; k++) {
-        const angle = (k / n) * Math.PI * 2;
-        const back = Math.sin(angle) > 0;
-        const power = 2 / (back ? e : eFront);
-        const c = Math.cos(angle);
-        const s = Math.sin(angle);
-        const x = Math.sign(c) * Math.pow(Math.abs(c), power);
-        const z = Math.sign(s) * Math.pow(Math.abs(s), power);
-        const across = a * (1 - taper * Math.max(-z, 0));
-        pts.push(add(center, add(scale(u, x * across), scale(w, z * (back ? bBack : bFront)))));
+    for (let i = 0; i <= SECTION_POINTS; i++) {
+        const a = (i / SECTION_POINTS) * Math.PI * 0.5;
+        const c = Math.cos(a);
+        const x = b * Math.pow(Math.sin(a), 2 / n);
+        pts.push([x, s - h * Math.pow(c, 2 / n) + rise * x * c * c]);
     }
     return pts;
 };
 
 /**
- * A ring for a loft: a streamlined section across a fin or a leg, at height y, round at its
+ * How far out from the centerline the hull's outside is, at a height.
+ *
+ * @param {number} t - From 0 at the bow to 1 at the transom.
+ * @param {number} y - The height above the waterline.
+ * @returns {number} The half width, 0 below the keel line.
+ */
+const hullHalfWidth = (t, y) => {
+    const pts = hullSection(t);
+    if (y <= pts[0][1]) return 0;
+    for (let k = 0; k < pts.length - 1; k++) {
+        const [x0, y0] = pts[k];
+        const [x1, y1] = pts[k + 1];
+        if (y <= y1) return x0 + (x1 - x0) * (y - y0) / Math.max(y1 - y0, 1e-6);
+    }
+    return pts[pts.length - 1][0];
+};
+
+/**
+ * The deck's height above the waterline: the sheer's, and the camber above it, highest along the
+ * centerline.
+ *
+ * @param {number} t - From 0 at the bow to 1 at the transom.
+ * @param {number} x - How far out from the centerline.
+ * @returns {number} The height.
+ */
+const deckHeightAt = (t, x) => {
+    const b = halfBeamAt(t);
+    return sheerAt(t) + BOAT.camber * (b / (BOAT.beam * 0.5)) * (1 - Math.min((x / Math.max(b, 1e-4)) ** 2, 1));
+};
+
+/**
+ * How far out the cockpit's sides stand from the centerline, following the hull in from the
+ * sheer; and forward and aft of the cockpit, where the deck's columns are laid out as if it went
+ * on, at most halfway out.
+ *
+ * @param {number} t - From 0 at the bow to 1 at the transom.
+ * @returns {number} The half width.
+ */
+const cockpitHalfWidth = (t) => {
+    const b = halfBeamAt(t);
+    return Math.max(b - BOAT.cockpit.inset, b * 0.5);
+};
+
+/**
+ * The boat's plan, as the water sees it (see islandHullPlan): at its deck and at its waterline,
+ * where its middle is, as z; its half length; its half beam where it is widest; how far aft of
+ * its middle that is (its shoulder, as z); and its half beam at the transom, a share of the
+ * widest.
+ */
+export const BOAT_PLAN = (() => {
+    const L = BOAT.length;
+    let bow = 1;
+    let widest = 0;
+    let shoulder = 0;
+    for (let k = 0; k <= 600; k++) {
+        const t = k / 600;
+        if (keelLineAt(t) < 0) {
+            bow = Math.min(bow, t);
+            const w = hullHalfWidth(t, 0);
+            if (w > widest) {
+                widest = w;
+                shoulder = t;
+            }
+        }
+    }
+    const waterBow = (bow - 0.5) * L;
+    return {
+        deck: { middle: 0, half: L * 0.5, beam: BOAT.beam * 0.5, shoulder: 0.1 * L, stern: BOAT.transom / (BOAT.beam * 0.5) },
+        waterline: {
+            middle: (waterBow + L * 0.5) * 0.5,
+            half: (L * 0.5 - waterBow) * 0.5,
+            beam: widest,
+            shoulder: (shoulder - 0.5) * L,
+            stern: hullHalfWidth(1, 0) / widest
+        }
+    };
+})();
+
+// The rig's paint, metal, rope and cloth (sRGB, as the boat's other vertex colors are)
+const RIGGING = {
+    spar: [0.78, 0.79, 0.81, 1],
+    fitting: [0.13, 0.135, 0.14, 1],
+    wire: [0.82, 0.83, 0.84, 1],
+    rope: [0.9, 0.88, 0.82, 1],
+    sheet: [0.16, 0.25, 0.52, 1],
+    halyard: [0.78, 0.2, 0.16, 1],
+    grip: [0.05, 0.05, 0.05, 1]
+};
+
+/** Where the mast stands, a share of the way aft. */
+const MAST_AT = 0.375;
+
+/** Where the shrouds come down to the deck's edge, a share of the way aft: a little aft of the mast. */
+const SHROUD_AT = MAST_AT + 0.025;
+
+/**
+ * The boat's rig, in its frame (see BOAT): a fractional sloop's. Its aluminum mast stands on the
+ * deck, held by a forestay to the stem, a backstay to the transom, and on each side by a cap
+ * shroud over a spreader and a lower shroud, both down to the deck's edge a little aft of it.
+ * The mainsail is set, its boom let out to starboard, away from the jetty, nearly square across
+ * the trade wind, which blows from astern; and the jib is set on the forestay, let out to
+ * starboard too, filling ahead of the mast.
+ */
+export const RIG = (() => {
+    const z = (MAST_AT - 0.5) * BOAT.length;
+    const foot = deckHeightAt(MAST_AT, 0);
+    const out = t => halfBeamAt(t) - 0.075;
+    return {
+        /** The mast: where it stands, fore and aft; the heights of its foot and its top; its radius, and at the top. */
+        mast: { z, foot, top: 8.9, radius: 0.042, tip: 0.03 },
+        /** How high up the mast the forestay and the cap shrouds meet it. */
+        hounds: 7.75,
+        /** The spreaders: their height, their length, and how far they sweep aft, in degrees. */
+        spreaders: { height: 4.6, length: 0.72, sweep: 18 },
+        /** Where the starboard cap shroud comes down to the deck (the port one mirrored), and the lower shroud a little forward of it. */
+        chainplate: [out(SHROUD_AT), deckHeightAt(SHROUD_AT, out(SHROUD_AT)), (SHROUD_AT - 0.5) * BOAT.length],
+        lower: [out(SHROUD_AT - 0.035), deckHeightAt(SHROUD_AT - 0.035, out(SHROUD_AT - 0.035)), (SHROUD_AT - 0.035 - 0.5) * BOAT.length],
+        /** Where the forestay comes down to the stem, and the backstay to the transom. */
+        stem: [0, sheerAt(0) + 0.04, -BOAT.length * 0.5 + 0.09],
+        stern: [0, sheerAt(1) + 0.05, BOAT.length * 0.5 - 0.05],
+        /** The boom: its gooseneck's height, its length and radius, and how far it is let out to starboard, in degrees from straight aft. */
+        boom: { height: foot + 0.86, length: 3.25, radius: 0.04, angle: 75 },
+        /**
+         * The mainsail: the heights of its tack and its head on the mast; its foot's length, out
+         * along the boom; how far its battens hold its leech out beyond a straight line from clew
+         * to head, at most (the roach); its head board's width; and how deep it is cut to set, a
+         * share of its width.
+         */
+        sail: { tack: foot + 0.92, head: 8.72, foot: 3.05, roach: 0.34, headboard: 0.15, camber: 0.12 },
+        /**
+         * The jib: how far up the forestay from its fitting its tack is, and its head, a share of
+         * the forestay's length; how far its clew stands out from its luff, square to it, and how
+         * far up the luff from the tack that is; its head's width; how deep it is cut; and how far
+         * it is let out, turned about the forestay from the centerline to starboard, in degrees.
+         */
+        jib: { tack: 0.1, head: 0.93, span: 2.25, clew: 1.25, headWidth: 0.05, camber: 0.11, angle: 50 }
+    };
+})();
+
+/** The way the boom points, out to starboard and aft, in the boat's frame. */
+export const BOOM_DIRECTION = [Math.sin(RIG.boom.angle * Math.PI / 180), 0, Math.cos(RIG.boom.angle * Math.PI / 180)];
+
+/** How far aft the mainsail's luff runs up the mast: in its track, on the mast's after face. */
+export const LUFF_Z = RIG.mast.z + RIG.mast.radius;
+
+/** Where the boom pivots on the mast, at its gooseneck. */
+export const GOOSENECK = [0, RIG.boom.height, LUFF_Z + 0.025];
+
+/** The forestay, from its fitting on the stem up to the hounds, on the mast's forward face. */
+export const FORESTAY = [RIG.stem, [0, RIG.hounds, RIG.mast.z - RIG.mast.radius]];
+
+/**
+ * Each sail's frame, in the boat's (see buildSail): where its tack is; the way up its luff; the
+ * way across it, square to the luff, toward its clew; and the way to leeward, square to both. The
+ * mainsail's luff runs up the mast and its foot along the boom; the jib's luff runs up the
+ * forestay, and it is let out by turning it about the forestay.
+ */
+export const SAIL_FRAMES = (() => {
+    const main = { tack: [0, RIG.sail.tack, LUFF_Z], up: [0, 1, 0], across: BOOM_DIRECTION };
+    const [stem, hounds] = FORESTAY;
+    const up = normalize(sub(hounds, stem));
+    // square to the luff in the centerline plane, aft and down, then turned out to starboard
+    const turn = RIG.jib.angle * Math.PI / 180;
+    const across = add(scale([0, -up[2], up[1]], Math.cos(turn)), [Math.sin(turn), 0, 0]);
+    const jib = { tack: add(stem, scale(up, RIG.jib.tack)), up, across };
+    for (const frame of [main, jib]) frame.leeward = cross(frame.up, frame.across);
+    return { main, jib };
+})();
+
+/** How long the jib's luff is, from its tack to its head on the forestay. */
+const JIB_LUFF = distance(...FORESTAY) * RIG.jib.head - RIG.jib.tack;
+
+/** How far apart the points of the sails' cloths are, about, in meters (see buildSail). */
+const SAIL_SPACING = 0.15;
+
+/** The mainsail's battens: each a share of the way up its leech, and how far in from it it runs. */
+const BATTENS = [[0.225, 0.5], [0.425, 0.5], [0.625, 0.72], [0.825, 0.55]];
+
+/**
+ * The sails as they are cut (see buildSail), each laid flat, x across from its luff and y up it,
+ * in meters: how long its luff is; how many rows of points its cloth has up it; how wide it is
+ * the widest, at its clew, and how far up the luff that is, a share of it; its width a share of
+ * the way up; how deep it is cut; its battens; whether it has a foot of its own along a boom; its
+ * frame in the boat (see SAIL_FRAMES); and for its texture (see paintSail), its cloth's color
+ * (sRGB), the texture's size, a seed for its shades, and where up the luff its telltales are. The
+ * mainsail is dyed the brand's orange, to carry the PlayCanvas mark and name printed in white
+ * (see SAIL_PRINT); the jib is plain white sailcloth. The mainsail's leech curves
+ * out beyond a straight line from its clew to its head board, held by its battens; the jib's
+ * runs straight from its clew to its narrow head, and its foot straight from its tack to its
+ * clew, with its clew on a row of its own.
+ */
+export const SAILS = (() => {
+    const { tack, head, foot, roach, headboard, camber } = RIG.sail;
+    const mainHeight = head - tack;
+    const main = {
+        height: mainHeight,
+        rows: Math.round(mainHeight / SAIL_SPACING),
+        span: foot,
+        clew: 0,
+        width: v => foot * (1 - v) + headboard * v + roach * Math.pow(Math.sin(Math.PI * v), 1.2),
+        camber,
+        battens: BATTENS,
+        foot: true,
+        frame: SAIL_FRAMES.main,
+        cloth: [240, 102, 44],
+        texels: [1024, 2048],
+        seed: 7411,
+        telltales: [0.55, 0.8]
+    };
+    const { span, headWidth } = RIG.jib;
+    const rows = Math.round(JIB_LUFF / SAIL_SPACING);
+    const c = Math.round(RIG.jib.clew / JIB_LUFF * rows) / rows;
+    const jib = {
+        height: JIB_LUFF,
+        rows,
+        span,
+        clew: c,
+        width: v => (v < c ? span * v / c : span + (headWidth - span) * (v - c) / (1 - c)),
+        camber: RIG.jib.camber,
+        battens: [],
+        foot: false,
+        frame: SAIL_FRAMES.jib,
+        cloth: [234, 232, 224],
+        texels: [512, 2048],
+        seed: 7433,
+        telltales: [0.25, 0.5, 0.75]
+    };
+    return { main, jib };
+})();
+
+/**
+ * What each sail's cloth is kept out of (see SailCloth), each a capsule a little thicker than
+ * what it stands for, from one end to the other, and its radius: the mainsail out of the mast and
+ * the boom, and, let out as it is, the starboard shrouds and spreader it presses against; the jib
+ * out of the mast.
+ */
+export const SAIL_OBSTACLES = (() => {
+    const { mast, boom, hounds, spreaders, chainplate, lower } = RIG;
+    const sweep = spreaders.sweep * Math.PI / 180;
+    const tip = [spreaders.length * Math.cos(sweep), spreaders.height, mast.z + spreaders.length * Math.sin(sweep)];
+    const mastCapsule = [[0, mast.foot, mast.z], [0, mast.top, mast.z], mast.radius + 0.012];
+    return {
+        main: [
+            mastCapsule,
+            [GOOSENECK, add(GOOSENECK, scale(BOOM_DIRECTION, boom.length)), boom.radius + 0.015],
+            [[0.04, hounds - 0.02, mast.z], tip, 0.03],
+            [tip, chainplate, 0.03],
+            [[0.045, spreaders.height - 0.05, mast.z], lower, 0.03],
+            [[mast.radius, spreaders.height, mast.z], tip, 0.035]
+        ],
+        jib: [mastCapsule]
+    };
+})();
+
+/**
+ * A point on a sail, in the boat's frame, from where it is on the sail laid flat (see buildSail).
+ *
+ * @param {{ tack: number[], up: number[], across: number[], leeward: number[] }} frame - The sail's frame.
+ * @param {number} x - How far across it from the luff.
+ * @param {number} y - How far up the luff.
+ * @param {number} [depth] - How far to leeward.
+ * @returns {number[]} The point.
+ */
+export const sailPoint = (frame, x, y, depth = 0) => add(frame.tack, add(add(scale(frame.across, x), scale(frame.up, y)), scale(frame.leeward, depth)));
+
+/**
+ * A ring for a loft: a streamlined section across a fin or a blade, at height y, round at its
  * leading edge, ahead, and sharp at its trailing edge (a NACA four digit section, closed).
  *
  * @param {number} y - Its height.
@@ -1285,533 +1544,995 @@ const foilRing = (y, zFront, zBack, half, n) => {
 };
 
 /**
- * Interpolates a list of stations, each a key followed by values, at a key.
+ * Adds a rope or a wire: a tube from a to b, sagging by `sag` in its middle, in straight lengths.
  *
- * @param {number[][]} stations - The stations, in order of their keys.
- * @param {number} key - The key.
- * @returns {number[]} The values there.
+ * @param {Geo} geo - The geometry to add it to.
+ * @param {number[]} a - One end.
+ * @param {number[]} b - The other.
+ * @param {number} radius - Its radius.
+ * @param {number[]} color - Its color.
+ * @param {number} [sag] - How far its middle sags below a straight line.
  */
-const station = (stations, key) => {
-    const ascending = stations[stations.length - 1][0] > stations[0][0];
-    for (let i = 0; i < stations.length - 1; i++) {
-        const [k0, ...v0] = stations[i];
-        const [k1, ...v1] = stations[i + 1];
-        if (ascending ? key <= k1 : key >= k1) {
-            const f = math.smoothstep(0, 1, math.clamp((key - k0) / (k1 - k0), 0, 1));
-            return v0.map((v, j) => v + (v1[j] - v) * f);
-        }
+const rigLine = (geo, a, b, radius, color, sag = 0) => {
+    const lengths = sag > 0 ? 8 : 1;
+    let from = a;
+    for (let s = 1; s <= lengths; s++) {
+        const f = s / lengths;
+        const to = add(lerp(a, b, f), [0, -4 * sag * f * (1 - f), 0]);
+        geo.cylinder(from, to, radius, radius, 6, 1, () => color);
+        from = to;
     }
-    return stations[stations.length - 1].slice(1);
 };
 
 /**
- * The outboard: a small tiller motor, its cowl a rounded charcoal shell split by a dark seal and
- * striped down its sides, over a narrower lower cowl; below them the swivel bracket, the
- * streamlined leg, the wide plate over the propeller, the torpedo of its gearcase with the skeg
- * under it, and a three bladed propeller; the tiller reaching forward from the front, raised.
- * The parts that sit in the sea when it runs are fouled with weed and a pale crust. Its frame:
- * the pivot of its tilt at the origin, y up and z aft, as it stands when it runs. And the clamp
- * bracket, fixed to the transom while the motor tilts, in the boat's frame.
+ * Adds a rope along a path of points, each length sagging a little.
  *
- * @param {number[]} pivot - Where its tilt pivots, in the boat's frame.
- * @param {number} keel - The keel's height at the stern, in its own frame: its plate sits a little
- * above it.
- * @returns {{ motor: Geo, bracket: Geo }} The motor and the bracket.
+ * @param {Geo} geo - The geometry to add it to.
+ * @param {number[][]} points - The points.
+ * @param {number} radius - Its radius.
+ * @param {number[]} color - Its color.
+ * @param {number} [sag] - How far each length sags.
  */
-const buildOutboard = (pivot, keel) => {
-    const motor = new Geo();
-    const bracket = new Geo();
-    const X = [1, 0, 0];
-    const Y = [0, 1, 0];
-    const Z = [0, 0, 1];
-    const AXES = [X, Y, Z];
-    const plate = keel + 0.14;
-    const gear = plate - 0.13;
+const rigPath = (geo, points, radius, color, sag = 0) => {
+    for (let k = 0; k < points.length - 1; k++) rigLine(geo, points[k], points[k + 1], radius, color, sag);
+};
 
-    // The lower parts' fouling: green weed and a pale crust, in blotches, thickest low down
-    const foul = (base, p, depth) => {
-        if (depth <= 0) return base;
-        const weed = math.smoothstep(-0.15, 0.25, noise(p[2] * 9 + p[0] * 7, p[1] * 9, 0, 41)) * depth;
-        const crust = math.smoothstep(0.1, 0.4, noise(p[2] * 14 - p[0] * 11, p[1] * 14, 0, 43)) * depth;
-        return mix3(mix3(base, OUTBOARD.algae, weed * 0.8), OUTBOARD.crust, crust * 0.55);
-    };
-    const fouled = color => p => foul(color, p, math.smoothstep(plate + 0.2, plate - 0.05, p[1]));
+/**
+ * Adds a winch: its base, its drum and its top, on a surface at a point, upright.
+ *
+ * @param {Geo} geo - The geometry to add it to.
+ * @param {number[]} base - Where it stands.
+ */
+const winch = (geo, base) => {
+    const at = y => add(base, [0, y, 0]);
+    geo.cylinder(at(-0.01), at(0.03), 0.07, 0.068, 16, 1, () => RIGGING.fitting);
+    geo.cylinder(at(0.03), at(0.11), 0.055, 0.05, 16, 1, () => RIGGING.spar);
+    geo.cylinder(at(0.11), at(0.135), 0.05, 0.04, 16, 1, () => RIGGING.fitting, true);
+};
 
-    // The leg: the midsection under the lower cowl, narrowing into the leg proper, down past the
-    // plate into the gearcase
-    const legStations = [
-        [-0.02, 0.01, 0.27, 0.06],
-        [-0.12, 0.02, 0.26, 0.055],
-        [-0.28, 0.05, 0.24, 0.042],
-        [plate + 0.2, 0.065, 0.235, 0.035],
-        [plate, 0.07, 0.23, 0.032],
-        [gear, 0.075, 0.215, 0.025]
-    ];
-    const legRings = [];
-    const legTop = legStations[0][0];
-    const legSteps = 22;
-    for (let i = 0; i <= legSteps; i++) {
-        const y = legTop + (gear - legTop) * (i / legSteps);
-        const [zFront, zBack, half] = station(legStations, y);
-        legRings.push(foilRing(y, zFront, zBack, half, 24));
+/**
+ * Adds a cleat: a base and its two horns, lengthwise along a direction on a surface.
+ *
+ * @param {Geo} geo - The geometry to add it to.
+ * @param {number[]} at - Where it stands.
+ * @param {number[]} along - The way its horns run, level.
+ * @param {number[]} color - Its color.
+ * @param {number} [size] - Its half length.
+ */
+const cleat = (geo, at, along, color, size = 0.08) => {
+    const side = normalize(cross([0, 1, 0], along));
+    const axes = [side, [0, 1, 0], along];
+    geo.box(add(at, [0, 0.01, 0]), axes, [0.018, 0.012, size * 0.45], color);
+    geo.box(add(at, [0, 0.035, 0]), axes, [0.014, 0.012, size], color);
+};
+
+/**
+ * The rig (see RIG), in the boat's frame: the spars, the mast with its spreaders and the boom,
+ * with their black fittings; the standing rigging, stainless wire; and the running rigging, rope.
+ * The sails are cloths of their own (see buildSail).
+ *
+ * @returns {{ spars: Geo, wire: Geo, rope: Geo }} The spars, the wire and the rope.
+ */
+const buildRig = () => {
+    const spars = new Geo();
+    const wire = new Geo();
+    const rope = new Geo();
+    const { mast, boom, hounds, spreaders, chainplate, lower, stem, stern } = RIG;
+    const AXES = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+    const spar = () => RIGGING.spar;
+    const fitting = () => RIGGING.fitting;
+
+    // The mast, tapering above the hounds: its step and its boot on the deck, the spreaders'
+    // bracket, the tangs at the hounds, and the crane at the masthead that holds the backstay
+    // clear of the mainsail's head
+    spars.cylinder([0, mast.foot - 0.03, mast.z], [0, hounds, mast.z], mast.radius, mast.radius, 14, 10, spar);
+    spars.cylinder([0, hounds, mast.z], [0, mast.top, mast.z], mast.radius, mast.tip, 14, 3, spar, true);
+    spars.cylinder([0, mast.foot - 0.01, mast.z], [0, mast.foot + 0.05, mast.z], 0.07, 0.052, 14, 1, fitting, true);
+    spars.box([0, hounds, mast.z], AXES, [0.05, 0.03, 0.05], RIGGING.fitting);
+    spars.box([0, spreaders.height, mast.z], AXES, [0.056, 0.035, 0.05], RIGGING.fitting);
+    spars.box([0, mast.top - 0.035, mast.z + 0.09], AXES, [0.016, 0.02, 0.11], RIGGING.fitting);
+    const crane = [0, mast.top - 0.04, mast.z + 0.19];
+
+    // The spreaders, swept aft, each with its tip's boot where the cap shroud passes over it
+    const sweep = spreaders.sweep * Math.PI / 180;
+    const tips = [-1, 1].map(side => [side * spreaders.length * Math.cos(sweep), spreaders.height, mast.z + spreaders.length * Math.sin(sweep)]);
+    for (const tip of tips) {
+        const root = [Math.sign(tip[0]) * mast.radius, spreaders.height, mast.z + mast.radius * Math.sin(sweep)];
+        spars.cylinder(root, tip, 0.019, 0.012, 8, 1, spar, true);
+        spars.box(tip, AXES, [0.016, 0.03, 0.016], RIGGING.fitting);
     }
-    motor.loft(legRings, fouled(OUTBOARD.leg));
 
-    // The lower cowl: from the leg out to the cowl's footprint, its top edge a dark seal
-    const panStations = [
-        [-0.1, 0.085, 0.155, 0.165, 0.155],
-        [-0.04, 0.13, 0.2, 0.2, 0.16],
-        [0.04, 0.163, 0.25, 0.26, 0.18],
-        [0.11, 0.165, 0.25, 0.258, 0.19],
-        [0.13, 0.165, 0.25, 0.258, 0.19]
-    ];
-    const panRings = [-0.1, -0.07, -0.04, 0.0, 0.04, 0.08, 0.115, 0.115, 0.13].map((y) => {
-        const [a, bFront, bBack, zc] = station(panStations, y);
-        return superRing([0, y, zc], X, Z, a, bFront, bBack, 3, 36, 0.12, 2.4);
-    });
-    motor.loft(panRings, (p, r) => (r >= 7 ? OUTBOARD.seal : OUTBOARD.pan));
-    motor.cap(panRings[0], [0, -1, 0], OUTBOARD.pan);
+    // The boom, from its gooseneck on the mast's after face out to its end fitting
+    const along = BOOM_DIRECTION;
+    const across = [-along[2], 0, along[0]];
+    const boomAt = d => add(GOOSENECK, scale(along, d));
+    const BOOM_AXES = [across, [0, 1, 0], along];
+    spars.cylinder(boomAt(0.03), boomAt(boom.length), boom.radius, boom.radius, 12, 4, spar, true);
+    spars.box(boomAt(0.01), BOOM_AXES, [0.03, 0.045, 0.035], RIGGING.fitting);
+    spars.box(boomAt(boom.length + 0.012), BOOM_AXES, [boom.radius + 0.004, boom.radius + 0.006, 0.02], RIGGING.fitting);
 
-    // The cowl: a shell lofted from front to back, flat beneath where it meets the lower cowl,
-    // rounded over its top, higher toward the back, round at the front and squarer behind
-    const cowlFront = -0.08;
-    const cowlBack = 0.475;
-    const cowlBottom = 0.13;
-    const cowlRings = 30;
-    const cowlAt = (s) => {
-        const ends = s < 0.5 ? Math.pow(1 - Math.pow(1 - 2 * s, 2.2), 1 / 2.2) : Math.pow(1 - Math.pow(2 * s - 1, 3.5), 1 / 3.5);
-        const half = (0.4 + 0.05 * s) * 0.5 * ends;
+    // The standing rigging: the forestay, from its fitting on the stem; the backstay, from the
+    // crane down to the transom; and each side, the cap shroud from the hounds over its
+    // spreader's tip, and the lower shroud from under the spreaders, each down to the deck by its
+    // turnbuckle, on its chainplate
+    const stay = (a, b) => wire.cylinder(a, b, 0.0028, 0.0028, 6, 1, () => RIGGING.wire);
+    const footing = (foot, top) => {
+        const turnbuckle = add(foot, scale(normalize(sub(top, foot)), 0.16));
+        wire.cylinder(foot, turnbuckle, 0.007, 0.006, 6, 1, () => RIGGING.wire);
+        spars.box(add(foot, [0, -0.005, 0]), AXES, [0.012, 0.012, 0.03], RIGGING.wire);
+        return turnbuckle;
+    };
+    stay(footing(stem, FORESTAY[1]), FORESTAY[1]);
+    stay(crane, footing(stern, crane));
+    for (const side of [-1, 1]) {
+        const tip = tips[side < 0 ? 0 : 1];
+        const cap = [side * chainplate[0], chainplate[1], chainplate[2]];
+        stay([side * 0.04, hounds - 0.02, mast.z], tip);
+        stay(tip, footing(cap, tip));
+        const foot = [side * lower[0], lower[1], lower[2]];
+        const top = [side * 0.045, spreaders.height - 0.05, mast.z];
+        stay(top, footing(foot, top));
+    }
+
+    // The jib's hanks along the forestay, from its tack to its head
+    const jibFrame = SAIL_FRAMES.jib;
+    for (let y = 0.25; y < JIB_LUFF; y += 0.62) {
+        spars.box(sailPoint(jibFrame, 0, y), [[1, 0, 0], jibFrame.up, cross([1, 0, 0], jibFrame.up)], [0.008, 0.02, 0.012], RIGGING.wire);
+    }
+
+    // The running rigging: the main halyard down the mast's face to its cleat; the jib halyard,
+    // from the jib's head up to its sheave over the forestay and down the mast; the mainsheet,
+    // two parts from a block under the boom's end to the traveler's car; the vang, two parts from
+    // the boom down to the mast's foot; and the jib's sheets, from its clew aft to the fairleads
+    // and the winches, the lazy one round the front of the mast to the port side
+    const halyardAt = (y, radius, a) => [Math.sin(a) * (radius + 0.005), y, mast.z - Math.cos(a) * (radius + 0.005)];
+    const cleatAt = 1.1 + mast.foot;
+    rigLine(rope, halyardAt(mast.top - 0.06, mast.tip, -0.7), halyardAt(hounds + 0.06, mast.radius, -0.7), 0.004, RIGGING.halyard);
+    rigLine(rope, halyardAt(hounds + 0.06, mast.radius, -0.7), halyardAt(cleatAt, mast.radius, -0.7), 0.004, RIGGING.halyard);
+    spars.box(halyardAt(cleatAt - 0.02, mast.radius - 0.003, -0.7), AXES, [0.012, 0.035, 0.012], RIGGING.fitting);
+    const jibHead = sailPoint(jibFrame, 0, JIB_LUFF);
+    const sheave = halyardAt(hounds + 0.1, mast.radius, 0.6);
+    rigLine(rope, jibHead, sheave, 0.004, RIGGING.rope);
+    rigLine(rope, sheave, halyardAt(cleatAt, mast.radius, 0.6), 0.004, RIGGING.rope);
+    spars.box(halyardAt(cleatAt - 0.02, mast.radius - 0.003, 0.6), AXES, [0.012, 0.035, 0.012], RIGGING.fitting);
+
+    const { from, to } = BOAT.cockpit;
+    const traveler = (to - 0.5) * BOAT.length + 0.07;
+    const travelerY = deckHeightAt(to, 0.55) + 0.035;
+    const sheetTop = add(boomAt(boom.length - 0.3), [0, -boom.radius - 0.06, 0]);
+    const sheetFoot = [0.55, travelerY + 0.05, traveler];
+    spars.box(sheetTop, BOOM_AXES, [0.022, 0.035, 0.028], RIGGING.fitting);
+    spars.box(sheetFoot, AXES, [0.028, 0.035, 0.022], RIGGING.fitting);
+    const sheetAcross = normalize(cross(sub(sheetFoot, sheetTop), [0, 1, 0]));
+    for (const side of [-1, 1]) {
+        const off = scale(sheetAcross, side * 0.013);
+        rigLine(rope, add(sheetTop, off), add(sheetFoot, off), 0.0045, RIGGING.sheet);
+    }
+    const vangTop = add(boomAt(0.7), [0, -boom.radius, 0]);
+    const vangFoot = [0, mast.foot + 0.12, mast.z + mast.radius + 0.015];
+    for (const side of [-1, 1]) {
+        rigLine(rope, add(vangTop, [side * 0.01, 0, 0]), add(vangFoot, [side * 0.01, 0, 0]), 0.004, RIGGING.rope);
+    }
+    spars.box(vangFoot, AXES, [0.02, 0.03, 0.02], RIGGING.fitting);
+
+    const clew = sailPoint(jibFrame, SAILS.jib.span, SAILS.jib.clew * SAILS.jib.height);
+    const lead = t => {
+        const x = halfBeamAt(t) - 0.13;
+        return [x, deckHeightAt(t, x) + 0.045, (t - 0.5) * BOAT.length];
+    };
+    const winchAt = (t, side) => {
+        const x = side * (halfBeamAt(t) - BOAT.cockpit.inset + 0.15);
+        return [x, deckHeightAt(t, Math.abs(x)) + 0.12, (t - 0.5) * BOAT.length];
+    };
+    const fairlead = lead(from - 0.04);
+    const port = [-fairlead[0], fairlead[1], fairlead[2]];
+    rigPath(rope, [clew, fairlead, winchAt(from + 0.05, 1)], 0.0045, RIGGING.sheet, 0.02);
+    const aheadOfMast = [0.05, mast.foot + 0.05, mast.z - 0.25];
+    rigPath(rope, [clew, aheadOfMast, port, winchAt(from + 0.05, -1)], 0.0045, RIGGING.sheet, 0.06);
+    for (const p of [fairlead, port]) {
+        spars.box(add(p, [0, -0.015, 0]), AXES, [0.018, 0.022, 0.03], RIGGING.fitting);
+    }
+
+    return { spars, wire, rope };
+};
+
+/**
+ * Adds a rail of rectangular section along a path: its sides upright, mitered at every corner so
+ * that neighboring lengths meet exactly, with its texture running along it; right round a closed
+ * loop, or along an open path, its ends squared off. Up crossed with the way the path runs
+ * points to the side `inboard` moves it toward.
+ *
+ * @param {Geo} geo - The geometry to add it to.
+ * @param {number[][]} path - The points along its middle.
+ * @param {boolean} closed - Whether the path closes on itself.
+ * @param {number} inboard - How far to move it off the path, sideways.
+ * @param {number} halfWidth - Half its width.
+ * @param {number} halfHeight - Half its height.
+ * @param {number[]} color - Its color.
+ */
+const rail = (geo, path, closed, inboard, halfWidth, halfHeight, color) => {
+    const n = path.length;
+    const up = [0, 1, 0];
+    const segments = closed ? n : n - 1;
+    const lengths = [];
+    const sides = [];
+    for (let i = 0; i < segments; i++) {
+        const a = path[i];
+        const b = path[(i + 1) % n];
+        lengths.push(distance(a, b));
+        sides.push(normalize(cross(up, sub(b, a))));
+    }
+    const corners = path.map((p, i) => {
+        const before = sides[closed ? (i + n - 1) % n : Math.max(i - 1, 0)];
+        const after = sides[closed ? i : Math.min(i, segments - 1)];
+        const miter = normalize(add(before, after));
+        const stretch = 1 / Math.max(dot(miter, after), 0.3);
+        const edge = (offset, height) => add(add(p, scale(miter, offset * stretch)), scale(up, height));
         return {
-            z: cowlFront + (cowlBack - cowlFront) * s,
-            a: 0.18 * (0.9 + 0.1 * s) * ends,
-            half,
-            middle: cowlBottom + half
+            sharp: dot(before, after) < 0.9,
+            miter,
+            innerTop: edge(inboard + halfWidth, halfHeight),
+            outerTop: edge(inboard - halfWidth, halfHeight),
+            innerBottom: edge(inboard + halfWidth, -halfHeight),
+            outerBottom: edge(inboard - halfWidth, -halfHeight)
         };
-    };
-    // the cowl's section: squarer beneath, rounder over the top
-    const cowlPoint = (c, k, n) => {
-        const angle = (k / n) * Math.PI * 2;
-        const co = Math.cos(angle);
-        const si = Math.sin(angle);
-        const power = 2 / (si > 0 ? 2.8 : 5);
-        return [c.a * Math.sign(co) * Math.pow(Math.abs(co), power), c.middle + c.half * Math.sign(si) * Math.pow(Math.abs(si), power), c.z];
-    };
-    const rings = [];
-    for (let i = 0; i <= cowlRings; i++) {
-        const s = (1 - Math.cos((i / cowlRings) * Math.PI)) * 0.5;
-        const c = cowlAt(s);
-        const ring = [];
-        for (let k = 0; k < 40; k++) ring.push(cowlPoint(c, k, 40));
-        rings.push(ring);
+    });
+    let u = 0;
+    for (let i = 0; i < segments; i++) {
+        const a = corners[i];
+        const b = corners[(i + 1) % n];
+        const u1 = u + lengths[i];
+        // the sides' normals: smooth round the gentle bends, square at the sharp ones
+        const inA = a.sharp ? sides[i] : a.miter;
+        const inB = b.sharp ? sides[i] : b.miter;
+        const top = normalize(cross(sub(b.outerTop, a.outerTop), sub(a.innerTop, a.outerTop)));
+        const face = (corner, normal, v) => corner.map((c, k) => geo.vertex(c, normal[k], k === 0 || k === 3 ? u : u1, v[k], color));
+        const quad = ([p, q, r, w]) => geo.quad(p, q, r, w);
+        const across = halfWidth * 2;
+        const deep = halfHeight * 2;
+        quad(face([a.outerTop, b.outerTop, b.innerTop, a.innerTop], [top, top, top, top], [0, 0, across, across]));
+        const bottom = scale(top, -1);
+        quad(face([a.innerBottom, b.innerBottom, b.outerBottom, a.outerBottom], [bottom, bottom, bottom, bottom], [0.3, 0.3, 0.3 + across, 0.3 + across]));
+        quad(face([a.innerTop, b.innerTop, b.innerBottom, a.innerBottom], [inA, inB, inB, inA], [0.5, 0.5, 0.5 + deep, 0.5 + deep]));
+        const outA = scale(inA, -1);
+        const outB = scale(inB, -1);
+        quad(face([a.outerBottom, b.outerBottom, b.outerTop, a.outerTop], [outA, outB, outB, outA], [0.7, 0.7, 0.7 + deep, 0.7 + deep]));
+        u = u1;
     }
-    motor.loft(rings, () => OUTBOARD.cowl);
-
-    // The stripes down the cowl's sides: decals, a hair proud of it, their front ends raked
-    const decal = (side, y0, y1, s0, s1, rake, color) => {
-        const first = motor.count;
-        const steps = 14;
-        for (let j = 0; j <= steps; j++) {
-            for (const [row, y] of [[0, y0], [1, y1]]) {
-                const s = s0 + rake * row + (s1 - s0 - rake * row) * (j / steps);
-                const c = cowlAt(s);
-                const v = (y - c.middle) / c.half;
-                const e = v > 0 ? 2.8 : 5;
-                const x = c.a * Math.pow(Math.max(1 - Math.pow(Math.abs(v), e), 0), 1 / e);
-                const normal = normalize([Math.pow(x / c.a, e - 1) / c.a, Math.sign(v) * Math.pow(Math.abs(v), e - 1) / c.half, 0]);
-                motor.vertex([side * (x + 0.0015), y, c.z], [side * normal[0], normal[1], 0], 0, 0, color);
-            }
-        }
-        for (let j = 0; j < steps; j++) {
-            const a = first + j * 2;
-            if (side > 0) {
-                motor.quad(a, a + 1, a + 3, a + 2);
-            } else {
-                motor.quad(a, a + 2, a + 3, a + 1);
-            }
-        }
-    };
-    for (const side of [-1, 1]) {
-        decal(side, 0.21, 0.25, 0.3, 0.94, 0.08, OUTBOARD.stripe);
-        decal(side, 0.197, 0.204, 0.27, 0.94, 0.08, OUTBOARD.pinstripe);
+    if (!closed) {
+        // its ends, squared off
+        const end = (c, out) => {
+            const ring = [c.outerBottom, c.innerBottom, c.innerTop, c.outerTop];
+            const ids = ring.map((p, k) => geo.vertex(p, out, k === 1 || k === 2 ? halfWidth * 2 : 0, k >= 2 ? halfHeight * 2 : 0, color));
+            if (dot(cross(sub(ring[1], ring[0]), sub(ring[2], ring[0])), out) >= 0) geo.quad(ids[0], ids[1], ids[2], ids[3]);
+            else geo.quad(ids[0], ids[3], ids[2], ids[1]);
+        };
+        end(corners[0], normalize(sub(path[0], path[1])));
+        end(corners[n - 1], normalize(sub(path[n - 1], path[n - 2])));
     }
-
-    // The swivel bracket, from the pivot down the front of the leg, and its steering head
-    motor.box([0, -0.12, 0.03], AXES, [0.055, 0.12, 0.035], OUTBOARD.pan);
-    motor.cylinder([-0.07, 0, 0], [0.07, 0, 0], 0.036, 0.036, 14, 1, () => OUTBOARD.pan, true);
-    motor.cylinder([0.07, 0, 0], [-0.07, 0, 0], 0.036, 0.036, 14, 1, () => OUTBOARD.pan, true);
-
-    // The plate over the propeller: wide and flat, pointed at the front where it leaves the leg,
-    // and round behind
-    const plateOutline = superRing([0, 0, 0.235], X, Z, 0.12, 0.2, 0.2, 2.6, 32, 0.0, 1.5);
-    const plateRings = [plate - 0.007, plate + 0.007].map(y => plateOutline.map(p => [p[0], y, p[2]]));
-    const plateColor = p => foul(OUTBOARD.leg, p, 0.75);
-    motor.loft(plateRings, plateColor);
-    motor.cap(plateRings[1], [0, 1, 0], plateColor([0, plate, 0.2]));
-    motor.cap(plateRings[0], [0, -1, 0], plateColor([0, plate - 0.1, 0.2]));
-
-    // The gearcase: a torpedo along the propeller's shaft, its nose ahead of the leg
-    const nose = -0.04;
-    const tail = 0.34;
-    const torpedo = [];
-    for (let i = 0; i <= 16; i++) {
-        const s = i / 16;
-        const z = nose + (tail - nose) * s;
-        const r = s < 0.35 ? 0.053 * Math.sqrt(1 - Math.pow(1 - s / 0.35, 2)) : 0.053 - 0.017 * math.smoothstep(0.35, 1, s);
-        torpedo.push(superRing([0, gear, z], X, Y, Math.max(r, 0.0005), Math.max(r, 0.0005), Math.max(r, 0.0005), 2, 20));
-    }
-    motor.loft(torpedo, fouled(OUTBOARD.leg));
-
-    // The skeg under it, swept back
-    const skegRings = [];
-    for (let i = 0; i <= 6; i++) {
-        const f = i / 6;
-        const y = gear - 0.01 - 0.16 * f;
-        skegRings.push(foilRing(y, 0.06 + 0.11 * f, 0.28 - 0.02 * f, 0.013 - 0.004 * f, 12));
-    }
-    motor.loft(skegRings, fouled(OUTBOARD.leg));
-    motor.cap(skegRings[skegRings.length - 1], [0, -1, 0], foul(OUTBOARD.leg, [0, gear - 0.17, 0.2], 1));
-
-    // The propeller: a hub on the shaft and three blades, each a thin twisted paddle on the
-    // helix its pitch sets, raked back a little and skewed round
-    const hub = [0, gear, tail];
-    motor.cylinder(hub, [0, gear, tail + 0.11], 0.036, 0.028, 16, 2, () => OUTBOARD.propeller);
-    motor.sphere([0, gear, tail + 0.11], [0.028, 0.028, 0.02], 12, 6, OUTBOARD.propeller);
-    const pitch = 0.28;
-    const root = 0.034;
-    const tip = 0.118;
-    const chordAt = r => (r < 0.075 ? 0.07 + 0.035 * (r - root) / (0.075 - root) : 0.105 * Math.sqrt(Math.max(0, 1 - Math.pow((r - 0.075) / (tip - 0.075 + 0.001), 2))));
-    for (let b = 0; b < 3; b++) {
-        const base = (b / 3) * Math.PI * 2;
-        for (const face of [0, 1]) {
-            const first = motor.count;
-            const firstIndex = motor.indices.length;
-            const radial = 8;
-            const across = 6;
-            for (let i = 0; i <= radial; i++) {
-                const r = root + (tip - root) * (i / radial);
-                const f = (r - root) / (tip - root);
-                const center = base + 0.3 * f;
-                const span = Math.max(chordAt(r), 0.004) / r;
-                const thick = (0.007 * (1 - f) + 0.0015) * (face ? 1 : -1) * 0.5;
-                for (let j = 0; j <= across; j++) {
-                    const phi = center + (j / across - 0.5) * span;
-                    const z = tail + 0.045 + (pitch / (Math.PI * 2)) * (phi - center) + 0.06 * f + thick;
-                    motor.vertex([r * Math.cos(phi), gear + r * Math.sin(phi), z], Z, 0, 0, OUTBOARD.propeller);
-                }
-            }
-            for (let i = 0; i < radial; i++) {
-                for (let j = 0; j < across; j++) {
-                    const a = first + i * (across + 1) + j;
-                    const c = a + across + 1;
-                    if (face) {
-                        motor.quad(a, c, c + 1, a + 1);
-                    } else {
-                        motor.quad(a, a + 1, c + 1, c);
-                    }
-                }
-            }
-            motor.smoothNormals(first, firstIndex);
-        }
-    }
-
-    // The tiller: a tapered arm from a hinge at the front of the steering head, raised, with a
-    // rubber twist grip
-    const hinge = [0, 0.09, 0.0];
-    const reach = normalize([0, 0.47, -0.88]);
-    motor.box(add(hinge, [0, -0.01, 0.02]), AXES, [0.04, 0.03, 0.04], OUTBOARD.pan);
-    const elbow = add(hinge, scale(reach, 0.42));
-    motor.cylinder(hinge, elbow, 0.026, 0.021, 12, 2, () => OUTBOARD.pan);
-    const end = add(elbow, scale(reach, 0.15));
-    motor.cylinder(elbow, end, 0.029, 0.029, 12, 6, p => (Math.floor(distance(p, elbow) / 0.0125) % 2 ? OUTBOARD.grip : [0.08, 0.08, 0.08, 1]), true);
-
-    // The clamp bracket, in the boat's frame: two cast side plates hooked over the transom, a
-    // tube through them that the motor tilts on, a bar between them below, and the clamp screws
-    // with their T handles inside the boat
-    // (the pivot is just above the transom's capping rail and 10 cm out from its face)
-    const [px, py, pz] = pivot;
-    const railTop = py - 0.018;
-    for (const side of [-1, 1]) {
-        const x = px + side * 0.085;
-        bracket.box([x, railTop + 0.011, pz - 0.095], AXES, [0.012, 0.011, 0.105], OUTBOARD.pan);
-        bracket.box([x, py - 0.098, pz - 0.0325], AXES, [0.012, 0.102, 0.0425], OUTBOARD.pan);
-        bracket.box([x, py - 0.083, pz - 0.1825], AXES, [0.012, 0.087, 0.0175], OUTBOARD.pan);
-        // the clamp screw, through the inner jaw to its pad against the transom, and its handle
-        const y = py - 0.12;
-        bracket.cylinder([x, y, pz - 0.25], [x, y, pz - 0.15], 0.008, 0.008, 8, 1, () => OUTBOARD.steel);
-        bracket.cylinder([x, y, pz - 0.156], [x, y, pz - 0.141], 0.022, 0.022, 12, 1, () => OUTBOARD.seal, true);
-        bracket.cylinder([x - 0.045, y, pz - 0.25], [x + 0.045, y, pz - 0.25], 0.007, 0.007, 8, 1, () => OUTBOARD.steel);
-        for (const end2 of [-1, 1]) bracket.sphere([x + end2 * 0.047, y, pz - 0.25], [0.011, 0.011, 0.011], 8, 5, OUTBOARD.steel);
-    }
-    bracket.cylinder([px - 0.11, py, pz], [px + 0.11, py, pz], 0.02, 0.02, 12, 1, () => OUTBOARD.steel, true);
-    bracket.cylinder([px + 0.11, py, pz], [px - 0.11, py, pz], 0.02, 0.02, 12, 1, () => OUTBOARD.steel, true);
-    // the web between the plates, against the transom, and the bar across their feet
-    bracket.box([px, py - 0.098, pz - 0.068], AXES, [0.075, 0.102, 0.007], OUTBOARD.pan);
-    bracket.box([px, py - 0.185, pz - 0.0325], AXES, [0.075, 0.015, 0.035], OUTBOARD.pan);
-
-    return { motor, bracket };
 };
 
 /**
- * The boat: a lapstrake-free fiberglass skiff, white with a teal sheer stripe and red bottom
- * paint, with wooden seats and gunwales and an outboard motor. Its frame: x to starboard, y up,
- * z aft; the waterline at y = 0.
+ * The boat (see BOAT): a fiberglass keelboat, white, with a navy stripe under its sheer and red
+ * bottom paint, its deck white with panels of gray non-skid (see paintDeck), round a long open
+ * cockpit with teak on its benches and its coaming, a fin keel and a rudder hung on its transom,
+ * and rigged to sail (see RIG). Its frame: x to starboard, y up from the waterline, z aft.
  *
- * @returns {{ skin: Geo, paint: Geo, inside: Geo, wood: Geo, motor: Geo, bracket: Geo, cap: Geo, motorPivot: number[] }}
- * The hull's outer skin (painted in its shader, see hullChunks), the paint of its rub rail and
- * cleat, the paint inside it (which dips below the waterline but stays dry), the woodwork, the
- * motor (about its pivot) and its clamp bracket, and the cap over the hull's opening that keeps
- * the sea out of it.
+ * @returns {{ skin: Geo, deck: Geo, paint: Geo, wood: Geo, spars: Geo, wire: Geo, rope: Geo }}
+ * The hull's outer skin with its keel and its rudder's blade (painted in its shader, see
+ * hullChunks); the deck and the cockpit molded in it; the paint and metal of its fittings, its
+ * rub rail and its fenders; the woodwork; and the rig's spars, wire and rope.
  */
 export const buildBoat = () => {
     const skin = new Geo();
+    const deck = new Geo();
     const paint = new Geo();
-    const inside = new Geo();
     const wood = new Geo();
-    const cap = new Geo();
     const L = BOAT.length;
-    const draft = BOAT.draft;
-    const sections = 30;
-    const zAt = t => -L * 0.5 + L * t;
-
-    // A shell: sections of points mirrored to both sides, joined into quads
-    const shell = (geo, inset, flip, colorAt) => {
-        const first = geo.count;
-        const firstIndex = geo.indices.length;
-        const rows = [];
-        for (let s = 0; s <= sections; s++) {
-            const t = s / sections;
-            const pts = sectionPoints(t, inset);
-            const n = pts.length;
-            const row = [];
-            // port side from gunwale to keel, then starboard from keel to gunwale
-            for (let k = n - 1; k >= 1; k--) row.push([-pts[k][0], pts[k][1]]);
-            for (let k = 0; k < n; k++) row.push([pts[k][0], pts[k][1]]);
-            const gunwale = hullSection(t).gunwale;
-            rows.push(row.map(([x, y]) => geo.vertex([x, y - draft, zAt(t)], [0, 1, 0], x, t * 4, colorAt(y, gunwale))));
-        }
-        for (let s = 0; s < sections; s++) {
-            for (let k = 0; k < rows[s].length - 1; k++) {
-                const a = rows[s][k];
-                const b = rows[s][k + 1];
-                const c = rows[s + 1][k + 1];
-                const d = rows[s + 1][k];
-                if (flip) geo.quad(a, d, c, b);
-                else geo.quad(a, b, c, d);
-            }
-        }
-        geo.smoothNormals(first, firstIndex);
-        return rows;
-    };
-
-    // (the outer skin's paint, its stripes and its stains are all the shader's)
-    shell(skin, 0, false, () => WHITE);
-    const innerColor = () => [0.74, 0.75, 0.73, 1];
-    shell(inside, 0.035, true, innerColor);
-
-    // How far out from the centerline a skin is, a fraction t from bow to stern, at a height above
-    // the keel: the inner skin's, with the inner inset
-    const halfWidthAt = (t, inset, y) => {
-        const pts = sectionPoints(t, inset);
-        for (let k = 0; k < pts.length - 1; k++) {
-            const [x0, y0] = pts[k];
-            const [x1, y1] = pts[k + 1];
-            if (y <= y1) return x0 + (x1 - x0) * Math.max(0, (y - y0) / (y1 - y0));
-        }
-        return pts[pts.length - 1][0];
-    };
-
-    // The transom: the stern's flat panel, its outer face on the outer skin's last section and its
-    // inner face a plank's thickness forward, on the inner skin's. Each is built in bands across
-    // the boat, so the bottom paint and the stripes run straight across it.
-    const transom = (geo, inset, z, facing, colorAt, bounds) => {
-        const pts = sectionPoints(1, inset);
-        const halfWidth = y => halfWidthAt(1, inset, y);
-        const bottom = pts[0][1];
-        const top = pts[pts.length - 1][1];
-        const levels = [...new Set([...pts.map(p => p[1]), ...bounds.filter(y => y > bottom && y < top)])].sort((a, b) => a - b);
-        const corner = (x, y, color) => geo.vertex([x, y - draft, z], [0, 0, facing], 0, 0, color);
-        for (let k = 0; k < levels.length - 1; k++) {
-            const y0 = levels[k];
-            const y1 = levels[k + 1];
-            const w0 = halfWidth(y0);
-            const w1 = halfWidth(y1);
-            const color = colorAt((y0 + y1) * 0.5);
-            const a = corner(-w0, y0, color);
-            const b = corner(w0, y0, color);
-            const c = corner(w1, y1, color);
-            const d = corner(-w1, y1, color);
-            if (facing > 0) geo.quad(a, b, c, d);
-            else geo.quad(b, a, d, c);
-        }
-    };
-    const sternGunwale = hullSection(1).gunwale;
-    const transomThickness = 0.04;
-    transom(skin, 0, zAt(1), 1, () => WHITE, []);
-    transom(inside, 0.035, zAt(1) - transomThickness, -1, innerColor, []);
-
-    // The gunwale: a varnished wooden cap joining the skins, and a rub rail outside
-    const gunwaleTop = (s, side) => {
-        const t = s / sections;
-        const pts = sectionPoints(t, 0);
-        const g = pts[pts.length - 1];
-        return [side * g[0], g[1] - draft, zAt(t)];
-    };
-
-    // A rail of rectangular section running right round a closed loop, its sides upright, mitered
-    // at every corner so that neighboring lengths meet exactly, with its texture running along it.
-    // The loop runs down the port side, across the stern and up the starboard side, so that up
-    // crossed with the way it runs points inboard.
-    const rail = (geo, loop, inboard, halfWidth, halfHeight, color) => {
-        const n = loop.length;
-        const up = [0, 1, 0];
-        const lengths = loop.map((p, i) => distance(p, loop[(i + 1) % n]));
-        const sides = loop.map((p, i) => normalize(cross(up, sub(loop[(i + 1) % n], p))));
-        const corners = loop.map((p, i) => {
-            const before = sides[(i + n - 1) % n];
-            const after = sides[i];
-            const miter = normalize(add(before, after));
-            const stretch = 1 / Math.max(dot(miter, after), 0.3);
-            const edge = (offset, height) => add(add(p, scale(miter, offset * stretch)), scale(up, height));
-            return {
-                sharp: dot(before, after) < 0.9,
-                miter,
-                innerTop: edge(inboard + halfWidth, halfHeight),
-                outerTop: edge(inboard - halfWidth, halfHeight),
-                innerBottom: edge(inboard + halfWidth, -halfHeight),
-                outerBottom: edge(inboard - halfWidth, -halfHeight)
-            };
-        });
-        let u = 0;
-        for (let i = 0; i < n; i++) {
-            const a = corners[i];
-            const b = corners[(i + 1) % n];
-            const u1 = u + lengths[i];
-            // the sides' normals: smooth round the gentle bends, square at the bow and the stern
-            const inA = a.sharp ? sides[i] : a.miter;
-            const inB = b.sharp ? sides[i] : b.miter;
-            const top = normalize(cross(sub(b.outerTop, a.outerTop), sub(a.innerTop, a.outerTop)));
-            const face = (corner, normal, v) => corner.map((c, k) => geo.vertex(c, normal[k], k === 0 || k === 3 ? u : u1, v[k], color));
-            const quad = ([p, q, r, w]) => geo.quad(p, q, r, w);
-            const across = halfWidth * 2;
-            const deep = halfHeight * 2;
-            quad(face([a.outerTop, b.outerTop, b.innerTop, a.innerTop], [top, top, top, top], [0, 0, across, across]));
-            const bottom = scale(top, -1);
-            quad(face([a.innerBottom, b.innerBottom, b.outerBottom, a.outerBottom], [bottom, bottom, bottom, bottom], [0.3, 0.3, 0.3 + across, 0.3 + across]));
-            quad(face([a.innerTop, b.innerTop, b.innerBottom, a.innerBottom], [inA, inB, inB, inA], [0.5, 0.5, 0.5 + deep, 0.5 + deep]));
-            const outA = scale(inA, -1);
-            const outB = scale(inB, -1);
-            quad(face([a.outerBottom, b.outerBottom, b.outerTop, a.outerTop], [outA, outB, outB, outA], [0.7, 0.7, 0.7 + deep, 0.7 + deep]));
-            u = u1;
-        }
-    };
-    const sheer = [];
-    for (let s = 0; s <= sections; s++) sheer.push(gunwaleTop(s, -1));
-    for (let s = sections; s >= 1; s--) sheer.push(gunwaleTop(s, 1));
+    const half = L * 0.5;
+    const { from, to, bench, sole, seat, coaming } = BOAT.cockpit;
+    const zAt = t => (t - 0.5) * L;
+    const AXES = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
     const varnish = [0.52, 0.32, 0.16, 1];
-    rail(wood, sheer, 0.015, 0.035, 0.022, varnish);
-    // the rub rail, a little below the gunwale, its inner face on the outer skin so that it never
-    // reaches inside the boat, not even round the stem
-    const rubAt = (s, side) => {
-        const t = s / sections;
-        const y = hullSection(t).gunwale - 0.06;
-        return [side * halfWidthAt(t, 0, y), y - draft, zAt(t)];
+    const metal = [0.75, 0.75, 0.76, 1];
+
+    // The stations, closer together toward the bow, where the hull turns fastest, with one at
+    // each end of the cockpit
+    const STATIONS = 48;
+    const stations = [];
+    for (let s = 0; s <= STATIONS; s++) stations.push((s / STATIONS) ** 1.25);
+    for (const t of [from, to]) {
+        let nearest = 1;
+        for (let s = 1; s < STATIONS; s++) {
+            if (Math.abs(stations[s] - t) < Math.abs(stations[nearest] - t)) nearest = s;
+        }
+        stations[nearest] = t;
+    }
+
+    // The hull's skin: its sections, from the port sheer down to the keel line and up to the
+    // starboard sheer, joined station to station (its paint, its stripes and its stains are all
+    // its shader's)
+    const skinFirst = skin.count;
+    const skinIndex = skin.indices.length;
+    const rows = stations.map((t) => {
+        const pts = hullSection(t);
+        const row = [];
+        for (let k = pts.length - 1; k >= 1; k--) row.push(skin.vertex([-pts[k][0], pts[k][1], zAt(t)], [0, 1, 0], -pts[k][0], t * 4));
+        for (let k = 0; k < pts.length; k++) row.push(skin.vertex([pts[k][0], pts[k][1], zAt(t)], [0, 1, 0], pts[k][0], t * 4));
+        return row;
+    });
+    for (let s = 0; s < rows.length - 1; s++) {
+        for (let k = 0; k < rows[s].length - 1; k++) {
+            skin.quad(rows[s][k], rows[s][k + 1], rows[s + 1][k + 1], rows[s + 1][k]);
+        }
+    }
+    skin.smoothNormals(skinFirst, skinIndex);
+
+    // The transom: a flat panel across the stern, in bands across the boat
+    const sternSection = hullSection(1);
+    for (let k = 0; k < sternSection.length - 1; k++) {
+        const [x0, y0] = sternSection[k];
+        const [x1, y1] = sternSection[k + 1];
+        const v = (x, y) => skin.vertex([x, y, half], [0, 0, 1], x, y);
+        skin.quad(v(-x0, y0), v(x0, y0), v(x1, y1), v(-x1, y1));
+    }
+
+    // The fin keel: a streamlined section from inside the hull down to its tip, which is flat
+    const { root, tip, depth } = BOAT.keel;
+    const keelRings = [];
+    for (let k = 0; k <= 12; k++) {
+        const f = k / 12;
+        const front = root[0] + (tip[0] - root[0]) * f;
+        const back = root[1] + (tip[1] - root[1]) * f;
+        keelRings.push(foilRing(-0.2 + (0.2 - depth) * f, front, back, (back - front) * 0.06, 20));
+    }
+    skin.loft(keelRings, () => WHITE);
+    skin.cap(keelRings[keelRings.length - 1], [0, -1, 0], WHITE);
+
+    // The rudder, hung on the transom by its pintles: its blade, a streamlined section deeper
+    // than the hull, narrower where it rises past the transom to its head, which the tiller's
+    // stainless fitting grips; the tiller reaches forward from it over the aft deck into the
+    // cockpit, its extension folded back along it
+    const bladeRings = [];
+    for (let k = 0; k <= 16; k++) {
+        const f = k / 16;
+        const y = 0.8 - 1.75 * f;
+        const below = Math.max((0.36 - y) / 1.31, 0);
+        const head = math.smoothstep(0.15, 0.5, y);
+        const front = half + 0.045 + 0.04 * below;
+        const back = half + 0.41 - 0.09 * below * below - 0.12 * head;
+        bladeRings.push(foilRing(y, front, back, (back - front) * 0.06, 16));
+    }
+    skin.loft(bladeRings, () => WHITE);
+    skin.cap(bladeRings[0], [0, 1, 0], WHITE);
+    skin.cap(bladeRings[bladeRings.length - 1], [0, -1, 0], WHITE);
+    for (const side of [-1, 1]) {
+        paint.box([side * 0.024, 0.765, half + 0.17], AXES, [0.004, 0.045, 0.085], metal);
+    }
+    for (const y of [0.1, 0.45]) {
+        paint.box([0, y, half + 0.025], AXES, [0.04, 0.014, 0.03], metal);
+    }
+    const tillerAft = [0, 0.74, half + 0.17];
+    const tillerFore = [0, 0.88, half - 1.2];
+    const tillerAxis = normalize(sub(tillerFore, tillerAft));
+    wood.box(lerp(tillerAft, tillerFore, 0.5), [[1, 0, 0], cross(tillerAxis, [1, 0, 0]), tillerAxis], [0.022, 0.018, distance(tillerAft, tillerFore) * 0.5], varnish);
+    const hinge = add(tillerFore, [0.03, 0.012, 0.02]);
+    const grip = add(lerp(tillerFore, tillerAft, 0.72), [0.03, 0.01, 0]);
+    paint.cylinder(hinge, grip, 0.01, 0.01, 8, 4, p => (distance(p, grip) < 0.24 ? RIGGING.grip : metal), true);
+
+    // The deck: crowned, over the foredeck, the side decks and the aft deck, open over the
+    // cockpit. Its columns at each station run from the port sheer in to the cockpit's side,
+    // across to the other side and out to the starboard sheer, so the side decks share their
+    // edges with the foredeck and the aft deck. Its texture is laid on it from above (see
+    // paintDeck); the walls of the cockpit take its plain white, from a corner of it.
+    const OUTER = 4;
+    const INNER = 10;
+    const deckUv = p => [p[0] / DECK_SPAN + 0.5, p[2] / L + 0.5];
+    const wall = (p, n) => deck.vertex(p, n, 0.002, 0.002);
+    const flat = p => deck.vertex(p, [0, 1, 0], ...deckUv(p));
+    const deckFirst = deck.count;
+    const deckIndex = deck.indices.length;
+    const deckRows = stations.map((t) => {
+        const b = halfBeamAt(t);
+        const c = cockpitHalfWidth(t);
+        const xs = [];
+        for (let k = 0; k <= OUTER; k++) xs.push(-b + (b - c) * k / OUTER);
+        for (let k = 1; k < INNER; k++) xs.push(-c + 2 * c * k / INNER);
+        for (let k = 0; k <= OUTER; k++) xs.push(c + (b - c) * k / OUTER);
+        return xs.map(x => flat([x, deckHeightAt(t, x), zAt(t)]));
+    });
+    for (let s = 0; s < stations.length - 1; s++) {
+        const open = stations[s] >= from - 1e-6 && stations[s + 1] <= to + 1e-6;
+        for (let k = 0; k < deckRows[s].length - 1; k++) {
+            if (open && k >= OUTER && k < OUTER + INNER) continue;
+            deck.quad(deckRows[s][k], deckRows[s + 1][k], deckRows[s + 1][k + 1], deckRows[s][k + 1]);
+        }
+    }
+    deck.smoothNormals(deckFirst, deckIndex);
+
+    // The cockpit, molded with the deck: its coaming, standing up round its sides and its front
+    // and sloping down to the deck at its aft end; the benches along each side; the sole between
+    // them; and the walls at its front and its back
+    const inCockpit = stations.filter(t => t >= from - 1e-6 && t <= to + 1e-6);
+    const w = 0.015;
+    const rise = t => coaming * math.smoothstep(0, 0.35 / L, to - t);
+    const topAt = t => deckHeightAt(t, cockpitHalfWidth(t)) + rise(t);
+    const benchIn = t => cockpitHalfWidth(t) - w - seat;
+    // a surface between two rows of points, its quads facing along n (roughly)
+    const strip = (a, b, n, make) => {
+        const ra = a.map(p => make(p, n));
+        const rb = b.map(p => make(p, n));
+        for (let k = 0; k < a.length - 1; k++) {
+            const p = a[k];
+            const face = cross(sub(a[k + 1], p), sub(b[k], p));
+            if (dot(face, n) >= 0) deck.quad(ra[k], ra[k + 1], rb[k + 1], rb[k]);
+            else deck.quad(ra[k], rb[k], rb[k + 1], ra[k + 1]);
+        }
+    };
+    for (const side of [-1, 1]) {
+        const x = (t, out) => side * (cockpitHalfWidth(t) + out);
+        // the coaming's outside, on the side deck, and its inside, down to the bench
+        strip(inCockpit.map(t => [x(t, w), deckHeightAt(t, cockpitHalfWidth(t) + w), zAt(t)]),
+            inCockpit.map(t => [x(t, w), topAt(t), zAt(t)]), [side, 0, 0], wall);
+        strip(inCockpit.map(t => [x(t, -w), topAt(t), zAt(t)]),
+            inCockpit.map(t => [x(t, -w), bench, zAt(t)]), [-side, 0, 0], wall);
+        // the bench's top and its front, and the sole's half on this side
+        strip(inCockpit.map(t => [x(t, -w), bench, zAt(t)]),
+            inCockpit.map(t => [side * benchIn(t), bench, zAt(t)]), [0, 1, 0], flat);
+        strip(inCockpit.map(t => [side * benchIn(t), bench, zAt(t)]),
+            inCockpit.map(t => [side * benchIn(t), sole, zAt(t)]), [-side, 0, 0], wall);
+        strip(inCockpit.map(t => [side * benchIn(t), sole, zAt(t)]),
+            inCockpit.map(t => [0, sole, zAt(t)]), [0, 1, 0], flat);
+    }
+    // the walls across its ends, in columns: up from the benches and the sole to the coaming's
+    // top at the front, and to the aft deck at the back
+    const across = (t, z, toward, top) => {
+        const c = cockpitHalfWidth(t) + w;
+        const b = benchIn(t);
+        const xs = [-c, -b, ...Array.from({ length: 7 }, (_, k) => -b + 2 * b * (k + 1) / 8), b, c];
+        for (let k = 0; k < xs.length - 1; k++) {
+            const low = Math.abs(xs[k] + xs[k + 1]) * 0.5 < b ? sole : bench;
+            strip([[xs[k], low, z], [xs[k + 1], low, z]], [[xs[k], top(xs[k]), z], [xs[k + 1], top(xs[k + 1]), z]], [0, 0, toward], wall);
+        }
+    };
+    across(from, zAt(from) + 2 * w, 1, x => deckHeightAt(from, x) + coaming);
+    across(to, zAt(to), -1, x => deckHeightAt(to, x));
+    // the front of the coaming, outside, facing forward over the foredeck
+    const frontXs = Array.from({ length: 11 }, (_, k) => (k / 10 * 2 - 1) * (cockpitHalfWidth(from) + w));
+    strip(frontXs.map(x => [x, deckHeightAt(from, x), zAt(from)]), frontXs.map(x => [x, deckHeightAt(from, x) + coaming, zAt(from)]), [0, 0, -1], wall);
+
+    // The teak: the cap along the coaming's top, and slats along each bench
+    const frontZ = zAt(from) + w;
+    const corner = side => [side * cockpitHalfWidth(from), deckHeightAt(from, cockpitHalfWidth(from)) + coaming + 0.011, frontZ];
+    const capPath = [
+        ...[...inCockpit].reverse().slice(0, -1).map(t => [-cockpitHalfWidth(t), topAt(t) + 0.011, zAt(t)]),
+        corner(-1),
+        ...frontXs.slice(1, -1).map(x => [x * cockpitHalfWidth(from) / (cockpitHalfWidth(from) + w), deckHeightAt(from, x) + coaming + 0.011, frontZ]),
+        corner(1),
+        ...inCockpit.slice(1).map(t => [cockpitHalfWidth(t), topAt(t) + 0.011, zAt(t)])
+    ];
+    rail(wood, capPath, false, 0, 0.034, 0.011, varnish);
+    for (const side of [-1, 1]) {
+        for (let k = 0; k < 5; k++) {
+            const out = w + 0.045 + k * 0.083;
+            const slat = inCockpit.slice(0, -1).map(t => [side * (cockpitHalfWidth(t) - out), bench + 0.01, zAt(t)]);
+            slat.push([side * (cockpitHalfWidth(to) - out), bench + 0.01, zAt(to) - 0.02]);
+            slat[0] = [slat[0][0], slat[0][1], zAt(from) + 2 * w + 0.02];
+            rail(wood, slat, false, 0, 0.036, 0.01, [0.6, 0.42, 0.25, 1]);
+        }
+    }
+
+    // The toe rails, teak, along each side deck's edge from near the bow to the transom; and the
+    // rub rail, round the hull just under the sheer, dark
+    for (const side of [-1, 1]) {
+        const path = stations.filter(t => t > 0.035).map((t) => {
+            const x = halfBeamAt(t) - 0.022;
+            return [side * x, deckHeightAt(t, x) + 0.016, zAt(t)];
+        });
+        rail(wood, path, false, 0, 0.012, 0.016, varnish);
+    }
+    const rubAt = (t, side) => {
+        const y = sheerAt(t) - 0.024;
+        return [side * hullHalfWidth(t, y), y, zAt(t)];
     };
     const rub = [];
-    for (let s = 0; s <= sections; s++) rub.push(rubAt(s, -1));
-    for (let s = sections; s >= 1; s--) rub.push(rubAt(s, 1));
-    rail(paint, rub, -0.015, 0.015, 0.025, [0.18, 0.2, 0.22, 1]);
+    for (const t of stations.slice(1)) rub.push(rubAt(t, -1));
+    for (const t of stations.slice(1).reverse()) rub.push(rubAt(t, 1));
+    rail(paint, rub, true, -0.012, 0.012, 0.022, [0.12, 0.14, 0.18, 1]);
 
-    // The floor: teak slats over the bilge
-    const floorY = BOAT.floor;
-    for (let k = -3; k <= 3; k++) {
-        const x = k * 0.115;
-        const t0 = 0.16 + Math.abs(k) * 0.02;
-        const t1 = 0.97;
-        wood.box([x, floorY, (zAt(t0) + zAt(t1)) * 0.5], [[0, 0, 1], [0, 1, 0], [1, 0, 0]], [(zAt(t1) - zAt(t0)) * 0.5, 0.015, 0.05], [0.6, 0.42, 0.25, 1], 1.2);
+    // Fittings: the stem's plate; a hatch on the foredeck, its smoked top in a white frame; the
+    // mooring cleats at the bow, by the shrouds and at the stern quarters; the jib's fairlead
+    // tracks on the side decks; the winches either side of the cockpit; and the mainsheet's
+    // traveler across its aft end
+    paint.box(add(RIG.stem, [0, -0.01, -0.03]), AXES, [0.025, 0.012, 0.08], metal);
+    const hatchT = 0.21;
+    const hatch = [0, deckHeightAt(hatchT, 0), zAt(hatchT)];
+    paint.box(add(hatch, [0, 0.015, 0]), AXES, [0.27, 0.035, 0.27], [0.86, 0.86, 0.84, 1]);
+    paint.box(add(hatch, [0, 0.053, 0]), AXES, [0.24, 0.006, 0.24], [0.1, 0.1, 0.105, 1]);
+    cleat(paint, [0, deckHeightAt(0.07, 0), zAt(0.07)], [0, 0, 1], metal);
+    for (const side of [-1, 1]) {
+        for (const t of [from - 0.02, 0.975]) {
+            const x = side * (halfBeamAt(t) - 0.12);
+            cleat(paint, [x, deckHeightAt(t, Math.abs(x)), zAt(t)], [0, 0, 1], metal);
+        }
+        const trackFrom = [side * (halfBeamAt(from - 0.08) - 0.13), 0, zAt(from - 0.08)];
+        const trackTo = [side * (halfBeamAt(from) - 0.13), 0, zAt(from)];
+        trackFrom[1] = deckHeightAt(from - 0.08, Math.abs(trackFrom[0])) + 0.008;
+        trackTo[1] = deckHeightAt(from, Math.abs(trackTo[0])) + 0.008;
+        const trackAxis = normalize(sub(trackTo, trackFrom));
+        paint.box(lerp(trackFrom, trackTo, 0.5), [normalize(cross([0, 1, 0], trackAxis)), [0, 1, 0], trackAxis], [0.014, 0.008, distance(trackFrom, trackTo) * 0.5], metal);
+        const wt = from + 0.05;
+        const wx = side * (cockpitHalfWidth(wt) + 0.15);
+        winch(paint, [wx, deckHeightAt(wt, Math.abs(wx)), zAt(wt)]);
+    }
+    const travelerZ = zAt(to) + 0.07;
+    const travelerY = deckHeightAt(to, 0.55) + 0.012;
+    paint.box([0, travelerY, travelerZ], AXES, [0.62, 0.012, 0.02], metal);
+    for (const side of [-1, 1]) paint.box([side * 0.63, travelerY + 0.005, travelerZ], AXES, [0.02, 0.02, 0.025], RIGGING.fitting);
+    paint.box([0.55, travelerY + 0.02, travelerZ], AXES, [0.035, 0.012, 0.03], RIGGING.fitting);
+
+    // The fenders, hung over the port side against the jetty, each from the toe rail
+    for (const t of [0.25, 0.52]) {
+        const b = halfBeamAt(t);
+        const top = [-(b + 0.085), 0.52, zAt(t)];
+        const bottom = [-(hullHalfWidth(t, 0.18) + 0.085), 0.12, zAt(t)];
+        paint.cylinder(bottom, top, 0.085, 0.085, 14, 3, () => [0.05, 0.09, 0.22, 1], true);
+        paint.sphere(bottom, [0.083, 0.03, 0.083], 12, 6, [0.05, 0.09, 0.22, 1]);
+        rigLine(paint, add(top, [0, 0.02, 0]), [-(b - 0.03), deckHeightAt(t, b - 0.03) + 0.03, zAt(t)], 0.005, RIGGING.rope);
     }
 
-    // The seats: thwarts across the boat, and a bench across the stern, each a plank whose ends
-    // are cut to the inner skin, which narrows toward the bow and the stern and flares outward
-    // as it rises
-    const inset = 0.035;
-    const seat = (t, depth, height) => {
-        const ends = [t - depth / L, t + depth / L];
-        const levels = [height - 0.022, height + 0.022];
-        // the plank's corners: [fore or aft][bottom or top][port or starboard]
-        const c = ends.map((te, e) => levels.map(y => [-1, 1].map(side => [
-            side * (halfWidthAt(te, inset, y) - 0.005), y - draft, zAt(t) + (e ? depth : -depth)
-        ])));
-        const middle = [0, height - draft, zAt(t)];
-        const uvAt = (p, normal) => {
-            const off = [zAt(t) * 0.29, t * 0.37];
-            if (Math.abs(normal[0]) > 0.5) return [p[2] + off[0], p[1] + off[1]];
-            if (Math.abs(normal[1]) > 0.5) return [p[0] + off[0], p[2] + off[1]];
-            return [p[0] + off[0], p[1] + off[1]];
-        };
-        const face = (p0, p1, p2, p3) => {
-            let corners = [p0, p1, p2, p3];
-            let normal = normalize(cross(sub(p1, p0), sub(p3, p0)));
-            const center = scale(add(add(p0, p1), add(p2, p3)), 0.25);
-            if (dot(normal, sub(center, middle)) < 0) {
-                corners = [p0, p3, p2, p1];
-                normal = scale(normal, -1);
+    const { spars, wire, rope } = buildRig();
+    return { skin, deck, paint, wood, spars, wire, rope };
+};
+
+/** How wide a span of the boat, across it, its deck's texture covers. */
+const DECK_SPAN = 2.6;
+
+/**
+ * The deck's texture, laid on it from above (see buildBoat), x across it and its length down:
+ * white gelcoat, with panels of gray non-skid on the foredeck, each side deck and the aft deck
+ * and on the cockpit's sole, inside smooth borders; and smooth round the mast's step, the hatch
+ * and the fittings.
+ *
+ * @returns {HTMLCanvasElement} The canvas.
+ */
+export const paintDeck = () => {
+    const W = 512;
+    const H = 1024;
+    const { canvas, ctx } = makeCanvas(W, H);
+    const L = BOAT.length;
+    const { from, to, inset } = BOAT.cockpit;
+    // drawn in meters, x across and z along
+    ctx.setTransform(W / DECK_SPAN, 0, 0, H / L, W * 0.5, H * 0.5);
+    const zAt = t => (t - 0.5) * L;
+    ctx.fillStyle = 'rgb(226, 227, 222)';
+    ctx.fillRect(-DECK_SPAN, -L, DECK_SPAN * 2, L * 2);
+
+    // a panel: an outline traced by its side's half width from t0 to t1, inset by a border
+    const BORDER = 0.07;
+    const panel = (t0, t1, outer, inner) => {
+        const pts = [];
+        const n = 40;
+        const t = k => t0 + (t1 - t0) * k / n;
+        for (let k = 0; k <= n; k++) pts.push([outer(t(k)), zAt(t(k))]);
+        for (let k = n; k >= 0; k--) pts.push([inner(t(k)), zAt(t(k))]);
+        ctx.beginPath();
+        pts.forEach(([x, z], i) => (i ? ctx.lineTo(x, z) : ctx.moveTo(x, z)));
+        ctx.closePath();
+        ctx.fill();
+    };
+    const gray = 'rgb(196, 199, 197)';
+    ctx.fillStyle = gray;
+    // the foredeck, between the borders, aft from where it is wide enough to the coaming
+    const tip = 0.06;
+    const edge = t => Math.max(halfBeamAt(t) - BORDER, 0);
+    panel(tip, from - BORDER / L, edge, t => -edge(t));
+    // the side decks, from the coaming out
+    for (const side of [-1, 1]) {
+        panel(from - BORDER / L, to, t => side * edge(t), t => side * (halfBeamAt(t) - inset + 0.015 + 0.05));
+    }
+    // the aft deck
+    panel(to + 0.04 / L + BORDER / L, 1 - BORDER / L, edge, t => -edge(t));
+    // the sole
+    const soleIn = t => halfBeamAt(t) - inset - 0.015 - BOAT.cockpit.seat - 0.05;
+    panel(from + 0.09 / L, to - 0.05 / L, soleIn, t => -soleIn(t));
+
+    // the smooth places round the mast's step, the hatch and the cleats
+    ctx.fillStyle = 'rgb(226, 227, 222)';
+    const clear = (x, z, r) => {
+        ctx.beginPath();
+        ctx.arc(x, z, r, 0, Math.PI * 2);
+        ctx.fill();
+    };
+    clear(0, RIG.mast.z, 0.16);
+    ctx.fillRect(-0.33, zAt(0.21) - 0.33, 0.66, 0.66);
+    clear(0, zAt(0.07), 0.12);
+
+    // the non-skid's texture: a fine grid of raised diamonds, lighter on their tops
+    const tone = ctx.getImageData(0, 0, W, H);
+    const d = tone.data;
+    for (let y = 0; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+            const i = (y * W + x) * 4;
+            if (d[i] > 215) continue;
+            const s = ((x + y) % 3 === 0 ? -9 : 0) + ((x - y + 300) % 3 === 0 ? 5 : 0);
+            d[i] += s;
+            d[i + 1] += s;
+            d[i + 2] += s;
+        }
+    }
+    ctx.putImageData(tone, 0, 0);
+    return canvas;
+};
+
+// ---------------------------------------------------------------------------------------------
+// The sails
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Where the mainsail is printed with the PlayCanvas mark and name, on the sail laid flat, and in
+ * what ink: each a rectangle, its corner nearest the tack and its size, in meters (see
+ * buildSail), and its ink's color (sRGB). The mark fills the cloth between the lowest two
+ * battens, clear of their pockets; the name runs along below it, clear of the patches at the tack
+ * and the clew. Both are printed in white on the orange cloth, the mark as the brand's square
+ * with its two chevrons left as the bare cloth.
+ */
+export const SAIL_PRINT = {
+    mark: { x: 0.18, y: 1.62, width: 1.4, height: 1.4, ink: [244, 242, 236] },
+    word: { x: 0.16, y: 0.86, width: 2.24, height: 0.56, ink: [244, 242, 236] }
+};
+
+/**
+ * A print's rectangle (see SAIL_PRINT) in a sail's texture coordinates (see buildSail): its
+ * corner nearest the head and the luff, and its size.
+ *
+ * @param {{ x: number, y: number, width: number, height: number }} rect - The print's rectangle,
+ * in meters on the sail laid flat.
+ * @param {{ span: number, height: number }} [sail] - The sail, by default the mainsail.
+ * @returns {number[]} The u and v of its corner, and its width and height in u and v.
+ */
+export const sailPrintUv = ({ x, y, width, height }, sail = SAILS.main) => [x / sail.span, 1 - (y + height) / sail.height, width / sail.span, height / sail.height];
+
+/**
+ * A sail's cloth, for the boat to simulate (see SAILS): points in rows across it, from its foot
+ * to its head, each row a share of the way up its luff with its points spread evenly across the
+ * sail's width there, about 15 cm apart, joined row to row into triangles. Each point has two
+ * places: on the sail laid flat, in meters from its tack, x out from the luff and y up it, which
+ * its texture coordinates follow (u across, v down the luff from the head); and in the shape the
+ * sail is cut to set in, deepest a little forward of halfway across it and a little flatter
+ * toward its head, as a depth to leeward. The cloth keeps the lengths that shape has between
+ * neighboring points, stiffly, and across each fold between two triangles, softly; and along each
+ * batten, near the leech, between points two apart, stiffly.
+ *
+ * @param {object} sail - The sail, as it is cut (see SAILS).
+ * @returns {{ count: number, flat: Float32Array, shape: Float32Array, uvs: Float32Array, triangles: Uint16Array, links: Uint16Array, rest: Float32Array, kinds: Uint8Array, luff: number[], clew: number, battens: number[][], width: (v: number) => number, height: number, foot: boolean, frame: object }}
+ * The cloth: its points' places, flat and as cut (x, y and depth); its triangles; the pairs of
+ * points it keeps the lengths between, those lengths, and each pair's kind (0 along the cloth, 1
+ * across a fold, 2 along a batten); the points along its luff, foot to head, and at its clew; its
+ * battens' points; its width a share of the way up; its height; whether it has a foot of its own
+ * along a boom; and its frame in the boat (see SAIL_FRAMES).
+ */
+export const buildSail = (sail) => {
+    const { height, rows: ROWS, width, camber, span } = sail;
+
+    const flat = [];
+    const shape = [];
+    const rows = [];
+    for (let j = 0; j <= ROWS; j++) {
+        const v = j / ROWS;
+        const w = width(v);
+        const n = w < 1e-6 ? 0 : Math.max(1, Math.round(w / SAIL_SPACING));
+        const deepest = camber * (1 - 0.35 * v * v) * w;
+        rows.push({ first: flat.length / 2, n });
+        for (let i = 0; i <= n; i++) {
+            const t = n ? i / n : 0;
+            flat.push(w * t, v * height);
+            shape.push(w * t, v * height, 4 * t * (1 - t) * (1 + 0.5 * (0.5 - t)) * deepest);
+        }
+    }
+    const count = flat.length / 2;
+
+    // Triangles row to row, each row's points taken in step by their share of its width
+    const triangles = [];
+    for (let j = 0; j < ROWS; j++) {
+        const a = rows[j];
+        const b = rows[j + 1];
+        let i = 0;
+        let k = 0;
+        while (i < a.n || k < b.n) {
+            if (k === b.n || (i < a.n && (i + 1) / a.n <= (k + 1) / b.n)) {
+                triangles.push(a.first + i, a.first + i + 1, b.first + k);
+                i++;
+            } else {
+                triangles.push(a.first + i, b.first + k + 1, b.first + k);
+                k++;
             }
-            // in a grid of short lengths, so the shade baked into it can vary across it
-            const nu = Math.max(1, Math.ceil(distance(corners[0], corners[1]) / 0.12));
-            const nv = Math.max(1, Math.ceil(distance(corners[0], corners[3]) / 0.12));
-            const first = wood.count;
-            for (let j = 0; j <= nv; j++) {
-                for (let i = 0; i <= nu; i++) {
-                    const p = lerp(lerp(corners[0], corners[1], i / nu), lerp(corners[3], corners[2], i / nu), j / nv);
-                    const [u, v] = uvAt(p, normal);
-                    wood.vertex(p, normal, u, v, varnish);
-                }
+        }
+    }
+
+    // The lengths kept: each edge once, then across each fold, between the two corners opposite
+    // the edge the triangles share, then along the battens
+    const edges = [];
+    const folds = [];
+    const opposite = new Map();
+    for (let t = 0; t < triangles.length; t += 3) {
+        for (let e = 0; e < 3; e++) {
+            const p = triangles[t + e];
+            const q = triangles[t + (e + 1) % 3];
+            const r = triangles[t + (e + 2) % 3];
+            const key = Math.min(p, q) * 65536 + Math.max(p, q);
+            const other = opposite.get(key);
+            if (other === undefined) {
+                opposite.set(key, r);
+                edges.push(p, q);
+            } else {
+                folds.push(other, r);
             }
-            for (let j = 0; j < nv; j++) {
-                for (let i = 0; i < nu; i++) {
-                    const a = first + j * (nu + 1) + i;
-                    const b = a + nu + 1;
-                    wood.quad(a, a + 1, b + 1, b);
-                }
-            }
-        };
-        face(c[0][1][0], c[0][1][1], c[1][1][1], c[1][1][0]); // top
-        face(c[0][0][0], c[0][0][1], c[1][0][1], c[1][0][0]); // bottom
-        face(c[0][0][0], c[0][0][1], c[0][1][1], c[0][1][0]); // fore
-        face(c[1][0][0], c[1][0][1], c[1][1][1], c[1][1][0]); // aft
-        face(c[0][0][0], c[1][0][0], c[1][1][0], c[0][1][0]); // port end
-        face(c[0][0][1], c[1][0][1], c[1][1][1], c[0][1][1]); // starboard end
-        // a knee under each end, against the inner skin where it is narrowest
-        const kneeDepth = depth * 0.8;
-        const kneeBottom = height - 0.18;
-        const reach = Math.min(halfWidthAt(t - kneeDepth / L, inset, kneeBottom), halfWidthAt(t + kneeDepth / L, inset, kneeBottom)) - 0.005;
-        for (const side of [-1, 1]) {
-            inside.box([side * (reach - 0.03), height - draft - 0.1, zAt(t)], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], [0.03, 0.08, kneeDepth], [0.74, 0.75, 0.73, 1]);
+        }
+    }
+    const battenLinks = [];
+    const battens = sail.battens.map(([up, length]) => {
+        const row = rows[Math.round(up * ROWS)];
+        const w = width(up);
+        const points = [];
+        for (let i = 0; i <= row.n; i++) {
+            if (flat[(row.first + i) * 2] >= w - length - 0.001) points.push(row.first + i);
+        }
+        for (let k = 0; k + 2 < points.length; k++) battenLinks.push(points[k], points[k + 2]);
+        return points;
+    });
+    const links = new Uint16Array([...edges, ...folds, ...battenLinks]);
+    const kinds = new Uint8Array(links.length / 2);
+    kinds.fill(1, edges.length / 2, (edges.length + folds.length) / 2);
+    kinds.fill(2, (edges.length + folds.length) / 2);
+    const rest = new Float32Array(links.length / 2);
+    for (let l = 0; l < rest.length; l++) {
+        const a = links[l * 2] * 3;
+        const b = links[l * 2 + 1] * 3;
+        rest[l] = Math.hypot(shape[a] - shape[b], shape[a + 1] - shape[b + 1], shape[a + 2] - shape[b + 2]);
+    }
+
+    const uvs = new Float32Array(count * 2);
+    for (let i = 0; i < count; i++) {
+        uvs[i * 2] = flat[i * 2] / span;
+        uvs[i * 2 + 1] = 1 - flat[i * 2 + 1] / height;
+    }
+    const clewRow = rows[Math.round(sail.clew * ROWS)];
+
+    return {
+        count,
+        flat: new Float32Array(flat),
+        shape: new Float32Array(shape),
+        uvs,
+        triangles: new Uint16Array(triangles),
+        links,
+        rest,
+        kinds,
+        luff: rows.map(row => row.first),
+        clew: clewRow.first + clewRow.n,
+        battens,
+        width,
+        height,
+        foot: sail.foot,
+        frame: sail.frame
+    };
+};
+
+/**
+ * A sail's cloth laid flat (see buildSail), its u across from the luff and its v down the luff
+ * from the head: sailcloth of its color in panels a shade apart, their seams square to the leech, each a
+ * band of overlap stitched in two rows of zigzags; tapes along its edges; patches, layer over
+ * layer, at its corners, the stainless rings in them, and the mainsail's head board; the
+ * mainsail's batten pockets; the sailmaker's label; and telltales, red and green, to read the
+ * wind by.
+ *
+ * @param {object} sail - The sail, as it is cut (see SAILS).
+ * @returns {HTMLCanvasElement} The canvas.
+ */
+export const paintSail = (sail) => {
+    const [W, H] = sail.texels;
+    const { canvas, ctx } = makeCanvas(W, H);
+    const { width, height, span, battens } = sail;
+    const main = sail.foot;
+    const clew = [width(sail.clew), sail.clew * height];
+    const head = [width(1), height];
+    const rng = random(sail.seed);
+    const [r, g, b] = sail.cloth;
+    const tone = (shade, alpha = 1) => `rgba(${r + shade}, ${g + shade}, ${b + shade}, ${alpha})`;
+    // drawn in meters on the sail, y up the luff from the tack
+    ctx.setTransform(W / span, 0, 0, -H / height, 0, H);
+    ctx.lineJoin = 'round';
+    ctx.fillStyle = tone(0);
+    ctx.fillRect(-1, -1, span + 2, height + 2);
+
+    // The panels, square to the leech and 0.9 m wide up it from the clew, each a shade apart,
+    // then their seams: a band of overlap with a row of zigzag stitches each side
+    const leech = normalize([head[0] - clew[0], head[1] - clew[1], 0]);
+    const panels = Math.ceil(Math.hypot(head[0] - clew[0], head[1] - clew[1]) / 0.9) + 1;
+    const zigzag = (b, from, to) => {
+        ctx.beginPath();
+        for (let a = from, k = 0; a <= to; a += 0.009, k++) {
+            ctx.lineTo(a, b + (k % 2 ? 0.0022 : -0.0022));
+        }
+        ctx.stroke();
+    };
+    ctx.save();
+    ctx.transform(leech[1], -leech[0], leech[0], leech[1], clew[0], clew[1]);
+    for (let k = -3; k < panels; k++) {
+        ctx.fillStyle = tone(Math.round((rng() - 0.5) * 6));
+        ctx.fillRect(-4, k * 0.9, 8, 0.9);
+    }
+    ctx.lineWidth = 0.0018;
+    for (let k = -2; k < panels; k++) {
+        ctx.fillStyle = tone(-8);
+        ctx.fillRect(-4, k * 0.9 - 0.011, 8, 0.022);
+        ctx.strokeStyle = tone(-55, 0.55);
+        zigzag(k * 0.9 - 0.007, -4, 4);
+        zigzag(k * 0.9 + 0.007, -4, 4);
+    }
+    ctx.restore();
+
+    // Faint mottling, as cloth has
+    for (let k = 0; k < 60; k++) {
+        ctx.fillStyle = tone(rng() < 0.5 ? -10 : 8, 0.05);
+        ctx.beginPath();
+        ctx.ellipse(rng() * span, rng() * height, 0.1 + rng() * 0.4, 0.1 + rng() * 0.5, rng() * Math.PI, 0, Math.PI * 2);
+        ctx.fill();
+    }
+
+    // The patches at the corners, in layers each a little darker, with seams fanning out from the
+    // corner
+    const patch = (x, y, radii) => {
+        for (const r of radii) {
+            ctx.fillStyle = tone(-7, 0.85);
+            ctx.beginPath();
+            ctx.arc(x, y, r, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = tone(-60, 0.5);
+            ctx.lineWidth = 0.0018;
+            ctx.beginPath();
+            ctx.arc(x, y, r - 0.008, 0, Math.PI * 2);
+            ctx.stroke();
+        }
+        ctx.strokeStyle = tone(-30, 0.35);
+        for (let k = 0; k < 16; k++) {
+            const a = (k / 16) * Math.PI * 2;
+            ctx.beginPath();
+            ctx.moveTo(x, y);
+            ctx.lineTo(x + Math.cos(a) * radii[0], y + Math.sin(a) * radii[0]);
+            ctx.stroke();
         }
     };
-    seat(0.2, 0.17, 0.62);
-    seat(0.5, 0.15, 0.58);
-    seat(0.84, 0.2, 0.55);
-
-    // The bow cleat and a fairlead
-    paint.box([0, BOAT.bowCleat[1], BOAT.bowCleat[2]], [[0, 0, 1], [0, 1, 0], [1, 0, 0]], [0.09, 0.02, 0.025], [0.75, 0.75, 0.76, 1]);
-
-    // The cap: the hull's opening, flush with the gunwale, which keeps the sea from showing
-    // inside the boat
-    for (let s = 0; s < sections; s++) {
-        const a = cap.vertex(gunwaleTop(s, -1), [0, 1, 0], 0, 0);
-        const b = cap.vertex(gunwaleTop(s, 1), [0, 1, 0], 0, 0);
-        const c = cap.vertex(gunwaleTop(s + 1, 1), [0, 1, 0], 0, 0);
-        const d = cap.vertex(gunwaleTop(s + 1, -1), [0, 1, 0], 0, 0);
-        cap.quad(a, d, c, b);
+    const size = main ? 1 : 0.8;
+    patch(0, 0, [0.42, 0.31, 0.2].map(r => r * size));
+    patch(clew[0], clew[1], [0.46, 0.34, 0.22].map(r => r * size));
+    patch(0, height, [0.42, 0.3, 0.18].map(r => r * size));
+    if (main) {
+        // the head board, a plate riveted to the head
+        const { headboard } = RIG.sail;
+        ctx.fillStyle = 'rgb(150, 153, 158)';
+        ctx.fillRect(-0.01, height - 0.15, headboard + 0.02, 0.16);
+        ctx.fillStyle = 'rgb(95, 97, 100)';
+        for (const [x, y] of [[0.03, height - 0.04], [0.09, height - 0.04], [0.03, height - 0.11], [0.09, height - 0.11]]) {
+            ctx.beginPath();
+            ctx.arc(x, y, 0.007, 0, Math.PI * 2);
+            ctx.fill();
+        }
     }
 
-    // The outboard, tilted on a pivot just above the transom's capping rail and out from its
-    // face, and the bracket clamping it there
-    const pivot = [0, sternGunwale - draft + 0.04, zAt(1) + 0.1];
-    const { motor, bracket } = buildOutboard(pivot, -draft - pivot[1]);
+    // The tapes along the edges: the luff's, and round the rest, the foot's and the leech's,
+    // following its curve
+    ctx.fillStyle = tone(-12);
+    ctx.fillRect(-0.01, -0.01, 0.045, height + 0.02);
+    ctx.strokeStyle = tone(-12);
+    ctx.lineWidth = 0.05;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    for (let k = 0; k <= 120; k++) {
+        const v = k / 120;
+        ctx.lineTo(width(v), v * height);
+    }
+    ctx.stroke();
+    ctx.strokeStyle = tone(-60, 0.45);
+    ctx.lineWidth = 0.0018;
+    ctx.beginPath();
+    ctx.moveTo(0.032, height);
+    ctx.lineTo(0.032, 0.027);
+    if (main) ctx.lineTo(span, 0.027);
+    ctx.stroke();
 
-    return { skin, paint, inside, wood, motor, bracket, cap, motorPivot: pivot };
+    // The batten pockets, in from the leech, each with its elastic end
+    for (const [up, length] of battens) {
+        const y = up * height;
+        const x1 = width(up);
+        const x0 = x1 - length;
+        ctx.fillStyle = tone(-10);
+        ctx.fillRect(x0, y - 0.028, length + 0.03, 0.056);
+        ctx.strokeStyle = tone(-60, 0.5);
+        ctx.strokeRect(x0 + 0.006, y - 0.022, length, 0.044);
+        ctx.fillStyle = 'rgb(60, 62, 66)';
+        ctx.fillRect(x0, y - 0.024, 0.035, 0.048);
+    }
+
+    // The stainless rings at the tack, the clew and the head, each in from its corner, and the
+    // mainsail's cunningham above its tack
+    const ring = (x, y, r) => {
+        ctx.fillStyle = 'rgb(170, 172, 176)';
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = 'rgb(70, 72, 75)';
+        ctx.beginPath();
+        ctx.arc(x, y, r * 0.55, 0, Math.PI * 2);
+        ctx.fill();
+    };
+    const inward = (corner, a, b, reach) => {
+        const d = normalize(add(normalize([a[0] - corner[0], a[1] - corner[1], 0]), normalize([b[0] - corner[0], b[1] - corner[1], 0])));
+        return [corner[0] + d[0] * reach, corner[1] + d[1] * reach];
+    };
+    ring(...inward([0, 0], [0, height], clew, 0.065), 0.02);
+    ring(...inward(clew, [0, 0], head, 0.07), 0.022);
+    if (main) ring(0.045, 0.28, 0.016);
+    else ring(...inward([0, height], [0, 0], clew, 0.07), 0.016);
+
+    // The sailmaker's label, by the tack, and the telltales: a red and a green ribbon a little aft
+    // of the luff
+    const labelY = 0.12 + 0.5 * clew[1] / clew[0];
+    ctx.fillStyle = 'rgb(205, 207, 210)';
+    ctx.fillRect(0.5, labelY, 0.16, 0.07);
+    ctx.fillStyle = 'rgb(40, 60, 110)';
+    ctx.fillRect(0.515, labelY + 0.04, 0.13, 0.012);
+    ctx.fillRect(0.515, labelY + 0.015, 0.08, 0.008);
+    for (const up of sail.telltales) {
+        const x = 0.3 + (1 - up) * 0.1;
+        const y = up * height;
+        ctx.fillStyle = 'rgb(185, 38, 32)';
+        ctx.fillRect(x, y + 0.012, 0.15, 0.011);
+        ctx.fillStyle = 'rgb(32, 132, 62)';
+        ctx.fillRect(x, y - 0.012, 0.15, 0.011);
+    }
+    return canvas;
+};
+
+/**
+ * The PlayCanvas mark, as the mainsail is printed with it (see SAIL_PRINT and sailChunks): how
+ * much of each texel the ink covers, in red, on a square 512 across: all of the brand's square but
+ * its two chevrons, drawn from the mark's own outlines, which are left as the bare cloth.
+ *
+ * @returns {HTMLCanvasElement} The canvas.
+ */
+export const paintSailMark = () => {
+    const { canvas, ctx } = makeCanvas(512, 512);
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, 512, 512);
+    ctx.fillStyle = '#000';
+    ctx.fill(new Path2D('m 177,128 155,76 -155,76 v -37 l 76,-37 -76,-37 z'));
+    ctx.fill(new Path2D('m 177,305 155,-76 v 37 l -76,37 76,37 v 37 z'));
+    return canvas;
+};
+
+/**
+ * The PlayCanvas name, as the mainsail is printed with it (see SAIL_PRINT and sailChunks): how
+ * much of each texel the ink of its letters, bold, covers, in red, on a canvas four times as wide
+ * as it is tall.
+ *
+ * @returns {HTMLCanvasElement} The canvas.
+ */
+export const paintSailWord = () => {
+    const W = 1024;
+    const H = 256;
+    const { canvas, ctx } = makeCanvas(W, H);
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, W, H);
+    const font = size => `700 ${size}px system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif`;
+    ctx.font = font(100);
+    const size = Math.floor(100 * (W - 40) / ctx.measureText('PlayCanvas').width);
+    ctx.font = font(size);
+    const metrics = ctx.measureText('PlayCanvas');
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#fff';
+    ctx.fillText('PlayCanvas', W * 0.5, (H + metrics.actualBoundingBoxAscent - metrics.actualBoundingBoxDescent) * 0.5);
+    return canvas;
 };
 
 // ---------------------------------------------------------------------------------------------
