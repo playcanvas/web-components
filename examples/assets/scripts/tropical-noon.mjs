@@ -5081,9 +5081,10 @@ const WAKE_EVENTS = ['pointerdown', 'pointerup', 'keydown'];
  * then a bird. It starts at the first press of a mouse button or a key, or the first tap, as
  * browsers ask (see WAKE_EVENTS), and swells or fades with how near the camera is to the beach.
  * It pauses while the page is hidden, in a tab in the background or a minimized window, and goes
- * on when it is shown again; and it fades out while it is `muted`, as the page's sound switch
- * sets it, and back in when it is not. On an iPhone it plays with the silent switch on too, as a
- * video does, since the page's sound switch is there to turn it off.
+ * on when it is shown again; and while it is `muted`, as the page's sound switch sets it, it fades
+ * out and stops, and it fades back in when it is not. On an iPhone it plays with the silent switch
+ * on too, as a video does, pausing the sound of other apps as it starts; muted, it stops, and
+ * leaves them free to play.
  */
 export class NoonAudio extends Script {
     static scriptName = 'noonAudio';
@@ -5114,7 +5115,12 @@ export class NoonAudio extends Script {
      * @type {boolean}
      */
     set muted(value) {
+        const was = this._muted;
         this._muted = value;
+        if (was && !value) {
+            // switched on again, at a press, which may start it
+            this._wake();
+        }
         this._fade();
     }
 
@@ -5124,36 +5130,47 @@ export class NoonAudio extends Script {
 
     initialize() {
         this.island = getIsland(this.app);
-        const wake = () => this._wake();
+        // a press on one of the page's buttons counts only at its click, heard after the page has
+        // acted on it, so that pressing the sound switch to turn the sound off never starts it
+        const wake = (event) => {
+            if (!event.target.closest?.('button')) {
+                this._wake();
+            }
+        };
+        const click = () => this._wake();
         const visibility = () => {
             if (document.hidden) {
                 this.context?.suspend();
-            } else {
+            } else if (!this._muted) {
                 this.context?.resume();
             }
         };
         for (const type of WAKE_EVENTS) {
             window.addEventListener(type, wake, true);
         }
+        window.addEventListener('click', click);
         document.addEventListener('visibilitychange', visibility);
         this.on('destroy', () => {
             for (const type of WAKE_EVENTS) {
                 window.removeEventListener(type, wake, true);
             }
+            window.removeEventListener('click', click);
             document.removeEventListener('visibilitychange', visibility);
+            clearTimeout(this._hush);
             this.context?.close();
         });
     }
 
     /**
-     * Starts the sound at a press, or sets it going again if it has stopped: tried at every press,
-     * as only some let it start (see WAKE_EVENTS).
+     * Starts the sound at a press, or sets it going again if it has stopped, unless it is muted:
+     * tried at every press, as only some let it start (see WAKE_EVENTS).
      *
      * @private
      */
     _wake() {
+        if (this._muted || document.hidden) return;
         this._start();
-        if (this.context.state !== 'running' && !document.hidden) {
+        if (this.context.state !== 'running') {
             this.context.resume();
         }
     }
@@ -5165,7 +5182,14 @@ export class NoonAudio extends Script {
      */
     _fade() {
         if (!this.master) return;
-        this.master.gain.setTargetAtTime(this._muted ? 0 : this.volume, this.context.currentTime, 0.12);
+        const ctx = this.context;
+        this.master.gain.setTargetAtTime(this._muted ? 0 : this.volume, ctx.currentTime, 0.12);
+        clearTimeout(this._hush);
+        if (this._muted) {
+            // once it has faded out, stop it, so that a muted island lets go of the sound: on an
+            // iPhone, other apps may play again
+            this._hush = setTimeout(() => ctx.suspend(), 1000);
+        }
     }
 
     _start() {
