@@ -164,9 +164,9 @@ import {
  * light, the air and the sea, from the engine's dynamic sky; NoonTerrain raises the island and
  * the reef; NoonWater lays the sea over them; NoonReef grows the corals, and NoonFish fills the
  * reef with fish; NoonVegetation plants the palms, the jungle and the bushes; NoonJetty and
- * NoonBoat build the jetty and float the boat moored at its head. NoonView films the island in a demo of cut shots, or hands the camera to the
- * camera controls or to NoonWalk, which walks the island with the engine's first person
- * controller; and NoonAudio plays the surf, the breeze and the birds.
+ * NoonBoat build the jetty and float the boat moored at its head. NoonView films the island in a
+ * demo of cut shots, or hands the camera to NoonWalk, which walks the island with the engine's
+ * first person controller; and NoonAudio plays the surf, the breeze and the birds.
  *
  * The world - the island's shape, the waves, the generated textures - is in
  * tropical-noon-world.mjs, the shaders in tropical-noon-shaders.mjs, and the meshes, built from
@@ -2506,7 +2506,7 @@ const ROOT_FADE = 55;
 const LOG_FADE = 130;
 
 /**
- * Palms planted by hand where the viewpoints need something close: each a bearing and a distance
+ * Palms planted by hand where the demo's shots need something close: each a bearing and a distance
  * inland, which way it leans out (degrees of yaw from facing the sea), its size and its shape.
  */
 const FEATURE_PALMS = [
@@ -2692,7 +2692,7 @@ export class NoonVegetation extends Script {
         const meshInstances = [];
         const make = geo => buildMesh(device, geo);
 
-        // Palms, a few variants of each shape: the ones the viewpoints need first; then clumps of
+        // Palms, a few variants of each shape: the ones the shots need first; then clumps of
         // one to four along the beaches, leaning out toward the sea and fanning away from each
         // other; then young palms around the clumps and scattered between them
         const palmKinds = [];
@@ -4403,9 +4403,8 @@ export class NoonBoat extends Script {
  * The high islands out on the horizon, so the sea does not end in an empty line: each on a
  * bearing from the island (degrees, 0 toward +z, 90 toward +x), its distance and size in meters,
  * and how far its long axis turns from square to the view from the island. They lie where the
- * viewpoints look out to sea: south-southwest past the away view, west-southwest past the
- * motion view, north past the ground view, and east and southeast either side of the island in
- * the wide view.
+ * views from the island's shores look out to sea, south-southwest, west-southwest and north, and
+ * east and southeast either side of the island, seen from out at sea in the west.
  */
 const FAR_ISLANDS = [
     { bearing: -160, distance: 19000, turn: 12, length: 5500, width: 2600, peak: 900, spires: 5, sharp: 2.0, seed: 11 },
@@ -4456,46 +4455,6 @@ export class NoonFarIslands extends Script {
 // ---------------------------------------------------------------------------------------------
 // The view
 // ---------------------------------------------------------------------------------------------
-
-/**
- * The island's viewpoints: each a position and a point looked at, as world x, a height above the
- * ground or deck below, and world z.
- *
- * @param {object} island - The island.
- * @returns {Record<string, { position: number[], target: number[], fov?: number }>} The views.
- */
-const viewpoints = (island) => {
-    const ground = (x, z, above) => Math.max(island.heightAt(x, z), SEA_LEVEL) + above;
-    const deckEye = JETTY.deck + 1.65;
-    const at = (xz, y) => [xz[0], y, xz[1]];
-
-    // the jetty's head, looking back along it to the beach, the palms and the peak
-    const heroEye = onJetty(JETTY.length + 1.5, -1.6);
-    // out beyond the reef, a low drone over the lagoon and the island
-    const wideAngle = 2.74;
-    const wideEye = [Math.cos(wideAngle) * 450, Math.sin(wideAngle) * 450];
-    // on the beach under the palms north of the jetty, looking down the beach to it
-    const groundEye = onShore(3.115, 5.5);
-    const groundTarget = onShore(2.93, 1.0);
-    // halfway along the jetty, looking down into the clear shallows beside it
-    const shallowsEye = onJetty(31, -0.4);
-    const shallowsTarget = onJetty(37, -7.5);
-    // from the jetty, north along the coast, away from the sun
-    const awayEye = onJetty(44, 0.6);
-    const awayTarget = onShore(3.55, 10);
-    // at the water's edge south of the jetty, the swash running up the sand
-    const motionEye = onShore(2.79, 3.2);
-    const motionTarget = onShore(2.95, -3);
-
-    return {
-        hero: { position: at(heroEye, deckEye), target: [12, 56, -12] },
-        wide: { position: at(wideEye, 95), target: [-70, 2, 25] },
-        ground: { position: at(groundEye, ground(...groundEye, 1.7)), target: at(groundTarget, 6) },
-        shallows: { position: at(shallowsEye, deckEye), target: at(shallowsTarget, -1.8) },
-        away: { position: at(awayEye, deckEye), target: at(awayTarget, 9) },
-        motion: { position: at(motionEye, ground(...motionEye, 1.3)), target: at(motionTarget, 0.2) }
-    };
-};
 
 /**
  * The demo: a film of the island in shots, cut one to the next. Each shot is a straight, steady
@@ -4601,19 +4560,17 @@ const demoShots = (island) => {
     ];
 };
 
-/** The ways round the island: filmed in the demo, flown freely, and on foot. */
-const MODES = ['demo', 'explore', 'walk'];
+/** The ways round the island: filmed in the demo, and on foot. */
+const MODES = ['demo', 'walk'];
 
 /**
  * The camera's ways round the island, and the switch between them, its `mode`. In the demo, as
  * the page opens, the camera films the island shot by shot (see demoShots), round and round, until
- * the mode is set to another: a click on the view, as wakes the page's sound, leaves it filming.
+ * the mode is set to walk: a click on the view, as wakes the page's sound, leaves it filming.
  * The page's `shot` query parameter, a shot's name or number, holds it on that one shot, for a
  * closer look or a recording. The app fires `noon:cut` with the shot at each cut, so what follows
- * the camera by easing can jump with it. Exploring, the camera controls fly it, from wherever it
- * was. Walking, the walker carries it (see NoonWalk). Out of the demo, number keys 1 to 6 put the
- * camera at the island's viewpoints, as the page's `cam` query parameter does, to explore from
- * there. The app fires `noon:mode` with the mode whenever it changes.
+ * the camera by easing can jump with it. Walking, the walker carries it (see NoonWalk). The app
+ * fires `noon:mode` with the mode whenever it changes.
  */
 export class NoonView extends Script {
     static scriptName = 'noonView';
@@ -4631,7 +4588,7 @@ export class NoonView extends Script {
 
     /**
      * Whether the mode is in force: it is only set going once every script has started, the
-     * camera controls and the walker's among them.
+     * walker's among them.
      *
      * @private
      */
@@ -4659,7 +4616,7 @@ export class NoonView extends Script {
     _hold = -1;
 
     /**
-     * How the camera goes round the island: 'demo', 'explore' or 'walk'.
+     * How the camera goes round the island: 'demo' or 'walk'.
      *
      * @attribute
      * @type {string}
@@ -4679,34 +4636,17 @@ export class NoonView extends Script {
 
     initialize() {
         this.island = getIsland(this.app);
-        this.views = viewpoints(this.island);
-        this.names = Object.keys(this.views);
         this.shots = demoShots(this.island);
         this._target = new Vec3();
         this._point = [];
-        // the page's lens, for every mode but the demo, which changes it shot by shot
+        // the page's lens, for the walk: the demo changes it shot by shot
         this._fov = this.entity.camera.fov;
-
-        const onKey = (e) => {
-            if (this._mode === 'demo' || e.target instanceof HTMLInputElement || e.repeat) return;
-            const index = Number(e.key) - 1;
-            if (index >= 0 && index < this.names.length) {
-                this.go(this.names[index]);
-            }
-        };
-        window.addEventListener('keydown', onKey);
-        this.on('destroy', () => {
-            window.removeEventListener('keydown', onKey);
-        });
     }
 
     postInitialize() {
         this._started = true;
-        const query = new URLSearchParams(window.location.search);
-        const cam = query.get('cam');
-        const view = cam && Object.hasOwn(this.views, cam) ? cam : null;
         // a shot held, by its name or its number from 1
-        const shot = query.get('shot');
+        const shot = new URLSearchParams(window.location.search).get('shot');
         if (shot) {
             const index = this.shots.findIndex((s, i) => s.name === shot || String(i + 1) === shot);
             if (index >= 0) {
@@ -4714,13 +4654,7 @@ export class NoonView extends Script {
                 this._mode = 'demo';
             }
         }
-        if (view && this._hold < 0) {
-            this._mode = 'explore';
-        }
         this._switch(null);
-        if (view && this._hold < 0) {
-            this.go(view);
-        }
     }
 
     /**
@@ -4731,7 +4665,6 @@ export class NoonView extends Script {
      */
     _switch(from) {
         const mode = this._mode;
-        const controls = this.entity.script.cameraControls;
         const walk = this.walker.script.noonWalk;
         if (from === 'walk') {
             walk.stop();
@@ -4741,36 +4674,9 @@ export class NoonView extends Script {
             this._film();
         } else {
             this.entity.camera.fov = this._fov;
-        }
-        if (mode === 'walk') {
             walk.start();
-        } else if (mode === 'explore') {
-            // the controls take over from where the camera is, turning about what it looks at
-            controls.focusPoint = this._lookingAt();
         }
-        controls.enabled = mode === 'explore';
         this.app.fire('noon:mode', mode);
-    }
-
-    /**
-     * Where the camera's view meets the island or the sea, within 380 m; otherwise a point 30 m
-     * ahead.
-     *
-     * @returns {Vec3} The point.
-     * @private
-     */
-    _lookingAt() {
-        const eye = this.entity.getPosition();
-        const ahead = this.entity.forward;
-        for (let d = 2; d < 380; d += 2) {
-            const x = eye.x + ahead.x * d;
-            const y = eye.y + ahead.y * d;
-            const z = eye.z + ahead.z * d;
-            if (y < Math.max(this.island.heightAt(x, z), SEA_LEVEL)) {
-                return this._target.set(x, y, z);
-            }
-        }
-        return this._target.copy(ahead).mulScalar(30).add(eye);
     }
 
     /**
@@ -4813,23 +4719,6 @@ export class NoonView extends Script {
             }
             this._film();
         }
-    }
-
-    /**
-     * Moves the camera to a viewpoint at once, to explore from there.
-     *
-     * @param {string} name - The viewpoint.
-     */
-    go(name) {
-        const view = this.views[name];
-        if (!view) return;
-        this.mode = 'explore';
-        const { entity } = this;
-        entity.setPosition(...view.position);
-        this._target.set(...view.target);
-        entity.lookAt(this._target);
-        if (view.fov) entity.camera.fov = view.fov;
-        entity.script.cameraControls.focusPoint = this._target;
     }
 }
 
@@ -5061,23 +4950,13 @@ export class NoonWalk extends Script {
                 this._capture();
             }
         };
-        // The camera controls, though disabled, still hear the view, and capturing the pointer for
-        // a drag throws while the mouse is captured; so a press then stops at the view, as the walk,
-        // looking with the mouse's movement, has no use for it.
-        const press = (/** @type {PointerEvent} */ event) => {
-            if (document.pointerLockElement === canvas) {
-                event.stopImmediatePropagation();
-            }
-        };
         document.addEventListener('pointerlockchange', follow);
         document.addEventListener('pointerlockerror', follow);
         canvas.addEventListener('click', click);
-        canvas.addEventListener('pointerdown', press, true);
         this.on('destroy', () => {
             document.removeEventListener('pointerlockchange', follow);
             document.removeEventListener('pointerlockerror', follow);
             canvas.removeEventListener('click', click);
-            canvas.removeEventListener('pointerdown', press, true);
             solid.destroy();
         });
     }

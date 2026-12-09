@@ -1,13 +1,12 @@
 /**
- * Page glue for tropical-noon.html: the panel's switch between the demo, exploring and walking,
- * and its sound switch, which mutes the island's sound (see NoonAudio).
+ * Page glue for tropical-noon.html: the panel's switch between the demo and walking, and its
+ * sound switch, which mutes the island's sound (see NoonAudio).
  *
  * The switch sets the view's mode attribute, as the page's own markup does, and is the only way
- * out of the demo. The app fires noon:mode whenever the mode changes, from the switch or from
- * within the view, when a number key goes to a viewpoint, and the panel and the attribute follow
- * it. The walk's hint follows the mouse as well: captured, free, or refused by the browser, as
- * embedded browsers do, and as iOS Safari always does, having no pointer lock. On a touch screen,
- * where the hints are for touch, the walk's joystick is drawn under the thumb.
+ * out of the demo. The app fires noon:mode whenever the mode changes, and the panel and the
+ * attribute follow it. The walk's hint follows the mouse as well: captured, free, or refused by
+ * the browser, as embedded browsers do, and as iOS Safari always does, having no pointer lock. On
+ * a touch screen, where the hints are for touch, the walk's joystick is drawn under the thumb.
  */
 import { whenReady } from '@playcanvas/web-components';
 
