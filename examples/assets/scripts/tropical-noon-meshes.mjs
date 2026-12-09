@@ -3121,16 +3121,48 @@ export const buildCorals = (rng) => {
         }
     }
 
-    // A sea urchin: a dark ball of long spines
-    const urchin = new Geo();
-    {
-        urchin.sphere([0, 0.06, 0], [0.07, 0.06, 0.07], 8, 5, [0.06, 0.05, 0.07, 1]);
-        for (let i = 0; i < 34; i++) {
-            const d = normalize([rng() - 0.5, rng() * 0.9, rng() - 0.5]);
-            const base = add([0, 0.06, 0], scale(d, 0.06));
-            urchin.cylinder(base, add(base, scale(d, 0.14 + rng() * 0.08)), 0.006, 0.001, 3, 1, () => [0.04, 0.03, 0.05, 1]);
+    // A long-spined sea urchin: a small black test, its five white spots and blue ones between
+    // them round the orange-ringed vent on top, in a ball of long, thin, black spines out from all
+    // over it but its underside, the lowest lying out on the sand. Far off, fewer and thicker spines
+    const growUrchin = (spines, thick) => {
+        const urchin = new Geo();
+        // (its own random numbers: the reef is laid out by rng's, after the corals are grown)
+        const own = random(57);
+        // (the reef sets each one this far into the floor)
+        const sand = 0.04;
+        const middle = [0, sand + 0.035, 0];
+        urchin.sphere(middle, [0.046, 0.038, 0.046], 9, 6, [0.016, 0.013, 0.02, 1]);
+        urchin.cylinder(add(middle, [0, 0.031, 0]), add(middle, [0, 0.043, 0]), 0.011, 0.007, 7, 1, () => [0.62, 0.2, 0.03, 1], true);
+        urchin.sphere(add(middle, [0, 0.043, 0]), [0.005, 0.003, 0.005], 5, 3, [0.01, 0.01, 0.01, 1]);
+        for (let i = 0; i < 5; i++) {
+            const a = (i / 5) * Math.PI * 2;
+            urchin.sphere(add(middle, [Math.cos(a) * 0.024, 0.031, Math.sin(a) * 0.024]), [0.0045, 0.003, 0.0045], 5, 3, [0.72, 0.74, 0.78, 1]);
+            const b = a + Math.PI / 5;
+            urchin.sphere(add(middle, [Math.cos(b) * 0.032, 0.026, Math.sin(b) * 0.032]), [0.0035, 0.0025, 0.0035], 4, 2, [0.04, 0.2, 0.5, 1]);
         }
-    }
+        // the spines, spread evenly by the golden angle from round the vent down to a little below
+        // the test's middle, leaning out from it, a little longer about its middle
+        for (let i = 0; i < spines; i++) {
+            const t = (i + 0.5) / spines;
+            const polar = 0.35 + t * 1.5;
+            const a = i * 2.3999632 + own() * 0.4;
+            const out = [Math.sin(polar) * Math.cos(a), Math.cos(polar), Math.sin(polar) * Math.sin(a)];
+            const base = add(middle, [out[0] * 0.044, out[1] * 0.036, out[2] * 0.044]);
+            const lean = Math.min(polar + 0.18 + (own() - 0.5) * 0.3, 1.95);
+            const turn = a + (own() - 0.5) * 0.2;
+            let d = [Math.sin(lean) * Math.cos(turn), Math.cos(lean), Math.sin(lean) * Math.sin(turn)];
+            const length = (0.2 + 0.07 * Math.sin(Math.min(polar, 1.6))) * (0.75 + own() * 0.4);
+            // a spine that would go into the sand lies out on it
+            if (base[1] + d[1] * length < sand + 0.004) {
+                d = normalize([d[0], (sand + 0.004 - base[1]) / length, d[2]]);
+            }
+            urchin.cylinder(base, add(base, scale(d, length)), thick, thick * 0.12, 3, 1, () => [0.012, 0.01, 0.016, 1], true);
+        }
+        return urchin;
+    };
+    const urchin = growUrchin(140, 0.0024);
+    // (the numbers the first urchin took from rng, still taken, so the reef stays as it was laid out)
+    for (let i = 0; i < 136; i++) rng();
 
     // A sea star, lying on the sand
     const star = new Geo();
@@ -3149,7 +3181,7 @@ export const buildCorals = (rng) => {
 
     return {
         full: { brain: growBrain(28, 11), branching, table: growTable(7, 36, [0, 1, 2, 3, 4, 5, 6].map(r => r / 6)), finger, boulder: growBoulder(28, 12), fan, soft, anemone, urchin, star },
-        coarse: { brain: growBrain(14, 6), branching: coarseBranching, table: growTable(4, 18, [0, 0.5, 5 / 6, 1]), finger: coarseFinger, boulder: growBoulder(14, 6), soft: coarseSoft, anemone: coarseAnemone }
+        coarse: { brain: growBrain(14, 6), branching: coarseBranching, table: growTable(4, 18, [0, 0.5, 5 / 6, 1]), finger: coarseFinger, boulder: growBoulder(14, 6), soft: coarseSoft, anemone: coarseAnemone, urchin: growUrchin(40, 0.004) }
     };
 };
 
