@@ -254,6 +254,24 @@ const SHORE_LINE = { radius: 176, terms: [[19, 2, 0.7], [12, 3, 2.2], [7, 5, 4.1
 const REEF_LINE = { radius: 326, terms: [...SHORE_LINE.terms, [14, 3, 1.1], [7, 7, 2.3]] };
 
 /**
+ * A line's radius at a bearing: its mean radius plus each of its sines, in order. (A plain loop:
+ * the heightfield asks it hundreds of thousands of times as the island is built.)
+ *
+ * @param {{ radius: number, terms: number[][] }} line - The line.
+ * @param {number} angle - The bearing, atan2(z, x).
+ * @returns {number} The radius, in meters.
+ */
+const lineRadius = (line, angle) => {
+    const terms = line.terms;
+    let r = line.radius;
+    for (let i = 0; i < terms.length; i++) {
+        const term = terms[i];
+        r += term[0] * Math.sin(term[1] * angle + term[2]);
+    }
+    return r;
+};
+
+/**
  * How far the beach line lies from the island's center, by bearing: a rough circle, with a cove
  * bitten out of its western shore.
  *
@@ -261,7 +279,7 @@ const REEF_LINE = { radius: 326, terms: [...SHORE_LINE.terms, [14, 3, 1.1], [7, 
  * @returns {number} The distance, in meters.
  */
 export const shoreRadius = (angle) => {
-    const r = SHORE_LINE.terms.reduce((sum, [a, n, o]) => sum + a * Math.sin(n * angle + o), SHORE_LINE.radius);
+    const r = lineRadius(SHORE_LINE, angle);
     const cove = angleBetween(angle, COVE_ANGLE) / 0.2;
     return r - 34 * Math.exp(-cove * cove);
 };
@@ -274,7 +292,7 @@ export const shoreRadius = (angle) => {
  * @returns {number} The distance, in meters.
  */
 export const reefRadius = (angle) => {
-    return REEF_LINE.terms.reduce((sum, [a, n, o]) => sum + a * Math.sin(n * angle + o), REEF_LINE.radius);
+    return lineRadius(REEF_LINE, angle);
 };
 
 /** The jetty: from a point on the cove's beach, straight out into the lagoon. */
@@ -327,15 +345,15 @@ export const MOORING = (() => {
  *
  * @param {number} x - World x.
  * @param {number} z - World z.
+ * @param {number} [angle] - Its bearing, atan2(z, x), if known.
+ * @param {number} [r] - Its distance from the island's center, if known.
+ * @param {number} [offshore] - How far out from the beach line it is, if known.
+ * @param {number} [u] - How far past the reef's crest it is, if known.
  * @returns {{ open: number, shelfEdge: number, basin: number }} How far the point is from the
  * cove, 0 in it to 1; how far from the beach the shelf ends there; and how far into a basin the
  * point lies, 0 to 1.
  */
-const lagoonPlan = (x, z) => {
-    const angle = Math.atan2(z, x);
-    const r = Math.hypot(x, z);
-    const offshore = r - shoreRadius(angle);
-    const u = r - reefRadius(angle);
+const lagoonPlan = (x, z, angle = Math.atan2(z, x), r = Math.hypot(x, z), offshore = r - shoreRadius(angle), u = r - reefRadius(angle)) => {
     const open = 1 - Math.exp(-((angleBetween(angle, COVE_ANGLE) / 0.32) ** 2));
     const shelfEdge = 28 + 26 * (fbm(x / 90 + 2.2, z / 90 - 7.1, 2) * 0.5 + 0.5);
     const basin = open * math.smoothstep(shelfEdge + 3, shelfEdge + 16, offshore) * (1 - math.smoothstep(-54, -40, u)) *
@@ -377,6 +395,9 @@ export const BOMMIES = (() => {
     list.push({ x: nx, z: nz, radius: 6, top: -1.1 });
     return list;
 })();
+
+/** How far from the island's center the coral heads' mounds reach: each to twice its radius. */
+const BOMMIES_REACH = Math.max(...BOMMIES.map(b => Math.hypot(b.x, b.z) + b.radius * 2)) + 1;
 
 /**
  * The mountain's main ridge: its crest line, north to south through the summit, and the height
@@ -504,30 +525,33 @@ export const landHeight = (x, z) => {
         return beach + plain + peak + relief + fbm(x / 9, z / 9, 2) * 0.35 * math.smoothstep(30, 60, inland);
     }
 
-    // The sea floor: the beach runs on down under the water to the shelf off it, and over the
-    // shelf's edge to the lagoon's sandy floor, and its basins
-    const offshore = -inland;
-    const plan = lagoonPlan(x, z);
-    let floorDepth = 3.1 + 0.9 * fbm(x / 70 - 6.2, z / 70 + 1.9, 3) + 0.25 * fbm(x / 13, z / 13, 2);
-    const shelfDepth = 1.2 + 0.45 * fbm(x / 31 + 4.4, z / 31 + 0.7, 2);
-    floorDepth += (shelfDepth - floorDepth) * plan.open * (1 - math.smoothstep(plan.shelfEdge - 4, plan.shelfEdge + 8, offshore));
-    let h = -smin(offshore * 0.085, floorDepth, 1.2) - plan.basin * (3.5 + 2.5 * (fbm(x / 40 - 1.1, z / 40 + 3.3, 2) * 0.5 + 0.5));
-
     // The reef: a ridge whose crest comes up to within half a meter of the surface, with a gentle
     // back slope toward the lagoon and a steep fore slope, cut into spurs and grooves, falling away
-    // to the deep
+    // to the deep. Its crest is rough: no finer than the heightfield's 2 m spacing can hold, or it
+    // beats against the grid in a lattice of diamonds (the shaders add the finer lumps).
+    const offshore = -inland;
     const reef = reefRadius(angle);
     const u = r - reef;
-    // (no finer than the heightfield's 2 m spacing can hold, or it beats against the grid in a
-    // lattice of diamonds; the shaders add the finer lumps)
-    const rough = fbm(x / 9, z / 9, 1);
+    let h;
     if (u < 0) {
-        const back = -0.45 - 3.7 * (1 - math.smoothstep(-44, -8, u)) - 20 * (1 - math.smoothstep(-58, -42, u)) + rough * 0.35;
+        // Inside it, the sea floor: the beach runs on down under the water to the shelf off it,
+        // and over the shelf's edge to the lagoon's sandy floor, and its basins, up to the reef's
+        // back slope
+        const plan = lagoonPlan(x, z, angle, r, offshore, u);
+        let floorDepth = 3.1 + 0.9 * fbm(x / 70 - 6.2, z / 70 + 1.9, 3) + 0.25 * fbm(x / 13, z / 13, 2);
+        const shelfDepth = 1.2 + 0.45 * fbm(x / 31 + 4.4, z / 31 + 0.7, 2);
+        floorDepth += (shelfDepth - floorDepth) * plan.open * (1 - math.smoothstep(plan.shelfEdge - 4, plan.shelfEdge + 8, offshore));
+        h = -smin(offshore * 0.085, floorDepth, 1.2) - plan.basin * (3.5 + 2.5 * (fbm(x / 40 - 1.1, z / 40 + 3.3, 2) * 0.5 + 0.5));
+        const back = -0.45 - 3.7 * (1 - math.smoothstep(-44, -8, u)) - 20 * (1 - math.smoothstep(-58, -42, u)) + fbm(x / 9, z / 9, 1) * 0.35;
         h = Math.max(h, back);
     } else {
-        const grooves = Math.sin(angle * reef / 3.5 + fbm(x / 40, z / 40, 2) * 3) * math.smoothstep(4, 22, u) * (1 - math.smoothstep(50, 90, u));
+        // Beyond it, the fore slope, its roughness gone 80 m down it and its grooves by 90 m
         const fore = -0.45 - 30 * Math.pow(math.smoothstep(2, 30, u), 1.1) - 17 * math.smoothstep(26, 80, u);
-        h = fore + rough * 0.45 * (1 - math.smoothstep(30, 80, u)) + grooves * 1.6;
+        h = fore;
+        if (u < 90) {
+            const grooves = Math.sin(angle * reef / 3.5 + fbm(x / 40, z / 40, 2) * 3) * math.smoothstep(4, 22, u) * (1 - math.smoothstep(50, 90, u));
+            h = fore + fbm(x / 9, z / 9, 1) * 0.45 * (1 - math.smoothstep(30, 80, u)) + grooves * 1.6;
+        }
     }
 
     // The channel the boat leaves the lagoon by: a gap through the reef, four meters deep
@@ -540,15 +564,17 @@ export const landHeight = (x, z) => {
     }
 
     // The coral heads rise from the lagoon floor in lumpy mounds
-    for (let i = 0; i < BOMMIES.length; i++) {
-        const b = BOMMIES[i];
-        const bx = x - b.x;
-        const bz = z - b.z;
-        const d2 = (bx * bx + bz * bz) / (b.radius * b.radius);
-        if (d2 < 4) {
-            const lump = fbm(x / 3.1 + i, z / 3.1 - i, 3) * 0.35;
-            const mound = b.top + lump - Math.pow(d2, 1.2) * 1.6;
-            h = Math.max(h, mound);
+    if (r < BOMMIES_REACH) {
+        for (let i = 0; i < BOMMIES.length; i++) {
+            const b = BOMMIES[i];
+            const bx = x - b.x;
+            const bz = z - b.z;
+            const d2 = (bx * bx + bz * bz) / (b.radius * b.radius);
+            if (d2 < 4) {
+                const lump = fbm(x / 3.1 + i, z / 3.1 - i, 3) * 0.35;
+                const mound = b.top + lump - Math.pow(d2, 1.2) * 1.6;
+                h = Math.max(h, mound);
+            }
         }
     }
 
@@ -1305,8 +1331,29 @@ const makeCaustics = () => {
             sinU[px * W + i] = Math.sin(angle);
         }
     }
-    const rowX = new Float64Array(W * 2);
-    const rowY = new Float64Array(W * 2);
+    const rowXc = new Float64Array(W);
+    const rowXs = new Float64Array(W);
+    const rowYc = new Float64Array(W);
+    const rowYs = new Float64Array(W);
+    // a photon, from its place in the grid, lands where its slopes bend it to
+    const deposit = (px, v, sx, sy) => {
+        const u = (px + 0.5) / P;
+        // where it lands, in texels, wrapping around the tile
+        const lx = (u - sx * bend) * N - 0.5;
+        const ly = (v - sy * bend) * N - 0.5;
+        const ix = Math.floor(lx);
+        const iy = Math.floor(ly);
+        const fx = lx - ix;
+        const fy = ly - iy;
+        const x0 = ((ix % N) + N) % N;
+        const y0 = ((iy % N) + N) % N;
+        const x1 = (x0 + 1) % N;
+        const y1 = (y0 + 1) % N;
+        density[y0 * N + x0] += (1 - fx) * (1 - fy);
+        density[y0 * N + x1] += fx * (1 - fy);
+        density[y1 * N + x0] += (1 - fx) * fy;
+        density[y1 * N + x1] += fx * fy;
+    };
     for (let f = 0; f < CAUSTICS_FRAMES; f++) {
         const t = f / CAUSTICS_FRAMES;
         density.fill(0);
@@ -1320,36 +1367,33 @@ const makeCaustics = () => {
                 const a = w.amp * Math.PI * 2;
                 const cv = Math.cos(angle) * a;
                 const sv = Math.sin(angle) * a;
-                rowX[i * 2] = w.kx * cv;
-                rowX[i * 2 + 1] = w.kx * sv;
-                rowY[i * 2] = w.ky * cv;
-                rowY[i * 2 + 1] = w.ky * sv;
+                rowXc[i] = w.kx * cv;
+                rowXs[i] = w.kx * sv;
+                rowYc[i] = w.ky * cv;
+                rowYs[i] = w.ky * sv;
             }
-            for (let px = 0; px < P; px++) {
-                const u = (px + 0.5) / P;
-                let sx = 0;
-                let sy = 0;
+            // two photons at a time, sharing the row's values
+            for (let px = 0; px < P; px += 2) {
+                let sx0 = 0;
+                let sy0 = 0;
+                let sx1 = 0;
+                let sy1 = 0;
                 for (let i = 0, j = px * W; i < W; i++, j++) {
-                    const cu = cosU[j];
-                    const su = sinU[j];
-                    sx += cu * rowX[i * 2] - su * rowX[i * 2 + 1];
-                    sy += cu * rowY[i * 2] - su * rowY[i * 2 + 1];
+                    const xc = rowXc[i];
+                    const xs = rowXs[i];
+                    const yc = rowYc[i];
+                    const ys = rowYs[i];
+                    const cu0 = cosU[j];
+                    const su0 = sinU[j];
+                    const cu1 = cosU[j + W];
+                    const su1 = sinU[j + W];
+                    sx0 += cu0 * xc - su0 * xs;
+                    sy0 += cu0 * yc - su0 * ys;
+                    sx1 += cu1 * xc - su1 * xs;
+                    sy1 += cu1 * yc - su1 * ys;
                 }
-                // where the photon lands, in texels, wrapping around the tile
-                const lx = (u - sx * bend) * N - 0.5;
-                const ly = (v - sy * bend) * N - 0.5;
-                const ix = Math.floor(lx);
-                const iy = Math.floor(ly);
-                const fx = lx - ix;
-                const fy = ly - iy;
-                const x0 = ((ix % N) + N) % N;
-                const y0 = ((iy % N) + N) % N;
-                const x1 = (x0 + 1) % N;
-                const y1 = (y0 + 1) % N;
-                density[y0 * N + x0] += (1 - fx) * (1 - fy);
-                density[y0 * N + x1] += fx * (1 - fy);
-                density[y1 * N + x0] += (1 - fx) * fy;
-                density[y1 * N + x1] += fx * fy;
+                deposit(px, v, sx0, sy0);
+                deposit(px + 1, v, sx1, sy1);
             }
         }
         // a light blur takes the grain of the photon grid out, then scale to the mean
@@ -1687,7 +1731,11 @@ export const paintCanopy = (island, crowns) => {
         const j1 = Math.min(n - 1, Math.ceil((c.z + reach - origin) / texel));
         for (let j = j0; j <= j1; j++) {
             for (let i = i0; i <= i1; i++) {
-                const d = Math.hypot(origin + (i + 0.5) * texel - c.x, origin + (j + 0.5) * texel - c.z) / c.radius;
+                const dx = origin + (i + 0.5) * texel - c.x;
+                const dz = origin + (j + 0.5) * texel - c.z;
+                // (the square's corners, well past its reach, are passed over at once)
+                if (dx * dx + dz * dz > 1.05 * reach * reach) continue;
+                const d = Math.hypot(dx, dz) / c.radius;
                 const w = 1 - math.smoothstep(0.4, 1.4, d);
                 if (w <= 0) continue;
                 const k = j * n + i;
@@ -1702,11 +1750,11 @@ export const paintCanopy = (island, crowns) => {
         for (let i = 0; i < n; i++) {
             let sum = 0;
             let weight = 0;
-            for (let dj = -2; dj <= 2; dj++) {
-                for (let di = -2; di <= 2; di++) {
+            // (those of its neighbors within the map)
+            for (let dj = Math.max(-2, -j); dj <= Math.min(2, n - 1 - j); dj++) {
+                for (let di = Math.max(-2, -i); di <= Math.min(2, n - 1 - i); di++) {
                     const ii = i + di;
                     const jj = j + dj;
-                    if (ii < 0 || jj < 0 || ii >= n || jj >= n) continue;
                     const w = 3 - Math.max(Math.abs(di), Math.abs(dj));
                     sum += cover[jj * n + ii] * w;
                     weight += w;
@@ -1940,7 +1988,11 @@ export const paintMirror = (island, device) => {
         }
     }
     radius += texel;
-    const halves = values => Uint16Array.from(values, FloatPacking.float2Half);
+    const halves = (values) => {
+        const out = new Uint16Array(values.length);
+        for (let i = 0; i < values.length; i++) out[i] = FloatPacking.float2Half(values[i]);
+        return out;
+    };
     const topLevels = [halves(tops)];
     for (let size = n; size > 1; size /= 2) {
         const half = size / 2;
