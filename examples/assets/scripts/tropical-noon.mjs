@@ -1234,7 +1234,11 @@ const reefCover = (() => {
         const patchy = 0.45 + 0.55 * math.smoothstep(-0.25, 0.35, fbm(x / 23, z / 23, 3));
         let head = 0;
         for (const b of BOMMIES) {
-            const d = Math.hypot(x - b.x, z - b.z) / b.radius;
+            // (one well clear of the point is passed over without its distance worked out exactly)
+            const bx = x - b.x;
+            const bz = z - b.z;
+            if (bx * bx + bz * bz > 3 * b.radius * b.radius) continue;
+            const d = Math.hypot(bx, bz) / b.radius;
             if (d < 1.7) head = Math.max(head, 1 - math.smoothstep(1.1, 1.7, d));
         }
         return Math.max(Math.max(flats, fore) * patchy, head * 0.95);
@@ -2087,7 +2091,9 @@ export class NoonVegetation extends Script {
         // what has been planted, in cells of the ground, so a new plant checks only its neighbors
         const CELL = 8;
         const cells = new Map();
-        const cellOf = (x, z) => `${Math.floor(x / CELL)},${Math.floor(z / CELL)}`;
+        // (each keyed by a number, the world being far fewer than 512 cells across)
+        const cellKey = (cx, cz) => cx * 1024 + cz;
+        const cellOf = (x, z) => cellKey(Math.floor(x / CELL), Math.floor(z / CELL));
         const spots = {
             push([x, z, r]) {
                 const key = cellOf(x, z);
@@ -2100,7 +2106,7 @@ export class NoonVegetation extends Script {
             const cz = Math.floor(z / CELL);
             for (let i = -1; i <= 1; i++) {
                 for (let j = -1; j <= 1; j++) {
-                    const list = cells.get(`${cx + i},${cz + j}`);
+                    const list = cells.get(cellKey(cx + i, cz + j));
                     if (list && list.some(([sx, sz, r]) => Math.hypot(sx - x, sz - z) < Math.max(spacing, r))) return true;
                 }
             }
@@ -2113,7 +2119,7 @@ export class NoonVegetation extends Script {
             const cz = Math.floor(z / CELL);
             for (let i = -1; i <= 1; i++) {
                 for (let j = -1; j <= 1; j++) {
-                    const list = trunks.get(`${cx + i},${cz + j}`);
+                    const list = trunks.get(cellKey(cx + i, cz + j));
                     if (list && list.some(([tx, tz, r]) => Math.hypot(tx - x, tz - z) < r)) return true;
                 }
             }
