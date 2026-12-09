@@ -3441,3 +3441,235 @@ export const buildFish = ({ depth, width, peak, peduncle, tail, span, fork, dors
     }
     return geo;
 };
+
+// ---------------------------------------------------------------------------------------------
+// Birds
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * A bird with its wings spread straight out, a meter across from tip to tip, its bill to -z, its
+ * back up, the line its wings swing about at z = 0: a body of oval sections from the bill's base
+ * back to its tail, a head and a bill, an eye on each side, each wing a thin, cambered sheet out
+ * along x, drawn from above and from below, its tail and any streamers behind. Each vertex's color
+ * is its albedo, linear; and its part, a fourth stream, says what it is for the birds' shaders (see
+ * birdChunks): x, 0 on its body, 1 on a wing, 2 on its tail, 3 on a streamer; y, how far out along
+ * that it is, 0 at its root to 1 at its tip; z, 1 where a male frigatebird is red at the throat;
+ * w, 1 where a female is white at the breast.
+ *
+ * @param {object} shape - The bird's shape, in shares of its span.
+ * @param {number[]} shape.body - How long its body is from the bill's base to the root of its
+ * tail, how deep at its deepest, half of it, how far back along it its wings are, a share of it,
+ * and how wide it is, a share of its depth.
+ * @param {number} shape.head - How big its head is, a share of its body's depth.
+ * @param {number[]} shape.bill - How long its bill is, how deep at its base, how far its tip hooks
+ * down, and how far it points up.
+ * @param {number[][]} shape.wing - The wing's outline: at points out along it, from its root (0)
+ * to its tip (1), how far forward of the line it swings about its leading edge lies, and how far
+ * back its trailing edge does.
+ * @param {number} shape.camber - How far its wings arch, a share of their chord.
+ * @param {number[]} shape.tail - How long its tail is, how wide at its root and at its corners,
+ * half of it, and how long at its middle, a share of its length: under 1, forked; over, wedged.
+ * @param {number} [shape.streamers] - How long its two streamers are, if it has them.
+ * @param {number[]} shape.eye - How big its eye is, and how far a stripe runs back from it.
+ * @param {object} colors - Its colors, linear: `back`, `belly`, `cap`, `bill`, `eye`, `wing`,
+ * `under`, its wings' upper and under sides; `tail`; `tip`, its outer wing's leading part, from
+ * `from` out and over `chord` of it, `top` and `bottom`; and `bar`, a band across the upper arm,
+ * `from` and `to` along it and `front` and `rear` across it.
+ * @param {boolean} [marks] - Whether it has a frigatebird's throat and breast.
+ * @returns {Geo} The bird, its parts in `parts`.
+ */
+export const buildBird = (shape, colors, marks = false) => {
+    const geo = new Geo();
+    const parts = [];
+    geo.parts = parts;
+    const vertex = (p, n, c, part) => {
+        parts.push(part[0], part[1], part[2] ?? 0, part[3] ?? 0);
+        return geo.vertex(p, n, 0, 0, [c[0], c[1], c[2], 1]);
+    };
+    const mixColor = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+    const smooth = (a, b, x) => {
+        const t = math.clamp((x - a) / (b - a), 0, 1);
+        return t * t * (3 - 2 * t);
+    };
+    const [length, depth, shoulder, wide] = shape.body;
+    const along = s => (s - shoulder) * length;
+
+    // The body: a rounded head, a neck a little narrower, the breast deepest at the wings, then a
+    // taper to the root of the tail
+    const profile = [[0, 0.42], [0.04, 0.62], [0.1, 0.74], [0.17, 0.68], [0.24, 0.72], [0.33, 0.92], [0.45, 1], [0.58, 0.95], [0.72, 0.78], [0.86, 0.55], [1, 0.3]];
+    const headScale = shape.head / 0.74;
+    const radius = s => depth * (s < 0.24 ? headScale : 1) * profile.find(([t]) => t >= s - 1e-6)[1];
+    const lift = s => depth * 0.18 * (1 - smooth(0.17, 0.33, s));
+    const sides = 8;
+    let first = geo.count;
+    let firstIndex = geo.indices.length;
+    for (const [s] of profile) {
+        const r = radius(s);
+        for (let k = 0; k < sides; k++) {
+            const a = (k / sides) * Math.PI * 2;
+            const up = Math.cos(a);
+            const y = up * r * (up < 0 ? 1.08 : 1) + lift(s);
+            const high = 0.5 + 0.5 * up;
+            let c = mixColor(colors.belly, colors.back, smooth(0.3, 0.7, high));
+            if (colors.cap && s < 0.22 && high > 0.55) c = mixColor(c, colors.cap, smooth(0.55, 0.8, high) * (1 - smooth(0.12, 0.22, s)));
+            const throat = marks && high < 0.4 && s > 0.1 && s < 0.3 ? 1 : 0;
+            const breast = marks && high < 0.5 && s >= 0.3 && s < 0.62 ? 1 : 0;
+            vertex([Math.sin(a) * r * wide, y, along(s)], [0, 1, 0], c, [0, s, throat, breast]);
+        }
+    }
+    for (let r = 0; r < profile.length - 1; r++) {
+        for (let k = 0; k < sides; k++) {
+            const i0 = first + r * sides + k;
+            const i1 = i0 + sides;
+            const next = (k + 1) % sides - k;
+            geo.quad(i0, i1, i1 + next, i0 + next);
+        }
+    }
+    // (closed at the tail's root)
+    const tailRing = first + (profile.length - 1) * sides;
+    const tailEnd = vertex([0, lift(1), along(1) + depth * 0.15], [0, 0, 1], colors.back, [0, 1]);
+    for (let k = 0; k < sides; k++) {
+        geo.tri(tailRing + k, tailEnd, tailRing + (k + 1) % sides);
+    }
+    geo.smoothNormals(first, firstIndex);
+
+    // The bill, from the front of the head to a point, its tip hooked down or turned up
+    const [billLength, billDepth, hook, raise] = shape.bill;
+    const z0 = along(0) + depth * 0.1;
+    const y0 = lift(0) - depth * 0.08;
+    first = geo.count;
+    firstIndex = geo.indices.length;
+    const billRing = (t, half) => {
+        const base = geo.count;
+        for (let k = 0; k < 4; k++) {
+            const a = (k / 4) * Math.PI * 2 + Math.PI / 4;
+            vertex([Math.sin(a) * half * 0.7, y0 + Math.cos(a) * half + raise * billLength * t, z0 - billLength * t], [0, 1, 0], colors.bill, [0, 0]);
+        }
+        return base;
+    };
+    const rings = [billRing(0, billDepth * 0.5), billRing(0.55, billDepth * 0.3), billRing(0.9, billDepth * 0.16)];
+    const tip = vertex([0, y0 + raise * billLength - hook, z0 - billLength], [0, 0, -1], colors.bill, [0, 0]);
+    for (let r = 0; r < rings.length - 1; r++) {
+        for (let k = 0; k < 4; k++) {
+            const k1 = (k + 1) % 4;
+            geo.quad(rings[r] + k, rings[r] + k1, rings[r + 1] + k1, rings[r + 1] + k);
+        }
+    }
+    for (let k = 0; k < 4; k++) {
+        geo.tri(rings[2] + k, rings[2] + (k + 1) % 4, tip);
+    }
+    geo.smoothNormals(first, firstIndex);
+
+    // An eye on each side of the head, and the stripe back from it, if it has one
+    const [eyeSize, stripe] = shape.eye;
+    const eyeS = 0.08;
+    const eyeR = radius(eyeS);
+    const eyeY = lift(eyeS) + eyeR * 0.25;
+    const eyeX = Math.sqrt(Math.max(1 - 0.0625, 0)) * eyeR * wide + 0.0008;
+    for (const side of [1, -1]) {
+        const base = geo.count;
+        const z = along(eyeS);
+        const h = eyeSize * 0.5;
+        for (const [dz, dy] of [[-h, -h], [h + stripe, -h * 0.6], [h + stripe, h * 0.6], [-h, h]]) {
+            vertex([side * eyeX, eyeY + dy, z + dz], [side, 0, 0], colors.eye, [0, eyeS]);
+        }
+        if (side > 0) geo.quad(base, base + 3, base + 2, base + 1);
+        else geo.quad(base, base + 1, base + 2, base + 3);
+    }
+
+    // The wings: a sheet out along each side, arched a little, from above and from below
+    const shoulderX = depth * wide * 0.8;
+    const rootY = depth * 0.3;
+    const chords = [0, 0.3, 0.65, 1];
+    const wingColor = (u, c, top) => {
+        const tipped = colors.tip && u >= colors.tip.from && c <= colors.tip.chord * (top ? 1 : 0.6);
+        if (top) {
+            if (tipped) return colors.tip.top;
+            const bar = colors.bar;
+            if (bar && u >= bar.from && u <= bar.to && c >= bar.front && c <= bar.rear) return bar.color;
+            return colors.wing;
+        }
+        return tipped && colors.tip.bottom ? colors.tip.bottom : colors.under;
+    };
+    for (const side of [1, -1]) {
+        for (const top of [true, false]) {
+            first = geo.count;
+            firstIndex = geo.indices.length;
+            for (const [u, lead, trail] of shape.wing) {
+                const x = shoulderX + u * (0.5 - shoulderX);
+                const chord = trail - lead;
+                for (const c of chords) {
+                    const arch = shape.camber * chord * Math.sin(Math.PI * Math.pow(c, 0.8)) * (1 - 0.6 * u);
+                    vertex([side * x, rootY + arch * (top ? 1 : 0.55), lead + chord * c], [0, top ? 1 : -1, 0], wingColor(u, c, top), [1, u]);
+                }
+            }
+            const n = chords.length;
+            for (let i = 0; i < shape.wing.length - 1; i++) {
+                for (let j = 0; j < n - 1; j++) {
+                    const a = first + i * n + j;
+                    const b = a + 1;
+                    const c = a + n + 1;
+                    const d = a + n;
+                    if ((side > 0) === top) geo.quad(a, b, c, d);
+                    else geo.quad(a, d, c, b);
+                }
+            }
+            geo.smoothNormals(first, firstIndex);
+        }
+    }
+
+    // The tail: two halves, each from its root to its corner and back to its middle, which the
+    // shaders spread or close; and the streamers, two thin strips trailing from its middle
+    const [tailLength, rootWidth, cornerWidth, middle] = shape.tail;
+    const tailZ = along(1) - depth * 0.1;
+    const tailY = lift(1) + depth * 0.05;
+    for (const side of [1, -1]) {
+        for (const top of [true, false]) {
+            first = geo.count;
+            firstIndex = geo.indices.length;
+            const y = tailY + side * 0.0006 + (top ? 0.0003 : -0.0003);
+            const color = top ? (colors.tail ?? colors.back) : (colors.tailUnder ?? colors.belly);
+            const corner = middle > 1 ? 1 / middle : 1;
+            const center = middle > 1 ? 1 : middle;
+            const points = [
+                [[0, y, tailZ], 0],
+                [[side * rootWidth, y, tailZ], 0],
+                [[side * (rootWidth + (cornerWidth - rootWidth) * 0.5), y, tailZ + tailLength * corner * 0.5], 0.5],
+                [[side * cornerWidth, y, tailZ + tailLength * corner], 1],
+                [[0, y, tailZ + tailLength * center], center / Math.max(corner, center)]
+            ];
+            for (const [p, s] of points) {
+                vertex(p, [0, top ? 1 : -1, 0], color, [2, s]);
+            }
+            const tris = [[0, 1, 2], [0, 2, 4], [2, 3, 4]];
+            for (const [a, b, c] of tris) {
+                if ((side > 0) === top) geo.tri(first + a, first + c, first + b);
+                else geo.tri(first + a, first + b, first + c);
+            }
+        }
+    }
+    if (shape.streamers) {
+        const steps = 8;
+        const color = colors.streamer ?? colors.tail ?? colors.back;
+        for (const side of [1, -1]) {
+            for (const top of [true, false]) {
+                first = geo.count;
+                for (let i = 0; i <= steps; i++) {
+                    const s = i / steps;
+                    const z = tailZ + tailLength * 0.3 + shape.streamers * s;
+                    const half = 0.004 * (1 - 0.5 * s);
+                    const x = side * 0.003;
+                    for (const e of [-1, 1]) {
+                        vertex([x + e * half, tailY + (top ? 0.0004 : -0.0004), z], [0, top ? 1 : -1, 0], color, [3, s]);
+                    }
+                }
+                for (let i = 0; i < steps; i++) {
+                    const a = first + i * 2;
+                    if (top) geo.quad(a, a + 2, a + 3, a + 1);
+                    else geo.quad(a, a + 1, a + 3, a + 2);
+                }
+            }
+        }
+    }
+    return geo;
+};
