@@ -5013,7 +5013,9 @@ const buildSolid = (device, island, ring) => {
  * Walking on the island, with the engine's first person controller (first-person-controller.mjs)
  * on this entity, which needs a capsule collision and a dynamic rigid body: W A S D walk, Shift
  * runs, Space jumps and the mouse looks, once a click has captured it, or while it drags where
- * the browser will not capture it. NoonView starts and stops the walk. The walker carries the
+ * the browser will not capture it. On a touch screen, a drag on the left of the view pushes the
+ * controller's joystick, which walks, and further runs, one on the right looks, and a double tap
+ * jumps (the page draws the joystick). NoonView starts and stops the walk. The walker carries the
  * camera at its eyes, and the island it walks on is built the first time, as one static collider
  * (see buildSolid). The controller is made on starting and destroyed on stopping, as it holds the
  * mouse and the keys for as long as it lives.
@@ -5048,10 +5050,10 @@ export class NoonWalk extends Script {
         solid.addComponent('rigidbody', { type: 'static', friction: 0.5, restitution: 0 });
 
         // The controller hears the mouse and the keys only while the mouse is captured, and some
-        // browsers, embedded ones among them, never capture it. So it waits for the mouse only
-        // while it has it: without it the keys still walk and a drag looks, and every click on
-        // the view asks for the mouse again (not the press, as a pending capture would stop the
-        // drag from following the pointer).
+        // browsers never capture it: embedded ones refuse to, and iOS Safari cannot, having no
+        // pointer lock at all. So it waits for the mouse only while it has it: without it the
+        // keys still walk and a drag looks, and every click on the view asks for the mouse again
+        // (not the press, as a pending capture would stop the drag from following the pointer).
         const canvas = this.app.graphicsDevice.canvas;
         const follow = () => this._followMouse();
         const click = () => {
@@ -5081,13 +5083,13 @@ export class NoonWalk extends Script {
     }
 
     /**
-     * Asks the browser to capture the mouse. A refusal fires pointerlockerror as well, which
-     * _followMouse hears.
+     * Asks the browser to capture the mouse, if it can. A refusal fires pointerlockerror as well,
+     * which _followMouse hears.
      *
      * @private
      */
     _capture() {
-        this.app.graphicsDevice.canvas.requestPointerLock()?.catch(() => {
+        this.app.graphicsDevice.canvas.requestPointerLock?.()?.catch(() => {
             // the walk goes on, looking with a drag
         });
     }
