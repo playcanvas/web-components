@@ -3,19 +3,27 @@ import {
     BLEND_NORMAL,
     BLEND_PREMULTIPLIED,
     BUFFER_DYNAMIC,
+    BlendState,
     BoundingBox,
     BoundingSphere,
     CULLFACE_NONE,
     Color,
+    DepthState,
     Entity,
+    FILTER_LINEAR,
+    FILTER_LINEAR_MIPMAP_LINEAR,
     FILTER_NEAREST,
+    FRONTFACE_CCW,
     FUNC_EQUAL,
     Frustum,
     Mat4,
     Mesh,
     MeshInstance,
+    PIXELFORMAT_R8,
     PIXELFORMAT_RGBA32F,
+    PIXELFORMAT_RGBA8,
     Quat,
+    RenderPass,
     RenderPassShaderQuad,
     RenderTarget,
     SEMANTIC_ATTR9,
@@ -25,7 +33,9 @@ import {
     SEMANTIC_ATTR13,
     SEMANTIC_ATTR14,
     SEMANTIC_ATTR15,
+    SEMANTIC_NORMAL,
     SEMANTIC_POSITION,
+    SEMANTIC_TEXCOORD1,
     SHADERLANGUAGE_GLSL,
     SORTMODE_FRONT2BACK,
     STENCILOP_INCREMENT,
@@ -47,7 +57,6 @@ import {
     BOAT,
     Geo,
     PALM_SHAPES,
-    bakeOcclusion,
     buildBird,
     buildBoat,
     buildCoconut,
@@ -65,6 +74,7 @@ import {
     buildWrack,
     canvasTexture,
     growTree,
+    occlusionBvh,
     paintBark,
     paintDriftwood,
     paintJungleBark,
@@ -73,6 +83,7 @@ import {
     paintLeaves,
     paintWood,
     paintWrack,
+    unwrap,
     whiteTexture
 } from './tropical-noon-meshes.mjs';
 import {
@@ -89,6 +100,9 @@ import {
     fishChunks,
     foliageChunks,
     litChunks,
+    occlusionBakeGLSL,
+    occlusionBakeVS,
+    occlusionFillGLSL,
     propChunks,
     rippleGLSL,
     rootChunks,
@@ -176,7 +190,7 @@ const linear = (() => {
  * Builds a mesh from plain arrays.
  *
  * @param {import('playcanvas').GraphicsDevice} device - The device.
- * @param {{ positions: number[]|Float32Array, normals?: number[]|Float32Array, uvs?: number[]|Float32Array, colors?: number[]|Float32Array, indices: number[]|Uint32Array|Uint16Array }} geometry - The geometry.
+ * @param {{ positions: number[]|Float32Array, normals?: number[]|Float32Array, uvs?: number[]|Float32Array, uvs1?: number[]|Float32Array|null, colors?: number[]|Float32Array, indices: number[]|Uint32Array|Uint16Array }} geometry - The geometry.
  * @param {[string, number[]|Float32Array, number][]} [streams] - Further vertex streams: their
  * semantics, data and components. They go in here, as the mesh's vertex buffer is laid out once.
  * @returns {Mesh} The mesh.
@@ -189,6 +203,9 @@ const buildMesh = (device, geometry, streams = []) => {
     }
     if (geometry.uvs) {
         mesh.setUvs(0, geometry.uvs);
+    }
+    if (geometry.uvs1) {
+        mesh.setUvs(1, geometry.uvs1);
     }
     if (geometry.colors) {
         mesh.setColors(geometry.colors);
@@ -258,6 +275,171 @@ const jettyLocal = (x, z) => {
         along: dx * JETTY.dirX + dz * JETTY.dirZ,
         across: -dx * JETTY.dirZ + dz * JETTY.dirX
     };
+};
+
+/**
+ * Where the island's heightfield lies, for a shader that reads its height map: its corner, and
+ * one over its size.
+ *
+ * @param {object} island - The island.
+ * @returns {number[]} xy: the corner; z: one over the size.
+ */
+const heightParams = island => [
+    island.origin - island.spacing * 0.5,
+    island.origin - island.spacing * 0.5,
+    1 / (HEIGHT_SAMPLES * island.spacing),
+    0
+];
+
+/**
+ * A texture of numbers for a shader to fetch, texel by texel: never filtered, in rows of a set
+ * width.
+ *
+ * @param {import('playcanvas').GraphicsDevice} device - The device.
+ * @param {string} name - Its name.
+ * @param {number} format - Its pixel format.
+ * @param {number} width - How many texels to a row.
+ * @param {number} channels - How many numbers to a texel.
+ * @param {Float32Array} values - The numbers.
+ * @returns {Texture} The texture.
+ */
+const dataTexture = (device, name, format, width, channels, values) => {
+    const height = Math.max(1, Math.ceil(values.length / (width * channels)));
+    const level = new values.constructor(width * height * channels);
+    level.set(values);
+    return new Texture(device, {
+        name,
+        width,
+        height,
+        format,
+        mipmaps: false,
+        minFilter: FILTER_NEAREST,
+        magFilter: FILTER_NEAREST,
+        addressU: ADDRESS_CLAMP_TO_EDGE,
+        addressV: ADDRESS_CLAMP_TO_EDGE,
+        levels: [level]
+    });
+};
+
+/**
+ * How many rows of a map bakeOcclusionMap bakes at a time: each part is drawn once for each band
+ * of this many, so no one draw runs long.
+ */
+const BAKE_ROWS = 128;
+
+/**
+ * Draws the parts of a model into their places in a map laid out over them (see unwrap), with a
+ * shader that bakes each texel (see occlusionBakeGLSL), a band of rows at a time.
+ */
+class OcclusionBakePass extends RenderPass {
+    /** @type {{ mesh: Mesh, matrix: Mat4, reach: number }[]} */
+    parts = [];
+
+    /** @type {import('playcanvas').Shader|null} */
+    shader = null;
+
+    execute() {
+        const device = this.device;
+        const { width, height } = this.renderTarget;
+        device.setDrawStates(BlendState.NOBLEND, DepthState.NODEPTH, CULLFACE_NONE, FRONTFACE_CCW);
+        for (let y = 0; y < height; y += BAKE_ROWS) {
+            device.setScissor(0, y, width, Math.min(BAKE_ROWS, height - y));
+            for (const { mesh, matrix, reach } of this.parts) {
+                device.scope.resolve('bakeMatrix').setValue(matrix.data);
+                device.scope.resolve('bakeReach').setValue(reach);
+                device.setShader(this.shader);
+                device.setVertexBuffer(mesh.vertexBuffer);
+                device.draw(mesh.primitive[0], mesh.indexBuffer[0]);
+            }
+        }
+    }
+}
+
+/**
+ * Bakes ambient occlusion into a map laid out over a model (see unwrap), on the GPU, once: for
+ * the point on the model each texel stands for, how much of the sky it sees past the model's
+ * parts, and the ground, as occlusionBakeGLSL finds it; then evened out, and filled about each
+ * chart's edge, by occlusionFillGLSL. Each part is drawn where it stands among the others, and
+ * looks as far as its own reach.
+ *
+ * @param {import('playcanvas').GraphicsDevice} device - The device.
+ * @param {object} options - Options.
+ * @param {string} options.name - The map's name.
+ * @param {{ width: number, height: number }} options.size - The map's size (see unwrap).
+ * @param {{ mesh: Mesh, matrix?: Mat4, reach: number }[]} options.parts - The parts to bake:
+ * each one's mesh, where it stands among the occluders, and how far off a part still hides the
+ * sky from it, in meters.
+ * @param {Geo[]} options.occluders - Everything that hides the sky, where it stands.
+ * @param {number} options.rays - How many directions to look in from each texel.
+ * @param {object} [options.ground] - The island, if its ground hides the sky too.
+ * @returns {Texture} The map: how much of the sky each texel sees, in its red.
+ */
+const bakeOcclusionMap = (device, { name, size, parts, occluders, rays, ground = null }) => {
+    // (no triangle running much further than the parts look)
+    const tree = occlusionBvh(occluders, 2 * Math.max(...parts.map(part => part.reach)));
+    // (each node four texels, so 1024 to a row; each triangle three, its corner and its two
+    // edges, so 1024 to a row too)
+    const data = [
+        dataTexture(device, `${name}-nodes`, PIXELFORMAT_RGBA32F, 4096, 4, tree.nodes),
+        dataTexture(device, `${name}-triangles`, PIXELFORMAT_RGBA32F, 3072, 4, tree.triangles)
+    ];
+    const scope = device.scope;
+    scope.resolve('bakeNodes').setValue(data[0]);
+    scope.resolve('bakeTriangles').setValue(data[1]);
+    scope.resolve('bakeRays').setValue(rays);
+    scope.resolve('bakeGround').setValue([...tree.corner, ground ? 1 : 0]);
+    if (ground) {
+        scope.resolve('bakeHeightMap').setValue(ground.heightMap);
+        scope.resolve('bakeHeightParams').setValue(heightParams(ground));
+    }
+
+    // The occlusion, texel by texel, where the parts are drawn into the map
+    const options = {
+        width: size.width,
+        height: size.height,
+        addressU: ADDRESS_CLAMP_TO_EDGE,
+        addressV: ADDRESS_CLAMP_TO_EDGE
+    };
+    const baked = new Texture(device, { ...options, name: `${name}-baked`, format: PIXELFORMAT_RGBA8, mipmaps: false, minFilter: FILTER_NEAREST, magFilter: FILTER_NEAREST });
+    const bakedTarget = new RenderTarget({ name: `${name}-baked`, colorBuffer: baked, depth: false });
+    const bake = new OcclusionBakePass(device);
+    bake.name = 'IslandOcclusionBake';
+    bake.init(bakedTarget);
+    bake.setClearColor(new Color(0, 0, 0, 0));
+    bake.shader = ShaderUtils.createShader(device, {
+        uniqueName: 'IslandOcclusionBake',
+        attributes: { aPosition: SEMANTIC_POSITION, aNormal: SEMANTIC_NORMAL, aUv1: SEMANTIC_TEXCOORD1 },
+        vertexGLSL: occlusionBakeVS,
+        fragmentGLSL: occlusionBakeGLSL
+    });
+    const toTree = new Mat4().setTranslate(-tree.corner[0], -tree.corner[1], -tree.corner[2]);
+    bake.parts = parts.map(({ mesh, matrix = Mat4.IDENTITY, reach }) => ({ mesh, matrix: new Mat4().mul2(toTree, matrix), reach }));
+    bake.render();
+
+    // Evened out, and filled about each chart
+    const map = new Texture(device, { ...options, name, format: PIXELFORMAT_R8, mipmaps: true, minFilter: FILTER_LINEAR_MIPMAP_LINEAR, magFilter: FILTER_LINEAR });
+    const mapTarget = new RenderTarget({ name, colorBuffer: map, depth: false });
+    const fill = new RenderPassShaderQuad(device);
+    fill.name = 'IslandOcclusionFill';
+    fill.shader = ShaderUtils.createShader(device, {
+        uniqueName: 'IslandOcclusionFill',
+        attributes: { aPosition: SEMANTIC_POSITION },
+        vertexChunk: 'quadVS',
+        fragmentGLSL: occlusionFillGLSL
+    });
+    fill.init(mapTarget);
+    scope.resolve('occlusionBaked').setValue(baked);
+    fill.render();
+
+    fill.destroy();
+    bake.destroy();
+    mapTarget.destroy();
+    bakedTarget.destroy();
+    baked.destroy();
+    for (const texture of data) {
+        texture.destroy();
+    }
+    return map;
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -427,15 +609,13 @@ export class NoonLight extends Script {
         this._world.opaqueSortMode = SORTMODE_FRONT2BACK;
 
         // The world's textures and constants, for every shader that wants them
-        const n = HEIGHT_SAMPLES;
-        const spacing = WORLD_SIZE / (n - 1);
         scope.resolve('islandNoiseMap').setValue(island.noiseMap);
         scope.resolve('islandRippleMap').setValue(island.rippleMap);
         scope.resolve('islandSeaMap').setValue(island.seaMap);
         scope.resolve('islandHeightMap').setValue(island.heightMap);
         scope.resolve('islandCaustics').setValue(island.causticsMap);
         scope.resolve('islandSeaParams').setValue([island.seaOrigin, island.seaOrigin, 1 / WORLD_SIZE, 0]);
-        scope.resolve('islandHeightParams').setValue([island.origin - spacing * 0.5, island.origin - spacing * 0.5, 1 / (n * spacing), 0]);
+        scope.resolve('islandHeightParams').setValue(heightParams(island));
         scope.resolve('islandCanopyMap').setValue(island.canopyMap);
         scope.resolve('islandCanopyParams').setValue([-CANOPY_SIZE / 2, -CANOPY_SIZE / 2, 1 / CANOPY_SIZE, 0]);
         scope.resolve('islandContactMap').setValue(island.contactMap);
@@ -3596,24 +3776,48 @@ export class NoonCrabs extends Script {
 // ---------------------------------------------------------------------------------------------
 
 /**
- * A material's settings for the occlusion bakeOcclusion leaves in its vertices' alpha: switched
- * on, read by the island's own occlusion chunk (see occlusionGLSL in the shaders).
+ * A material's settings for an occlusion map baked for it (see bakeOcclusionMap), which the
+ * island's own occlusion chunk reads through its second texture coordinates (see occlusionGLSL in
+ * the shaders).
+ *
+ * @param {Texture} map - The map.
+ * @returns {object} The settings.
  */
-const BAKED_OCCLUSION = { aoVertexColor: true, aoVertexColorChannel: 'a' };
+const bakedOcclusion = map => ({ aoMap: map, aoMapUv: 1, aoMapChannel: 'r' });
+
+/**
+ * An occlusion map for a part of the jetty or the boat with none baked for it: one texel,
+ * unshaded. (A texture of its own, not the white one its colors may come from, which a material
+ * would sample for both through the one sampler, in a program of its own.)
+ *
+ * @param {import('playcanvas').GraphicsDevice} device - The device.
+ * @returns {Texture} The map.
+ */
+const unshadedOcclusion = device => new Texture(device, {
+    name: 'unshaded-occlusion',
+    width: 1,
+    height: 1,
+    format: PIXELFORMAT_R8,
+    mipmaps: false,
+    minFilter: FILTER_NEAREST,
+    magFilter: FILTER_NEAREST,
+    levels: [new Uint8Array([255])]
+});
 
 /**
  * Makes a material for the jetty or the boat. They all share their shaders: each takes its
  * colors from its vertices, times its texture, a plain white one if it has none, with its shade
- * baked into its vertices' alpha, and whether it stays dry below sea level is a uniform (see
+ * from the occlusion map baked for it, and whether it stays dry below sea level is a uniform (see
  * propChunks).
  *
  * @param {import('playcanvas').GraphicsDevice} device - The device.
+ * @param {Texture} occlusion - Its occlusion map (see bakeOcclusionMap).
  * @param {object} options - Material properties to set.
  * @param {boolean} [dry] - Whether it stays dry below sea level, inside the boat's hull.
  * @returns {StandardMaterial} The material.
  */
-const propMaterial = (device, options, dry = false) => {
-    const material = islandMaterial({ diffuseMap: whiteTexture(device), diffuseVertexColor: true, ...BAKED_OCCLUSION, ...options }, propChunks);
+const propMaterial = (device, occlusion, options, dry = false) => {
+    const material = islandMaterial({ diffuseMap: whiteTexture(device), diffuseVertexColor: true, ...bakedOcclusion(occlusion), ...options }, propChunks);
     material.setParameter('propDry', dry ? 1 : 0);
     return material;
 };
@@ -3629,23 +3833,35 @@ export class NoonJetty extends Script {
         const island = getIsland(this.app);
         const device = this.app.graphicsDevice;
         const { wood, metal, glass, piles } = buildJetty(island.heightAt);
-        // the shade its timbers and fittings throw on each other, and the sand on them, baked once
-        bakeOcclusion([wood, metal], { reach: 0.9, rays: 24, ground: island.heightAt });
+        // the shade its timbers and fittings throw on each other, and the sand on them, baked
+        // once into a map of their own, a texel every 3 cm, or 6 where they face down; the glass
+        // takes none, all of it on the one texel of an unshaded map
+        const size = unwrap([wood, metal], { density: 32, below: 0.5 });
+        glass.uvs1 = new Array(glass.count * 2).fill(0);
+        const [woodMesh, metalMesh, glassMesh] = [wood, metal, glass].map(geo => buildMesh(device, geo));
+        const occlusion = bakeOcclusionMap(device, {
+            name: 'jetty-occlusion',
+            size,
+            parts: [{ mesh: woodMesh, reach: 0.9 }, { mesh: metalMesh, reach: 0.9 }],
+            occluders: [wood, metal],
+            rays: 24,
+            ground: island
+        });
         // the shade where each pile meets the sand
         for (const [x, z, radius] of piles) {
             addContact(island, x, z, radius, 0.45, 0.4);
         }
-        const woodMaterial = propMaterial(device, { name: 'jetty-wood', diffuseMap: canvasTexture(device, paintWood(), 'jetty-wood'), gloss: 0.32 });
-        const metalMaterial = propMaterial(device, { name: 'jetty-metal', metalness: 0.7, gloss: 0.55 });
-        // (the glass's vertices are white, its alpha unshaded: its color is its own)
-        const glassMaterial = propMaterial(device, { name: 'jetty-glass', diffuse: new Color(0.1, 0.08, 0.05), gloss: 0.8 });
-        const instance = (geo, material, shadows = true) => {
-            const mi = new MeshInstance(buildMesh(device, geo), material);
+        const woodMaterial = propMaterial(device, occlusion, { name: 'jetty-wood', diffuseMap: canvasTexture(device, paintWood(), 'jetty-wood'), gloss: 0.32 });
+        const metalMaterial = propMaterial(device, occlusion, { name: 'jetty-metal', metalness: 0.7, gloss: 0.55 });
+        // (the glass's vertices are white: its color is its own)
+        const glassMaterial = propMaterial(device, unshadedOcclusion(device), { name: 'jetty-glass', diffuse: new Color(0.1, 0.08, 0.05), gloss: 0.8 });
+        const instance = (mesh, material, shadows = true) => {
+            const mi = new MeshInstance(mesh, material);
             mi.castShadow = shadows;
             return mi;
         };
         this.entity.addComponent('render', {
-            meshInstances: [instance(wood, woodMaterial), instance(metal, metalMaterial), instance(glass, glassMaterial, false)],
+            meshInstances: [instance(woodMesh, woodMaterial), instance(metalMesh, metalMaterial), instance(glassMesh, glassMaterial, false)],
             castShadows: true,
             receiveShadows: true
         });
@@ -3667,30 +3883,38 @@ export class NoonBoat extends Script {
         this.island = getIsland(this.app);
         const device = this.app.graphicsDevice;
         const { skin, paint, inside, wood, motor, bracket, cap, motorPivot } = buildBoat();
-        // the shade the hull, its seats and its slats throw on each other, and the outboard
-        // tilted up on the transom, baked once; and the motor's own, as it stands tilted, in
-        // its nooks and under its cowl and its plate, from close by only
+        // the shade the hull, its seats and its slats, and the outboard tilted up on the
+        // transom throw on each other, baked once into a map of their own, a texel every 1.6
+        // cm; and the motor's own, as it stands tilted, in its nooks and under its cowl and its
+        // plate, from close by only
+        const size = unwrap([skin, paint, inside, wood, bracket, motor], { density: 64 });
+        const meshes = new Map([skin, paint, inside, wood, bracket, motor].map(geo => [geo, buildMesh(device, geo)]));
         const tilt = new Mat4().setTRS(new Vec3(...motorPivot), new Quat().setFromEulerAngles(MOTOR_TILT, 0, 0), Vec3.ONE);
         const tilted = new Geo();
         const point = new Vec3();
         for (let i = 0; i < motor.positions.length; i += 3) {
             tilt.transformPoint(point.set(motor.positions[i], motor.positions[i + 1], motor.positions[i + 2]), point);
             tilted.positions.push(point.x, point.y, point.z);
-            tilt.transformVector(point.set(motor.normals[i], motor.normals[i + 1], motor.normals[i + 2]), point);
-            tilted.normals.push(point.x, point.y, point.z);
         }
-        tilted.colors = motor.colors;
         tilted.indices = motor.indices;
-        bakeOcclusion([skin, paint, inside, wood, bracket], { reach: 1.1, rays: 32, occluders: [tilted] });
-        bakeOcclusion([tilted], { reach: 0.35, rays: 32, occluders: [skin, paint, wood, bracket] });
-        const skinMaterial = islandMaterial({ name: 'boat-skin', ...BAKED_OCCLUSION, gloss: 0.72 }, hullChunks(BOAT));
-        const paintMaterial = propMaterial(device, { name: 'boat-paint', gloss: 0.72 });
+        const occlusion = bakeOcclusionMap(device, {
+            name: 'boat-occlusion',
+            size,
+            parts: [
+                ...[skin, paint, inside, wood, bracket].map(geo => ({ mesh: meshes.get(geo), reach: 1.1 })),
+                { mesh: meshes.get(motor), matrix: tilt, reach: 0.35 }
+            ],
+            occluders: [skin, paint, inside, wood, bracket, tilted],
+            rays: 24
+        });
+        const skinMaterial = islandMaterial({ name: 'boat-skin', ...bakedOcclusion(occlusion), gloss: 0.72 }, hullChunks(BOAT));
+        const paintMaterial = propMaterial(device, occlusion, { name: 'boat-paint', gloss: 0.72 });
         // the outboard's cowls are semi-gloss; its casts and its lower parts duller
-        const motorMaterial = propMaterial(device, { name: 'boat-motor', gloss: 0.62 });
+        const motorMaterial = propMaterial(device, occlusion, { name: 'boat-motor', gloss: 0.62 });
         // the inside of the hull, and the woodwork in it, dip below the waterline but stay dry
-        const insideMaterial = propMaterial(device, { name: 'boat-inside', gloss: 0.72 }, true);
-        const woodMaterial = propMaterial(device, { name: 'boat-wood', diffuseMap: canvasTexture(device, paintWood(), 'boat-wood'), gloss: 0.6 }, true);
-        const make = (geo, material) => new MeshInstance(buildMesh(device, geo), material);
+        const insideMaterial = propMaterial(device, occlusion, { name: 'boat-inside', gloss: 0.72 }, true);
+        const woodMaterial = propMaterial(device, occlusion, { name: 'boat-wood', diffuseMap: canvasTexture(device, paintWood(), 'boat-wood'), gloss: 0.6 }, true);
+        const make = (geo, material) => new MeshInstance(meshes.get(geo), material);
 
         this.hull = new Entity('hull');
         this.hull.addComponent('render', {

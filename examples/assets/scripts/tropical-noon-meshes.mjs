@@ -48,11 +48,11 @@ export class Geo {
     indices = [];
 
     /**
-     * The farthest apart, in meters, a box's vertices may lie along its faces: a box's faces are
-     * cut into a grid this fine, so what is baked into its vertices, its occlusion, can vary
-     * across it. By default, a face is a single quad.
+     * Texture coordinates for a map of its own, laid out by unwrap, if it has one.
+     *
+     * @type {number[]|null}
      */
-    boxStep = Infinity;
+    uvs1 = null;
 
     /** The number of vertices so far. */
     get count() {
@@ -112,13 +112,7 @@ export class Geo {
      * where the box is.
      */
     box(center, axes, half, color = WHITE, uvScale = 1, uvOffset = [center[0] * 0.37, center[2] * 0.29]) {
-        const cuts = h => Math.max(1, Math.ceil((2 * h) / this.boxStep));
-        const box = new BoxGeometry({
-            halfExtents: new Vec3(half[0], half[1], half[2]),
-            widthSegments: cuts(half[0]),
-            heightSegments: cuts(half[1]),
-            lengthSegments: cuts(half[2])
-        });
+        const box = new BoxGeometry({ halfExtents: new Vec3(half[0], half[1], half[2]) });
         // texture coordinates in meters, u along each face's longer side, so wood grain follows it
         const { positions, normals, uvs } = box;
         for (let i = 0; i < uvs.length / 2; i++) {
@@ -347,203 +341,486 @@ const lerp = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a
 const placement = (origin, x, y, z) => new Mat4().set([...x, 0, ...y, 0, ...z, 0, ...origin, 1]);
 const mix3 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, 1];
 
+/** How finely unwrap tells apart the ways a chart's edges run, over a quarter turn. */
+const TURNS = 180;
+
+/** The longest a chart may run, in texels, before unwrap cuts it in two. */
+const LONGEST_CHART = 1024;
+
 /**
- * Bakes ambient occlusion into geometry's vertices: how much of the sky each vertex sees past the
- * parts about it, written into its color's alpha, for a material with aoVertexColor to read. From
- * each vertex it looks out in many directions over the hemisphere its normal faces, weighted to
- * the light each brings, and finds the nearest part each way; a part close by hides the sky that
- * way, one at the edge of reach hardly at all.
+ * Lays geometry out flat for a map of its own: texture coordinates, its uvs1, that give each
+ * texel of the map one place on the geometry, for a map baked over it. Its surfaces are cut into
+ * charts, each a connected piece facing much the same way, along one of the six axes, laid flat
+ * on the plane across its average facing and turned square to its edges, and cut in two where it
+ * would leave much of its rectangle empty, or run long; the charts are packed on shelves, the
+ * tallest first, a few texels apart, so filtering never mixes two. A vertex that charts share is
+ * copied, one for each.
  *
- * @param {Geo[]} geos - The geometry to bake, each part hiding the sky from every other.
- * @param {object} [options] - Options.
- * @param {number} [options.reach] - How far off a part still hides the sky, in meters.
- * @param {number} [options.rays] - How many directions to look in from each vertex.
- * @param {Geo[]} [options.occluders] - More geometry that hides the sky, though not baked itself.
- * @param {(x: number, z: number) => number} [options.ground] - The ground's height, which hides
- * the sky too.
+ * @param {Geo[]} geos - The geometry, all to share one map.
+ * @param {object} options - Options.
+ * @param {number} options.density - Texels per meter.
+ * @param {number} [options.below] - The share of that on surfaces that face down, seen less.
+ * @param {number} [options.pad] - Texels kept clear around each chart.
+ * @returns {{ width: number, height: number }} The map's size, in texels.
  */
-export const bakeOcclusion = (geos, { reach = 1, rays = 32, occluders = [], ground = null } = {}) => {
-    // Every triangle, nine floats each
-    const all = [...geos, ...occluders];
-    let count = 0;
-    for (const geo of all) count += geo.indices.length / 3;
-    const tris = new Float32Array(count * 9);
-    let w = 0;
-    for (const geo of all) {
-        const p = geo.positions;
-        for (const index of geo.indices) {
-            tris[w++] = p[index * 3];
-            tris[w++] = p[index * 3 + 1];
-            tris[w++] = p[index * 3 + 2];
-        }
-    }
-
-    // A grid of cells over them, each listing the triangles whose bounds overlap it: cells fine
-    // enough that each holds few, though no more than a couple of million of them
-    const lo = [Infinity, Infinity, Infinity];
-    const hi = [-Infinity, -Infinity, -Infinity];
-    for (let i = 0; i < tris.length; i += 3) {
-        for (let a = 0; a < 3; a++) {
-            lo[a] = Math.min(lo[a], tris[i + a]);
-            hi[a] = Math.max(hi[a], tris[i + a]);
-        }
-    }
-    const size = Math.max(reach / 8, Math.cbrt(((hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2])) / 2e6));
-    const dims = [0, 1, 2].map(a => Math.max(1, Math.ceil((hi[a] - lo[a]) / size)));
-    const cellOf = (x, a) => Math.min(dims[a] - 1, Math.max(0, Math.floor((x - lo[a]) / size)));
-    const eachCell = (t, visit) => {
-        const span = [];
-        for (let a = 0; a < 3; a++) {
-            const v0 = tris[t * 9 + a];
-            const v1 = tris[t * 9 + 3 + a];
-            const v2 = tris[t * 9 + 6 + a];
-            span.push(cellOf(Math.min(v0, v1, v2), a), cellOf(Math.max(v0, v1, v2), a));
-        }
-        for (let z = span[4]; z <= span[5]; z++) {
-            for (let y = span[2]; y <= span[3]; y++) {
-                for (let x = span[0]; x <= span[1]; x++) visit((z * dims[1] + y) * dims[0] + x);
-            }
-        }
-    };
-    // (each cell's count, then where its list ends, then, as it is filled from its end, where
-    // its list starts)
-    const cells = dims[0] * dims[1] * dims[2];
-    const starts = new Uint32Array(cells + 1);
-    for (let t = 0; t < count; t++) eachCell(t, (c) => { starts[c]++; });
-    let total = 0;
-    for (let c = 0; c < cells; c++) {
-        total += starts[c];
-        starts[c] = total;
-    }
-    starts[cells] = total;
-    const listed = new Uint32Array(total);
-    for (let t = 0; t < count; t++) eachCell(t, (c) => { listed[--starts[c]] = t; });
-
-    // Each triangle as a corner and the two edges from it, for the ray test
-    const edges = new Float32Array(count * 9);
-    for (let i = 0; i < count * 9; i += 9) {
-        for (let a = 0; a < 3; a++) {
-            edges[i + a] = tris[i + a];
-            edges[i + 3 + a] = tris[i + 3 + a] - tris[i + a];
-            edges[i + 6 + a] = tris[i + 6 + a] - tris[i + a];
-        }
-    }
-
-    // The nearest triangle along a ray within reach, walking the cells it passes through in
-    // order and stopping once the nearest hit lies within the cells walked so far
-    const tested = new Int32Array(count).fill(-1);
-    const [nx, ny, nz] = dims;
-    let ray = 0;
-    const nearest = (ox, oy, oz, dx, dy, dz) => {
-        ray++;
-        let cx = Math.floor((ox - lo[0]) / size);
-        let cy = Math.floor((oy - lo[1]) / size);
-        let cz = Math.floor((oz - lo[2]) / size);
-        const sx = dx > 0 ? 1 : -1;
-        const sy = dy > 0 ? 1 : -1;
-        const sz = dz > 0 ? 1 : -1;
-        let tx = dx === 0 ? Infinity : (lo[0] + (cx + (dx > 0 ? 1 : 0)) * size - ox) / dx;
-        let ty = dy === 0 ? Infinity : (lo[1] + (cy + (dy > 0 ? 1 : 0)) * size - oy) / dy;
-        let tz = dz === 0 ? Infinity : (lo[2] + (cz + (dz > 0 ? 1 : 0)) * size - oz) / dz;
-        const ddx = dx === 0 ? Infinity : size / Math.abs(dx);
-        const ddy = dy === 0 ? Infinity : size / Math.abs(dy);
-        const ddz = dz === 0 ? Infinity : size / Math.abs(dz);
-        let best = reach;
-        let entered = 0;
-        while (entered < best) {
-            if (cx >= 0 && cy >= 0 && cz >= 0 && cx < nx && cy < ny && cz < nz) {
-                const c = (cz * ny + cy) * nx + cx;
-                for (let k = starts[c], end = starts[c + 1]; k < end; k++) {
-                    const t = listed[k];
-                    if (tested[t] === ray) continue;
-                    tested[t] = ray;
-                    // Moller-Trumbore, either face
-                    const i = t * 9;
-                    const e1x = edges[i + 3];
-                    const e1y = edges[i + 4];
-                    const e1z = edges[i + 5];
-                    const e2x = edges[i + 6];
-                    const e2y = edges[i + 7];
-                    const e2z = edges[i + 8];
-                    const px = dy * e2z - dz * e2y;
-                    const py = dz * e2x - dx * e2z;
-                    const pz = dx * e2y - dy * e2x;
-                    const det = e1x * px + e1y * py + e1z * pz;
-                    if (det > -1e-12 && det < 1e-12) continue;
-                    const inv = 1 / det;
-                    const qx0 = ox - edges[i];
-                    const qy0 = oy - edges[i + 1];
-                    const qz0 = oz - edges[i + 2];
-                    const u = (qx0 * px + qy0 * py + qz0 * pz) * inv;
-                    if (u < 0 || u > 1) continue;
-                    const qx = qy0 * e1z - qz0 * e1y;
-                    const qy = qz0 * e1x - qx0 * e1z;
-                    const qz = qx0 * e1y - qy0 * e1x;
-                    const v = (dx * qx + dy * qy + dz * qz) * inv;
-                    if (v < 0 || u + v > 1) continue;
-                    const hit = (e2x * qx + e2y * qy + e2z * qz) * inv;
-                    if (hit > 1e-4 && hit < best) best = hit;
-                }
-            }
-            // on to the next cell
-            if (tx < ty && tx < tz) {
-                entered = tx;
-                cx += sx;
-                tx += ddx;
-            } else if (ty < tz) {
-                entered = ty;
-                cy += sy;
-                ty += ddy;
-            } else {
-                entered = tz;
-                cz += sz;
-                tz += ddz;
-            }
-        }
-        if (ground) {
-            for (let k = 1; k <= 6; k++) {
-                const t = (k / 6) * best;
-                if (oy + dy * t < ground(ox + dx * t, oz + dz * t)) {
-                    best = t;
-                    break;
-                }
-            }
-        }
-        return best;
-    };
-
-    // Directions over the hemisphere, as many toward its pole as the light from there is worth
-    const golden = Math.PI * (3 - Math.sqrt(5));
-    const local = [];
-    for (let i = 0; i < rays; i++) {
-        const r = Math.sqrt((i + 0.5) / rays);
-        local.push([r, i * golden, Math.sqrt(1 - r * r)]);
-    }
-    const spin = random(91);
+export const unwrap = (geos, { density, below = 1, pad = 2 }) => {
+    // Each geometry's triangles in charts: those that share a vertex and face most nearly along
+    // the same one of the six axes
+    const charts = [];
     for (const geo of geos) {
         const p = geo.positions;
-        const nrm = geo.normals;
-        for (let v = 0; v < geo.count; v++) {
-            const n = [nrm[v * 3], nrm[v * 3 + 1], nrm[v * 3 + 2]];
-            const t1 = normalize(cross(n, Math.abs(n[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0]));
-            const t2 = cross(n, t1);
-            // a little off the surface, and each vertex's directions turned a little differently
-            const ox = p[v * 3] + n[0] * 0.002;
-            const oy = p[v * 3 + 1] + n[1] * 0.002;
-            const oz = p[v * 3 + 2] + n[2] * 0.002;
-            const turn = spin() * Math.PI * 2;
-            let hidden = 0;
-            for (const [r, angle, up] of local) {
-                const a = r * Math.cos(angle + turn);
-                const b = r * Math.sin(angle + turn);
-                const dx = t1[0] * a + t2[0] * b + n[0] * up;
-                const dy = t1[1] * a + t2[1] * b + n[1] * up;
-                const dz = t1[2] * a + t2[2] * b + n[2] * up;
-                hidden += 1 - nearest(ox, oy, oz, dx, dy, dz) / reach;
+        const index = geo.indices;
+        const count = index.length / 3;
+        const facing = new Uint8Array(count);
+        for (let t = 0; t < count; t++) {
+            const a = index[t * 3] * 3;
+            const b = index[t * 3 + 1] * 3;
+            const c = index[t * 3 + 2] * 3;
+            const e1x = p[b] - p[a];
+            const e1y = p[b + 1] - p[a + 1];
+            const e1z = p[b + 2] - p[a + 2];
+            const e2x = p[c] - p[a];
+            const e2y = p[c + 1] - p[a + 1];
+            const e2z = p[c + 2] - p[a + 2];
+            const nx = e1y * e2z - e1z * e2y;
+            const ny = e1z * e2x - e1x * e2z;
+            const nz = e1x * e2y - e1y * e2x;
+            const ax = Math.abs(nx);
+            const ay = Math.abs(ny);
+            const az = Math.abs(nz);
+            facing[t] = ax >= ay && ax >= az ? (nx < 0 ? 1 : 0) : (ay >= az ? (ny < 0 ? 3 : 2) : (nz < 0 ? 5 : 4));
+        }
+        const parent = new Int32Array(count);
+        for (let t = 0; t < count; t++) parent[t] = t;
+        const root = (t) => {
+            while (parent[t] !== t) t = parent[t] = parent[parent[t]];
+            return t;
+        };
+        const first = new Int32Array(geo.count * 6).fill(-1);
+        for (let t = 0; t < count; t++) {
+            for (let k = 0; k < 3; k++) {
+                const key = index[t * 3 + k] * 6 + facing[t];
+                if (first[key] < 0) {
+                    first[key] = t;
+                } else {
+                    parent[root(t)] = root(first[key]);
+                }
             }
-            geo.colors[v * 4 + 3] = 1 - hidden / rays;
+        }
+        const byRoot = new Map();
+        for (let t = 0; t < count; t++) {
+            let chart = byRoot.get(root(t));
+            if (!chart) {
+                chart = { geo, facing: facing[t], triangles: [] };
+                byRoot.set(root(t), chart);
+                charts.push(chart);
+            }
+            chart.triangles.push(t);
         }
     }
+
+    // Each chart laid flat on the plane across the way it faces on the whole, turned along
+    // whichever of its longer edges fits it in the smallest rectangle, with its size in texels at
+    // the density, though at least two texels across, so every chart has texels of its own
+    const fit = (chart) => {
+        const p = chart.geo.positions;
+        const index = chart.geo.indices;
+        const vertices = new Set();
+        let nx = 0;
+        let ny = 0;
+        let nz = 0;
+        chart.area = 0;
+        for (const t of chart.triangles) {
+            const a = index[t * 3] * 3;
+            const b = index[t * 3 + 1] * 3;
+            const c = index[t * 3 + 2] * 3;
+            vertices.add(a).add(b).add(c);
+            const e1x = p[b] - p[a];
+            const e1y = p[b + 1] - p[a + 1];
+            const e1z = p[b + 2] - p[a + 2];
+            const e2x = p[c] - p[a];
+            const e2y = p[c + 1] - p[a + 1];
+            const e2z = p[c + 2] - p[a + 2];
+            const cx = e1y * e2z - e1z * e2y;
+            const cy = e1z * e2x - e1x * e2z;
+            const cz = e1x * e2y - e1y * e2x;
+            nx += cx;
+            ny += cy;
+            nz += cz;
+            chart.area += Math.sqrt(cx * cx + cy * cy + cz * cz) / 2;
+        }
+        const normal = normalize([nx, ny, nz]);
+        // turned square to the normal, or along the way most of its edges run, by length (edges
+        // at right angles counting as one way, as a rectangle's do)
+        const across = normalize(cross(normal, Math.abs(normal[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0]));
+        const other = cross(normal, across);
+        const turns = new Float64Array(TURNS);
+        for (const t of chart.triangles) {
+            for (let k = 0; k < 3; k++) {
+                const a = index[t * 3 + k] * 3;
+                const b = index[t * 3 + ((k + 1) % 3)] * 3;
+                const dx = p[b] - p[a];
+                const dy = p[b + 1] - p[a + 1];
+                const dz = p[b + 2] - p[a + 2];
+                const x = dx * across[0] + dy * across[1] + dz * across[2];
+                const y = dx * other[0] + dy * other[1] + dz * other[2];
+                const angle = Math.atan2(y, x) + Math.PI;
+                turns[Math.floor((angle / (Math.PI / 2)) * TURNS) % TURNS] += Math.sqrt(x * x + y * y);
+            }
+        }
+        let most = 0;
+        for (let i = 1; i < TURNS; i++) {
+            if (turns[i] > turns[most]) most = i;
+        }
+        const turn = ((most + 0.5) / TURNS) * (Math.PI / 2);
+        const ways = [across, add(scale(across, Math.cos(turn)), scale(other, Math.sin(turn)))];
+        let smallest = Infinity;
+        for (const u of ways) {
+            const v = cross(normal, u);
+            let lo0 = Infinity;
+            let lo1 = Infinity;
+            let hi0 = -Infinity;
+            let hi1 = -Infinity;
+            for (const i of vertices) {
+                const s0 = p[i] * u[0] + p[i + 1] * u[1] + p[i + 2] * u[2];
+                const s1 = p[i] * v[0] + p[i + 1] * v[1] + p[i + 2] * v[2];
+                if (s0 < lo0) lo0 = s0;
+                if (s0 > hi0) hi0 = s0;
+                if (s1 < lo1) lo1 = s1;
+                if (s1 > hi1) hi1 = s1;
+            }
+            const area = (hi0 - lo0) * (hi1 - lo1);
+            if (area < smallest - 1e-9) {
+                smallest = area;
+                chart.frame = [u, v];
+                chart.lo = [lo0, lo1];
+                chart.extent = [hi0 - lo0, hi1 - lo1];
+            }
+        }
+        // (lying long side down, so the shelves it is packed on run level)
+        if (chart.extent[1] > chart.extent[0]) {
+            chart.frame.reverse();
+            chart.lo.reverse();
+            chart.extent.reverse();
+        }
+        chart.texels = density * (chart.facing === 3 ? below : 1);
+        chart.scale = chart.extent.map(e => Math.max(chart.texels, 2 / Math.max(e, 1e-9)));
+        chart.size = chart.extent.map((e, k) => Math.max(2, Math.ceil(e * chart.scale[k])));
+    };
+    // and a chart that fills too little of its rectangle, a long strip that curves, or runs too
+    // far, cut in two across its length, each half laid flat again, till each fits
+    const laid = [];
+    const lay = (chart) => {
+        fit(chart);
+        const fill = (chart.area * chart.texels * chart.texels) / (chart.size[0] * chart.size[1]);
+        const size = Math.max(...chart.size);
+        if ((fill > 0.5 || size < 8) && size <= LONGEST_CHART || chart.triangles.length < 4) {
+            laid.push(chart);
+            return;
+        }
+        const p = chart.geo.positions;
+        const index = chart.geo.indices;
+        const along = chart.frame[chart.extent[0] >= chart.extent[1] ? 0 : 1];
+        const middle = (t) => {
+            let sum = 0;
+            for (let k = 0; k < 3; k++) {
+                const v = index[t * 3 + k];
+                sum += p[v * 3] * along[0] + p[v * 3 + 1] * along[1] + p[v * 3 + 2] * along[2];
+            }
+            return sum;
+        };
+        const order = chart.triangles.map(t => [t, middle(t)]).sort((a, b) => a[1] - b[1]).map(([t]) => t);
+        const half = order.length >> 1;
+        lay({ geo: chart.geo, facing: chart.facing, triangles: order.slice(0, half) });
+        lay({ geo: chart.geo, facing: chart.facing, triangles: order.slice(half) });
+    };
+    charts.forEach(lay);
+
+    // The charts packed in shelves across a map about as wide as it is tall: tallest first, each
+    // on the first shelf with room left for it, or on a new one
+    laid.sort((a, b) => b.size[1] - a.size[1] || b.size[0] - a.size[0]);
+    let area = 0;
+    let widest = 0;
+    for (const { size } of laid) {
+        area += (size[0] + pad * 2) * (size[1] + pad * 2);
+        widest = Math.max(widest, size[0] + pad * 2);
+    }
+    const width = Math.max(widest, Math.ceil(Math.sqrt(area * 1.05) / 4) * 4);
+    const shelves = [];
+    let top = 0;
+    for (const chart of laid) {
+        const w = chart.size[0] + pad * 2;
+        let shelf = shelves.find(s => s.x + w <= width);
+        if (!shelf) {
+            shelf = { x: 0, y: top };
+            shelves.push(shelf);
+            top += chart.size[1] + pad * 2;
+        }
+        chart.at = [shelf.x + pad, shelf.y + pad];
+        shelf.x += w;
+    }
+    const height = Math.ceil(top / 4) * 4;
+
+    // Each geometry's vertices again, one for each chart that uses them, with their place in
+    // the map
+    for (const geo of geos) {
+        const { positions: p, normals: n, uvs, colors, indices } = geo;
+        const out = { positions: [], normals: [], uvs: [], colors: [], uvs1: [], indices: new Array(indices.length) };
+        for (const chart of laid) {
+            if (chart.geo !== geo) continue;
+            const [u, v] = chart.frame;
+            const copies = new Map();
+            for (const tri of chart.triangles) {
+                for (let k = 0; k < 3; k++) {
+                    const i = indices[tri * 3 + k];
+                    let copy = copies.get(i);
+                    if (copy === undefined) {
+                        copy = out.positions.length / 3;
+                        copies.set(i, copy);
+                        out.positions.push(p[i * 3], p[i * 3 + 1], p[i * 3 + 2]);
+                        out.normals.push(n[i * 3], n[i * 3 + 1], n[i * 3 + 2]);
+                        out.uvs.push(uvs[i * 2], uvs[i * 2 + 1]);
+                        out.colors.push(colors[i * 4], colors[i * 4 + 1], colors[i * 4 + 2], colors[i * 4 + 3]);
+                        const q = [p[i * 3], p[i * 3 + 1], p[i * 3 + 2]];
+                        out.uvs1.push(
+                            (chart.at[0] + (dot(q, u) - chart.lo[0]) * chart.scale[0]) / width,
+                            (chart.at[1] + (dot(q, v) - chart.lo[1]) * chart.scale[1]) / height
+                        );
+                    }
+                    out.indices[tri * 3 + k] = copy;
+                }
+            }
+        }
+        Object.assign(geo, out);
+    }
+    return { width, height };
+};
+
+/** The most triangles a leaf of an occlusion BVH holds, short of its deepest. */
+const LEAF_TRIANGLES = 4;
+
+/** How deep an occlusion BVH may run: as many nodes as a ray may put by to visit later. */
+export const BVH_DEPTH = 32;
+
+/** How many bins occlusionBvh sorts triangles into, along each axis, to choose where to split. */
+const BVH_BINS = 12;
+
+/**
+ * A bounding volume hierarchy over geometry's triangles, for rays to find the nearest of them
+ * quickly: a tree of boxes, each node holding its two children's, down to leaves of a few
+ * triangles. Each node's triangles are split where the boxes either side would be met least
+ * often, by the surface area heuristic, binned.
+ *
+ * @param {Geo[]} geos - The geometry.
+ * @param {number} longest - The furthest a triangle may run, in meters: a longer one is cut in
+ * two across its longest edge, again and again, so no leaf's box takes in much empty space.
+ * @returns {{ corner: number[], nodes: Float32Array, triangles: Float32Array }} The tree: its
+ * lowest corner; its nodes, from the root, sixteen floats each: for each of its two children, its
+ * box's lowest corner, then what it holds (a node, or a leaf's first triangle), then its box's
+ * highest corner, then how many triangles a leaf holds (none for a node); and every triangle, leaf
+ * after leaf, as a corner relative to the tree's and the two edges from it, four floats each.
+ */
+export const occlusionBvh = (geos, longest) => {
+    // Every triangle, cut across its longest edge till none runs further than the longest
+    const pieces = [];
+    const cut = (ax, ay, az, bx, by, bz, cx, cy, cz) => {
+        const ab = (bx - ax) ** 2 + (by - ay) ** 2 + (bz - az) ** 2;
+        const bc = (cx - bx) ** 2 + (cy - by) ** 2 + (cz - bz) ** 2;
+        const ca = (ax - cx) ** 2 + (ay - cy) ** 2 + (az - cz) ** 2;
+        const most = Math.max(ab, bc, ca);
+        if (most <= longest * longest) {
+            pieces.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+        } else if (most === ab) {
+            const mx = (ax + bx) / 2;
+            const my = (ay + by) / 2;
+            const mz = (az + bz) / 2;
+            cut(ax, ay, az, mx, my, mz, cx, cy, cz);
+            cut(mx, my, mz, bx, by, bz, cx, cy, cz);
+        } else if (most === bc) {
+            const mx = (bx + cx) / 2;
+            const my = (by + cy) / 2;
+            const mz = (bz + cz) / 2;
+            cut(ax, ay, az, bx, by, bz, mx, my, mz);
+            cut(ax, ay, az, mx, my, mz, cx, cy, cz);
+        } else {
+            const mx = (cx + ax) / 2;
+            const my = (cy + ay) / 2;
+            const mz = (cz + az) / 2;
+            cut(ax, ay, az, bx, by, bz, mx, my, mz);
+            cut(mx, my, mz, bx, by, bz, cx, cy, cz);
+        }
+    };
+    for (const geo of geos) {
+        const p = geo.positions;
+        const indices = geo.indices;
+        for (let i = 0; i < indices.length; i += 3) {
+            const a = indices[i] * 3;
+            const b = indices[i + 1] * 3;
+            const c = indices[i + 2] * 3;
+            cut(p[a], p[a + 1], p[a + 2], p[b], p[b + 1], p[b + 2], p[c], p[c + 1], p[c + 2]);
+        }
+    }
+    const count = pieces.length / 9;
+
+    // Each one's bounds and middle, and the lowest corner of all
+    const lo = new Float64Array(count * 3);
+    const hi = new Float64Array(count * 3);
+    const middle = new Float64Array(count * 3);
+    const corner = count ? [Infinity, Infinity, Infinity] : [0, 0, 0];
+    for (let t = 0; t < count; t++) {
+        for (let a = 0; a < 3; a++) {
+            const v0 = pieces[t * 9 + a];
+            const v1 = pieces[t * 9 + 3 + a];
+            const v2 = pieces[t * 9 + 6 + a];
+            const l = Math.min(v0, v1, v2);
+            const h = Math.max(v0, v1, v2);
+            lo[t * 3 + a] = l;
+            hi[t * 3 + a] = h;
+            middle[t * 3 + a] = (l + h) / 2;
+            corner[a] = Math.min(corner[a], l);
+        }
+    }
+
+    // Where to split triangles s to e of the order: across the way their middles spread furthest,
+    // between the bins that leave the least cost either side (each side's surface times its
+    // triangles)
+    const order = new Uint32Array(count);
+    for (let t = 0; t < count; t++) order[t] = t;
+    const binCount = new Int32Array(BVH_BINS);
+    const binBox = new Float64Array(BVH_BINS * 6);
+    const rightArea = new Float64Array(BVH_BINS);
+    const rightCount = new Int32Array(BVH_BINS);
+    const sweep = new Float64Array(6);
+    const clear = (box, o) => {
+        box[o] = box[o + 1] = box[o + 2] = Infinity;
+        box[o + 3] = box[o + 4] = box[o + 5] = -Infinity;
+    };
+    const merge = (box, o, from, f) => {
+        for (let a = 0; a < 3; a++) {
+            box[o + a] = Math.min(box[o + a], from[f + a]);
+            box[o + 3 + a] = Math.max(box[o + 3 + a], from[f + 3 + a]);
+        }
+    };
+    const area = (box) => {
+        const x = box[3] - box[0];
+        const y = box[4] - box[1];
+        const z = box[5] - box[2];
+        return x * y + y * z + z * x;
+    };
+    const binOf = (t, a, low, scale) => Math.min(BVH_BINS - 1, Math.floor((middle[t * 3 + a] - low) * scale));
+    const split = (s, e) => {
+        const mlo = [Infinity, Infinity, Infinity];
+        const mhi = [-Infinity, -Infinity, -Infinity];
+        for (let i = s; i < e; i++) {
+            for (let a = 0; a < 3; a++) {
+                const m = middle[order[i] * 3 + a];
+                mlo[a] = Math.min(mlo[a], m);
+                mhi[a] = Math.max(mhi[a], m);
+            }
+        }
+        const a = mhi[0] - mlo[0] >= mhi[1] - mlo[1] && mhi[0] - mlo[0] >= mhi[2] - mlo[2] ? 0 : (mhi[1] - mlo[1] >= mhi[2] - mlo[2] ? 1 : 2);
+        if (!(mhi[a] > mlo[a])) return (s + e) >> 1;
+        const scale = BVH_BINS / (mhi[a] - mlo[a]);
+        binCount.fill(0);
+        for (let b = 0; b < BVH_BINS; b++) clear(binBox, b * 6);
+        for (let i = s; i < e; i++) {
+            const t = order[i];
+            const b = binOf(t, a, mlo[a], scale) * 6;
+            binCount[b / 6]++;
+            binBox[b] = Math.min(binBox[b], lo[t * 3]);
+            binBox[b + 1] = Math.min(binBox[b + 1], lo[t * 3 + 1]);
+            binBox[b + 2] = Math.min(binBox[b + 2], lo[t * 3 + 2]);
+            binBox[b + 3] = Math.max(binBox[b + 3], hi[t * 3]);
+            binBox[b + 4] = Math.max(binBox[b + 4], hi[t * 3 + 1]);
+            binBox[b + 5] = Math.max(binBox[b + 5], hi[t * 3 + 2]);
+        }
+        clear(sweep, 0);
+        let n = 0;
+        for (let b = BVH_BINS - 1; b > 0; b--) {
+            merge(sweep, 0, binBox, b * 6);
+            n += binCount[b];
+            rightArea[b] = n ? area(sweep) : 0;
+            rightCount[b] = n;
+        }
+        clear(sweep, 0);
+        n = 0;
+        let best = Infinity;
+        let bestBin = 0;
+        for (let b = 0; b < BVH_BINS - 1; b++) {
+            merge(sweep, 0, binBox, b * 6);
+            n += binCount[b];
+            if (n && rightCount[b + 1]) {
+                const cost = n * area(sweep) + rightCount[b + 1] * rightArea[b + 1];
+                if (cost < best) {
+                    best = cost;
+                    bestBin = b + 1;
+                }
+            }
+        }
+        if (!bestBin) return (s + e) >> 1;
+        let i = s;
+        let j = e - 1;
+        while (i <= j) {
+            const t = order[i];
+            if (binOf(t, a, mlo[a], scale) < bestBin) {
+                i++;
+            } else {
+                order[i] = order[j];
+                order[j] = t;
+                j--;
+            }
+        }
+        return i === s || i === e ? (s + e) >> 1 : i;
+    };
+
+    // Each node's record holds its two children's: triangles s to e of the order go into the
+    // child written at w, a leaf if they are few, or deep enough, else a node of their own
+    const nodes = new Float32Array(Math.max(1, count - 1) * 16);
+    let used = 1;
+    const child = (s, e, w, depth) => {
+        const box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+        for (let i = s; i < e; i++) {
+            const t = order[i] * 3;
+            for (let a = 0; a < 3; a++) {
+                box[a] = Math.min(box[a], lo[t + a]);
+                box[3 + a] = Math.max(box[3 + a], hi[t + a]);
+            }
+        }
+        for (let a = 0; a < 3; a++) {
+            nodes[w + a] = box[a] - corner[a];
+            nodes[w + 4 + a] = box[3 + a] - corner[a];
+        }
+        if (e - s <= LEAF_TRIANGLES || depth >= BVH_DEPTH) {
+            nodes[w + 3] = s;
+            nodes[w + 7] = e - s;
+            return;
+        }
+        const node = used++;
+        nodes[w + 3] = node;
+        nodes[w + 7] = 0;
+        const m = split(s, e);
+        child(s, m, node * 16, depth + 1);
+        child(m, e, node * 16 + 8, depth + 1);
+    };
+    if (count <= LEAF_TRIANGLES) {
+        // (one leaf, beside nothing)
+        child(0, count, 0, 1);
+    } else {
+        const m = split(0, count);
+        child(0, m, 0, 1);
+        child(m, count, 8, 1);
+    }
+
+    const triangles = new Float32Array(count * 12);
+    for (let i = 0; i < count; i++) {
+        const t = order[i] * 9;
+        for (let a = 0; a < 3; a++) {
+            triangles[i * 12 + a] = pieces[t + a] - corner[a];
+            triangles[i * 12 + 4 + a] = pieces[t + 3 + a] - pieces[t + a];
+            triangles[i * 12 + 8 + a] = pieces[t + 6 + a] - pieces[t + a];
+        }
+    }
+    return { corner, nodes: nodes.subarray(0, used * 16), triangles };
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -729,8 +1006,6 @@ export const buildJetty = (heightAt) => {
     const wood = new Geo();
     const metal = new Geo();
     const glass = new Geo();
-    // its boxes in short lengths, so the shade baked into them can vary along them
-    wood.boxStep = 0.3;
     const piles = [];
     const rng = random(5);
     const [A, U, S] = JETTY_AXES;
@@ -795,9 +1070,7 @@ export const buildJetty = (heightAt) => {
     }
 
     // The deck: planks laid across, each a little different, with gaps between, and each cut
-    // from its own stretch of timber, so a knot in one does not turn up again in the next. (Each
-    // in one piece: nothing above them hides the sky, so their shade hardly varies along them.)
-    wood.boxStep = Infinity;
+    // from its own stretch of timber, so a knot in one does not turn up again in the next
     const grain = random(77);
     const plank = (along, across, halfWidth, halfLength, alongAxis) => {
         const shade = 0.68 + rng() * 0.3 - (rng() < 0.12 ? 0.18 : 0);
@@ -1295,10 +1568,6 @@ export const buildBoat = () => {
     const inside = new Geo();
     const wood = new Geo();
     const cap = new Geo();
-    // the floor's slats and the seats' knees in short lengths, so the shade baked into them can
-    // vary along them
-    wood.boxStep = 0.15;
-    inside.boxStep = 0.15;
     const L = BOAT.length;
     const draft = BOAT.draft;
     const sections = 30;
