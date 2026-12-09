@@ -1042,6 +1042,12 @@ const swashLipGLSL = /* glsl */ `
 // ---------------------------------------------------------------------------------------------
 
 /**
+ * The crabs that throw a shade on the sand under them, too small for the sun's shadow map to show
+ * its own: how many, the nearest the eye, and how far from it, in meters (see NoonCrabs).
+ */
+export const CRAB_SHADES = { count: 8, reach: 14 };
+
+/**
  * The land and the sea floor, painted by height and slope: coral sand bright as flour under the
  * lagoon, rippled by the currents, with dark patches of sea grass, coralline rubble toward the
  * reef and pink crusted rock on its crest; on land, wet sand at the water's edge, dry sand above
@@ -1061,9 +1067,24 @@ export const terrainChunks = {
         uniform sampler2D islandNoiseMap;
         uniform sampler2D islandSeaMap;
         uniform vec4 islandSeaParams;
+        uniform vec4 crabShade[${CRAB_SHADES.count}];   // each: its middle, x and z; how far it reaches; how dark it is there
+        uniform float crabShades;                       // how many there are
 
         ${swashGLSL()}
         ${swashLipGLSL}
+
+        // The shade the crabs nearest the eye throw on the sand under them, darkest under their
+        // middles and fading out to their edges
+        float terrainCrabShade(vec2 xz) {
+            float shade = 0.0;
+            for (int i = 0; i < ${CRAB_SHADES.count}; i++) {
+                if (float(i) >= crabShades) break;
+                vec4 crab = crabShade[i];
+                vec2 d = (xz - crab.xy) / crab.z;
+                shade = max(shade, crab.w * (1.0 - smoothstep(0.0, 1.0, dot(d, d))));
+            }
+            return shade;
+        }
 
         // The foam a wave carried up, lying on the sand where it stopped: at first just as the
         // water's lip was, then fading, and opening into a lace as its bubbles burst. below: how
@@ -1538,6 +1559,11 @@ export const terrainChunks = {
             // on land, the sand there is stirred and darker, and roots and husks lie in it
             float contact = islandContactGround(xz);
             dAlbedo *= 1.0 - contact * mix(0.25, 0.7, smoothstep(0.05, 0.6, -h));
+            // and under the crabs near the eye, the shade each throws, in the sun's light and the
+            // sky's alike
+            if (crabShades > 0.0 && distance(xz, islandEye.xz) < ${CRAB_SHADES.reach.toFixed(1)}) {
+                dAlbedo *= 1.0 - terrainCrabShade(xz);
+            }
         }
     `,
     glossPS: /* glsl */ `
@@ -3092,6 +3118,346 @@ export const birdChunks = () => ({
             #else
                 dEmission = vec3(0.0);
             #endif
+        }
+    `
+});
+
+
+// ---------------------------------------------------------------------------------------------
+// The crabs
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Where a crab is and how it stands, worked out from its few numbers and the time. A crab lives
+ * by rounds of its own length. In each it stands a while, then turns on the spot and goes to a
+ * place about its home, picked for the round, walking head first, speeding up at the start and
+ * slowing at the end. Some rounds, once it has stopped, it pulls back into its shell a while; and
+ * when the eye comes near, it takes fright, stops where it is and pulls back into its shell until
+ * a while after the eye has gone off (the script keeps when, see NoonCrabs). It stands on the
+ * sand, tilted to its slope, its legs stepping in two groups in turn, a whole number of strides to
+ * each turn and each trip, so it stops with its legs at rest (see crabBodyGLSL).
+ */
+const crabPoseGLSL = /* glsl */ `
+    attribute vec4 crabHome;    // xy: the middle of where it wanders, x and z; z: which way it faces at home, radians; w: its own clock
+    attribute vec4 crabWays;    // x: how far from home it goes; y: how long a round takes, s; z: how fast it goes, m/s; w: the share of its rounds it ends in its shell
+    attribute vec4 crabPlace;   // x: when it took fright, on the sea's clock, or -1 if it has not; y: when it is walking again; z, w: the least and the most share of a round it stands before it goes
+    attribute vec4 crabOwn;     // x: its size, m; y: its seed; z: how much of its other look it takes; w: how fast it turns, radians a second
+    attribute vec4 crabPart;    // the vertex's part (see crabGeo)
+    attribute vec4 crabAlt;     // the vertex's color in the other look
+    uniform vec4 crabLimbs[8];  // each leg's hip, xyz, and which way it heads out from it at rest, radians from +x toward +z
+    uniform vec4 crabLinks[8];  // each leg's thigh's length, the length from its knee to its tip, and their angles up from level, at rest
+    uniform vec4 crabGait;      // x: how far it goes in a stride, in sizes; y: how high a foot lifts, in sizes; z: the share of a stride a foot is down; w: the share of a trip it speeds up over, and slows down over
+    uniform vec4 crabBody;      // x: how high its middle stands, in sizes; y: how much higher it stands walking, in sizes; z: how far its shell rocks with each step, radians
+    uniform vec4 crabReach;     // x: how far off it is drawn; y: how far off it casts a shadow
+
+    // what its legs, eyes and shell need of its pose (see crabBodyGLSL)
+    float crabPhase;        // how many strides it has taken on this turn or trip, and a quarter
+    vec2 crabStride;        // how far it goes in a stride, in its own frame, in sizes
+    float crabSpin;         // how far it turns in a stride, radians
+    float crabLift;         // how high a foot lifts, in sizes
+    float crabStand;        // how high its middle stands, in sizes
+    float crabInside;       // how far it is in its shell
+    float crabRock;         // how far its shell is rocked
+
+    // four numbers from 0 to 1 for its round k, a set for each salt: an integer hash (pcg4d), so
+    // the script, which works out where the crabs near the eye are, gets the same to the bit
+    vec4 crabHash(float k, uint salt) {
+        uvec4 v = uvec4(uint(k + 16.0), floatBitsToUint(crabOwn.y), salt, 7u) * 1664525u + 1013904223u;
+        v.x += v.y * v.w;
+        v.y += v.z * v.x;
+        v.z += v.x * v.y;
+        v.w += v.y * v.z;
+        v ^= v >> 16u;
+        v.x += v.y * v.w;
+        v.y += v.z * v.x;
+        v.z += v.x * v.y;
+        v.w += v.y * v.z;
+        return vec4(v >> 8u) / 16777216.0;
+    }
+
+    // where it goes in a round, x and z; and z, 1 if it ends the round in its shell
+    vec3 crabGoal(float k) {
+        vec4 h = crabHash(k, 0u);
+        float hide = step(h.x, crabWays.w);
+        float a = h.z * 6.2831853;
+        vec2 away = vec2(cos(a), sin(a)) * (crabWays.x * sqrt(h.y));
+        return vec3(crabHome.xy + away, hide);
+    }
+
+    // which way it faces on a trip, head first along it, as a turn about y
+    float crabFacing(vec2 from, vec2 to) {
+        vec2 d = to - from;
+        if (dot(d, d) < 1e-6) {
+            return crabHome.z;
+        }
+        return atan(-d.x, -d.y);
+    }
+
+    // how far along a move it is, 0 to 1, at a share u of the move's time, speeding up over a share
+    // a of it and slowing down over the same at the end; and how fast it goes, a share of its most
+    float crabAlong(float u, float a, out float pace) {
+        u = clamp(u, 0.0, 1.0);
+        float top = 1.0 / (1.0 - a);
+        pace = min(min(u, 1.0 - u) / a, 1.0);
+        if (u < a) return 0.5 * top * u * u / a;
+        if (u > 1.0 - a) return 1.0 - 0.5 * top * (1.0 - u) * (1.0 - u) / a;
+        return top * (u - 0.5 * a);
+    }
+
+    // the sand's height at a point, as the terrain's mesh has it (see heightAt), and its slope
+    float crabGround(vec2 xz, out vec3 normal) {
+        float n = float(textureSize(islandHeightMap, 0).x);
+        float spacing = 1.0 / (islandHeightParams.z * n);
+        vec2 g = (xz - islandHeightParams.xy) / spacing - 0.5;
+        vec2 i = floor(g);
+        vec2 f = g - i;
+        ivec2 c = ivec2(i);
+        float h00 = texelFetch(islandHeightMap, c, 0).r;
+        float h10 = texelFetch(islandHeightMap, c + ivec2(1, 0), 0).r;
+        float h01 = texelFetch(islandHeightMap, c + ivec2(0, 1), 0).r;
+        float h11 = texelFetch(islandHeightMap, c + ivec2(1, 1), 0).r;
+        vec2 slope = f.x > f.y ? vec2(h10 - h00, h11 - h10) : vec2(h11 - h01, h01 - h00);
+        normal = normalize(vec3(-slope.x, spacing, -slope.y));
+        return h00 + slope.x * f.x + slope.y * f.y;
+    }
+
+    mat4 getModelMatrix() {
+        // a crab whose every place is out of reach, or in the shadow pass, out of reach of its
+        // shadow, is not worked out at all
+        #ifdef SHADOW_PASS
+            float reach = crabReach.y;
+        #else
+            float reach = crabReach.x;
+        #endif
+        if (distance(crabHome.xy, islandEye.xz) > reach + crabWays.x) {
+            return mat4(0.0);
+        }
+        float s = crabOwn.x;
+        // its clock, which stands still from when it takes fright, and draws back into its shell,
+        // until it is walking again, a while after the eye has gone off (see NoonCrabs)
+        float now = islandWater.y;
+        float t = now + crabHome.w;
+        float fright = 0.0;
+        if (crabPlace.x >= 0.0) {
+            t -= clamp(now - crabPlace.x, 0.0, crabPlace.y - crabPlace.x);
+            fright = smoothstep(0.0, 0.25, now - crabPlace.x) * (1.0 - smoothstep(-0.9, -0.1, now - crabPlace.y));
+        }
+        float period = crabWays.y;
+        float k = floor(t / period);
+        float tau = t - k * period;
+        vec3 before = crabGoal(k - 2.0);
+        vec3 from = crabGoal(k - 1.0);
+        vec3 to = crabGoal(k);
+        vec4 h = crabHash(k, 1u);
+
+        // Which way it faces: as it went last round, then as it goes this one
+        float facing1 = crabFacing(from.xy, to.xy);
+        float facing0 = crabFacing(before.xy, from.xy);
+        float turn = mod(facing1 - facing0 + 3.14159265, 6.2831853) - 3.14159265;
+
+        // When: it stands, turns, then goes, in time to stand a little at the end
+        float span = distance(from.xy, to.xy);
+        float turning = abs(turn) < 0.02 ? 0.0 : max(abs(turn) / crabOwn.w, 0.12);
+        float trip = max(span / crabWays.z, 0.15);
+        float start = period * mix(crabPlace.z, crabPlace.w, h.x);
+        start = clamp(start, turning + 0.3, max(period - trip - 0.6, turning + 0.3));
+        trip = min(trip, period - start - 0.4);
+
+        // Its legs: a whole number of strides to the turn, and to the trip
+        float strides;
+        float pace;
+        float along = 0.0;
+        float facing = facing0;
+        if (tau < start) {
+            float u = clamp((tau - start + turning) / max(turning, 1e-3), 0.0, 1.0);
+            float turned = smoothstep(0.0, 1.0, u);
+            facing += turn * turned;
+            pace = 4.0 * u * (1.0 - u);
+            strides = max(floor(abs(turn) * 1.3 / crabGait.x + 0.5), 1.0);
+            crabPhase = 0.25 + strides * turned;
+            crabStride = vec2(0.0);
+            crabSpin = turn / strides;
+        } else {
+            facing = facing1;
+            along = crabAlong((tau - start) / trip, crabGait.w, pace);
+            strides = max(floor(span / (s * crabGait.x) + 0.5), 1.0);
+            crabPhase = 0.25 + strides * along;
+            // the trip in its own frame
+            vec2 d = (to.xy - from.xy) / s;
+            float c = cos(facing);
+            float n = sin(facing);
+            crabStride = vec2(d.x * c - d.y * n, d.x * n + d.y * c) / strides;
+            crabSpin = 0.0;
+        }
+        // feet lifted once it has started, and set down before it stops
+        float stepping = crabPhase - 0.25;
+        float going = smoothstep(0.0, 0.12, stepping) * smoothstep(0.0, 0.12, strides - stepping);
+        crabLift = crabGait.y * going;
+        crabStand = crabBody.x + crabBody.y * pace;
+        crabRock = crabBody.z * going * sin(6.2831853 * crabPhase);
+
+        // In its shell, a while after it stops, if it ends the round there, and out again in time
+        crabInside = 0.0;
+        if (to.z > 0.5) {
+            float e = tau - (start + trip + 0.8);
+            float left = period - (start + trip + 0.8);
+            if (left > 3.0) {
+                crabInside = smoothstep(0.0, 0.5, e) * (1.0 - smoothstep(left - 2.0, left - 0.2, e));
+            }
+        }
+        crabInside = max(crabInside, fright);
+
+        // Where it stands, tilted to the sand
+        vec2 xz = mix(from.xy, to.xy, along);
+        vec3 up;
+        float ground = crabGround(xz, up);
+        vec3 back = vec3(sin(facing), 0.0, cos(facing));
+        back = normalize(back - up * dot(back, up));
+        vec3 right = cross(up, back);
+        vec3 p = vec3(xz.x, ground, xz.y) + up * ((crabStand - 0.04 * crabInside) * s);
+        return mat4(vec4(right * s, 0.0), vec4(up * s, 0.0), vec4(back * s, 0.0), vec4(p, 1.0));
+    }
+`;
+
+/**
+ * A crab's legs, shell and feelers, posed. Each leg's foot, while down, keeps its place on the sand
+ * as the crab goes on or turns, and while lifted swings ahead and up to its next place, a group
+ * of legs half a stride behind the other; the leg reaches it with its thigh and the rest of it
+ * turned at the knee, kept up, and the whole leg turned about its hip to face it. Its shell rocks
+ * from side to side as it steps, its feelers wave, and it draws itself back into its shell.
+ */
+const crabBodyGLSL = /* glsl */ `
+    // a leg's turns, for its normals: x, its heading's turn from rest; y, its thigh's turn up from
+    // rest, or the rest of it's
+    vec2 crabBend;
+    vec2 crabOut0;
+    vec2 crabOut;
+
+    // a point in a plane, turned
+    vec2 crabTurn(vec2 p, float a) {
+        float c = cos(a);
+        float n = sin(a);
+        return vec2(p.x * c - p.y * n, p.x * n + p.y * c);
+    }
+
+    vec4 getPosition() {
+        dModelMatrix = getModelMatrix();
+        vec3 local = vertex_position.xyz;
+        float part = crabPart.x;
+        crabBend = vec2(0.0);
+        if (part == 2.0 || part == 3.0) {
+            int i = int(crabPart.y + 0.5);
+            vec4 limb = crabLimbs[i];
+            vec4 link = crabLinks[i];
+            vec3 hip = limb.xyz;
+            crabOut0 = vec2(cos(limb.w), sin(limb.w));
+            vec2 knee0 = link.x * vec2(cos(link.z), sin(link.z));
+            vec2 tip0 = knee0 + link.y * vec2(cos(link.w), sin(link.w));
+            vec3 foot = hip + vec3(crabOut0.x * tip0.x, tip0.y, crabOut0.y * tip0.x);
+            // the ground passing under it in a stride, in the crab's frame, as it goes and turns
+            vec2 ground = -crabStride - crabSpin * vec2(foot.z, -foot.x);
+            float side = i < 4 ? 0.0 : 1.0;
+            float phase = fract(crabPhase + (mod(float(i) + side, 2.0) > 0.5 ? 0.0 : 0.5));
+            float duty = crabGait.z;
+            float lift = 0.0;
+            if (phase < duty) {
+                foot.xz += ground * (phase - 0.5 * duty);
+            } else {
+                float w = (phase - duty) / (1.0 - duty);
+                foot.xz += ground * (0.5 * duty * cos(3.14159265 * w));
+                lift = crabLift * sin(3.14159265 * w);
+            }
+            foot.y = -crabStand + lift;
+            // the leg, reaching for it, its knee up
+            vec2 toward = foot.xz - hip.xz;
+            float r = length(toward);
+            float yaw = atan(toward.y, toward.x);
+            float dy = foot.y - hip.y;
+            float a = link.x;
+            float b = link.y;
+            float d = clamp(length(vec2(r, dy)), abs(a - b) + 1e-3, a + b - 1e-3);
+            float up = atan(dy, r) + acos(clamp((a * a + d * d - b * b) / (2.0 * a * d), -1.0, 1.0));
+            vec2 knee = a * vec2(cos(up), sin(up));
+            float down = atan(dy - knee.y, r - knee.x);
+            vec3 q = local - hip;
+            vec2 plane = vec2(dot(q.xz, crabOut0), q.y);
+            float aside = dot(q.xz, vec2(-crabOut0.y, crabOut0.x));
+            if (part == 2.0) {
+                crabBend.y = up - link.z;
+                plane = crabTurn(plane, crabBend.y);
+            } else {
+                crabBend.y = down - link.w;
+                plane = knee + crabTurn(plane - knee0, crabBend.y);
+            }
+            crabOut = vec2(cos(yaw), sin(yaw));
+            vec2 xz = crabOut * plane.x + vec2(-crabOut.y, crabOut.x) * aside;
+            local = hip + vec3(xz.x, plane.y, xz.y);
+        } else if (part == 4.0) {
+            local.xy = vec2(0.0, 0.09) + crabTurn(local.xy - vec2(0.0, 0.09), crabRock);
+        } else if (part == 5.0) {
+            float w = crabPart.z;
+            float t = islandWater.y * 3.1 + crabOwn.y * 7.0 + crabPart.y * 2.0;
+            local.x += 0.07 * w * w * sin(t);
+            local.y += 0.05 * w * w * sin(t * 1.37 + 1.0);
+        }
+        if (part != 4.0) {
+            // drawn back into its shell
+            vec3 deep = vec3(0.0, 0.035, 0.22);
+            local = mix(local, deep + (local - deep) * 0.3, crabInside);
+        }
+        vec4 posW = dModelMatrix * vec4(local, 1.0);
+        dPositionW = posW.xyz;
+        return matrix_viewProjection * posW;
+    }
+
+    vec3 getWorldPosition() {
+        return dPositionW;
+    }
+`;
+
+/** A crab's normals, turned with its legs and shell. */
+const crabNormalGLSL = /* glsl */ `
+    mat3 dNormalMatrix;
+
+    vec3 getNormal() {
+        dNormalMatrix = getNormalMatrix(dModelMatrix);
+        vec3 n = getLocalNormal(vertex_normal);
+        float part = crabPart.x;
+        if (part == 2.0 || part == 3.0) {
+            vec2 plane = crabTurn(vec2(dot(n.xz, crabOut0), n.y), crabBend.y);
+            float aside = dot(n.xz, vec2(-crabOut0.y, crabOut0.x));
+            vec2 xz = crabOut * plane.x + vec2(-crabOut.y, crabOut.x) * aside;
+            n = vec3(xz.x, plane.y, xz.y);
+        } else if (part == 4.0) {
+            n.xy = crabTurn(n.xy, crabRock);
+        }
+        return normalize(dNormalMatrix * n);
+    }
+`;
+
+/**
+ * Chunks for the crabs: how they go and stand, and their legs' steps, their colors (their
+ * vertices', or their other look's, as much of it as each takes), and how glossy they are. They
+ * take the light as the island's other things do, the sand's light up onto their undersides too.
+ *
+ * @returns {Record<string, string>} The chunks.
+ */
+export const crabChunks = () => ({
+    ...litChunks(/* glsl */ `
+        uniform float crabGloss;
+    `, {
+        vertexEnd: /* glsl */ `
+            #ifdef VERTEX_COLOR
+                vVertexColor = mix(vVertexColor, crabAlt, crabOwn.z);
+            #endif
+        `
+    }),
+    transformInstancingVS: crabPoseGLSL,
+    transformVS: crabBodyGLSL,
+    normalVS: crabNormalGLSL,
+    glossPS: /* glsl */ `
+        void getGlossiness() {
+            dGlossiness = crabGloss + 0.0000001;
         }
     `
 });
