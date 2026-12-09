@@ -326,7 +326,7 @@ export const JETTY = (() => {
 export const MOORING = (() => {
     const along = JETTY.length + JETTY.headDepth * 0.5 - 1.2;
     // the side of the head, offset by half the boat's beam and a fender's width
-    const side = JETTY.headWidth * 0.5 + 1.3;
+    const side = JETTY.headWidth * 0.5 + 1.32;
     const px = -JETTY.dirZ;
     const pz = JETTY.dirX;
     return {

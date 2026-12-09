@@ -15,11 +15,14 @@
  * perfectly clear.
  */
 
-import { BVH_DEPTH } from './tropical-noon-meshes.mjs';
+import { BOAT, BOAT_PLAN, BVH_DEPTH, RIG, SAILS, SAIL_PRINT, sailPoint } from './tropical-noon-meshes.mjs';
 import { BAND_SKIRT, JETTY, MIRROR_KINDS, MIRROR_PALM_PACK, MIRROR_TOP_LEVEL, MOORING, REEF_BAND, REEF_PAST_OFFSET, RIPPLE_WAVES, SHORE_OFFSET, SWASH, breakerGLSL, reefSurfGLSL, swashGLSL, wavesGLSL } from './tropical-noon-world.mjs';
 
 /** A number for GLSL: always with a decimal point. */
 const f = n => n.toFixed(4);
+
+/** How much of the sun falling on one side of the mainsail's cloth comes through to the other. */
+const SAIL_TRANSMITTANCE = 0.4;
 
 /**
  * What can hide the water from the eye, as boxes in the jetty's frame (along it, up, across it):
@@ -29,6 +32,26 @@ const f = n => n.toFixed(4);
  */
 const mooringAlong = (MOORING.x - JETTY.x) * JETTY.dirX + (MOORING.z - JETTY.z) * JETTY.dirZ;
 const mooringAcross = (MOORING.x - JETTY.x) * -JETTY.dirZ + (MOORING.z - JETTY.z) * JETTY.dirX;
+
+/**
+ * A color, given in sRGB from 0 to 255, as a linear GLSL vec3.
+ *
+ * @param {number[]} rgb - The color.
+ * @returns {string} The GLSL.
+ */
+const linearGLSL = rgb => `vec3(${rgb.map((c) => {
+    const v = c / 255;
+    return f(v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+}).join(', ')})`;
+
+/**
+ * The boat's plan at a level (see BOAT_PLAN), for islandHullPlan, in the jetty's frame: along it
+ * is the boat's -z.
+ *
+ * @param {{ middle: number, half: number, beam: number, shoulder: number, stern: number }} plan - The plan.
+ * @returns {string} The plan and its stern's share, as islandHullPlan takes them.
+ */
+const planGLSL = ({ middle, half, beam, shoulder, stern }) => `vec4(${f(-middle)}, ${f(half)}, ${f(beam)}, ${f(middle - shoulder)}), ${f(stern)}`;
 const standingGLSL = /* glsl */ `
     // Whether the straight line from p to q passes through the box from lo to hi. A box the line
     // starts inside does not count: from inside the boat, or under the jetty, it hides nothing
@@ -53,23 +76,30 @@ const standingGLSL = /* glsl */ `
         return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - radii.x;
     }
 
-    // The boat's plan, in the jetty's frame from its middle: how far a point is outside it, at
-    // a level where its half length and half beam are size. Its bow, toward the jetty's head,
-    // narrows to a point; its transom is square.
-    float islandHullPlan(vec2 b, vec2 size) {
-        return islandRoundBox(b, size, vec4(vec2(size.y * 0.95), vec2(0.3)));
+    // The boat's plan, in the jetty's frame from the boat's middle: how far a point is outside
+    // it, roughly, at a level where it reaches plan.y either side of plan.x along the jetty, is
+    // plan.z either side of its centerline at its widest, plan.w along from plan.x, and narrows
+    // from there: toward its bow, toward the jetty's head, as a parabola to a point, and toward
+    // its stern, as a parabola, to a share stern of its widest at its transom.
+    float islandHullPlan(vec2 b, vec4 plan, float stern) {
+        float x = b.x - plan.x;
+        float bow = max(x - plan.w, 0.0) / (plan.y - plan.w);
+        float aft = max(plan.w - x, 0.0) / (plan.y + plan.w);
+        float beam = plan.z * max(1.0 - bow * bow, 0.0) * (1.0 - (1.0 - stern) * aft * aft);
+        vec2 q = vec2(abs(x) - plan.y, abs(b.y) - beam);
+        return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
     }
 
-    // half the boat's length and half its beam, at its gunwale and at its waterline
-    #define HULL_GUNWALE vec2(2.6, 0.95)
-    #define HULL_WATERLINE vec2(2.35, 0.8)
+    // the boat's plan at its sheer and at its waterline (see BOAT_PLAN)
+    #define HULL_GUNWALE ${planGLSL(BOAT_PLAN.deck)}
+    #define HULL_WATERLINE ${planGLSL(BOAT_PLAN.waterline)}
 
     // Whether the straight line from p to q passes through the boat's hull, in the jetty's frame
     // from the boat's middle: through the box around it, and then inside its plan. As for a box,
     // a line that starts inside the box does not count.
     bool islandSegmentHitsHull(vec3 p, vec3 q) {
-        vec3 lo = vec3(-2.75, -9.0, -1.1);
-        vec3 hi = vec3(2.75, 1.3, 1.1);
+        vec3 lo = vec3(${f(-BOAT_PLAN.deck.half - 0.1)}, -9.0, ${f(-BOAT_PLAN.deck.beam - 0.1)});
+        vec3 hi = vec3(${f(BOAT_PLAN.deck.half + 0.1)}, ${f(BOAT.sheer[0] + BOAT.sheer[2] * BOAT.sheer[1] ** 2 + 0.15)}, ${f(BOAT_PLAN.deck.beam + 0.1)});
         if (all(greaterThan(p, lo)) && all(lessThan(p, hi))) return false;
         vec3 d = q - p;
         vec3 safe = mix(d, vec3(1e-6), step(abs(d), vec3(1e-6)));
@@ -99,6 +129,35 @@ const standingGLSL = /* glsl */ `
                islandSegmentHitsHull(p - vec3(${f(mooringAlong)}, 0.0, ${f(mooringAcross)}), q - vec3(${f(mooringAlong)}, 0.0, ${f(mooringAcross)}));
     }
 `;
+
+/**
+ * The moored boat's mast and sails as the water reflects them, in the jetty's frame from the
+ * boat's middle (along it, up, across it; the boat's bow is along it, its starboard across it):
+ * the mast, where it stands along the jetty and its top; the mainsail as a flat sheet, its tack,
+ * its head, its clew and the middle of its leech, let out to its roach; the way across it from
+ * its luff, along the boom; the jib as a flat sheet, its tack, its head and its clew; and the
+ * box round them all.
+ */
+const RIG_MIRROR = (() => {
+    const { main, jib } = SAILS;
+    const jetty = p => [-p[2], p[1], p[0]];
+    const at = (sail, x, y) => jetty(sailPoint(sail.frame, x, y));
+    const sail = [at(main, 0, 0), at(main, 0, main.height), at(main, main.span, 0), at(main, main.width(0.5), main.height * 0.5)];
+    const foresail = [at(jib, 0, 0), at(jib, 0, jib.height), at(jib, jib.span, jib.clew * jib.height)];
+    const mast = [-RIG.mast.z, RIG.mast.top];
+    const points = [...sail, ...foresail];
+    const alongs = [...points.map(p => p[0]), mast[0]];
+    const acrosses = points.map(p => p[2]);
+    return {
+        mast,
+        sail,
+        jib: foresail,
+        across: jetty(main.frame.across),
+        lo: [Math.min(...alongs) - 0.1, 0, Math.min(...acrosses) - 0.1],
+        hi: [Math.max(...alongs) + 0.1, mast[1], Math.max(...acrosses) + 0.1]
+    };
+})();
+const v3 = p => `vec3(${p.map(f).join(', ')})`;
 
 /** The jetty's piles, where buildJetty drives them: pairs along the walkway, a grid under the head. */
 const PILE_SPANS = Math.round(JETTY.length / 2.9);
@@ -232,8 +291,8 @@ const mirrorGLSL = /* glsl */ `
     // where it first comes inside the hull's plan at the gunwale.
     float islandRayHull(vec3 p, vec3 d, out vec3 n) {
         vec3 inv = 1.0 / mix(d, vec3(1e-6), step(abs(d), vec3(1e-6)));
-        vec3 t0 = (vec3(-2.65, 0.0, -1.0) - p) * inv;
-        vec3 t1 = (vec3(2.65, 0.9, 1.0) - p) * inv;
+        vec3 t0 = (vec3(${f(-BOAT_PLAN.deck.half - 0.05)}, 0.0, ${f(-BOAT_PLAN.deck.beam - 0.05)}) - p) * inv;
+        vec3 t1 = (vec3(${f(BOAT_PLAN.deck.half + 0.05)}, ${f(BOAT.sheer[0] + BOAT.sheer[2] * BOAT.sheer[1] ** 2 + 0.06)}, ${f(BOAT_PLAN.deck.beam + 0.05)}) - p) * inv;
         vec3 near = min(t0, t1);
         vec3 far = max(t0, t1);
         float enter = max(max(max(near.x, near.y), near.z), 0.0);
@@ -274,6 +333,72 @@ const mirrorGLSL = /* glsl */ `
         return t;
     }
 
+    // A ray against a triangle: how far along it the ray meets it, or -1 (Moller and Trumbore's)
+    float islandRayTriangle(vec3 p, vec3 d, vec3 a, vec3 b, vec3 c) {
+        vec3 e1 = b - a;
+        vec3 e2 = c - a;
+        vec3 q = cross(d, e2);
+        float det = dot(e1, q);
+        if (abs(det) < 1e-8) return -1.0;
+        vec3 s = (p - a) / det;
+        vec3 r = cross(s, e1);
+        float u = dot(s, q);
+        float v = dot(d, r);
+        if (u < 0.0 || v < 0.0 || u + v > 1.0) return -1.0;
+        return dot(e2, r);
+    }
+
+    // The sky's light on a surface facing n, as the engine lights its materials with it: from
+    // the ambient rectangle of the sky's environment atlas
+    vec3 islandSkyAmbient(vec3 n) {
+        vec2 uv = mapUv(toSphericalUv(normalize(n * vec3(-1.0, 1.0, 1.0))), vec4(128.0, 384.0, 64.0, 32.0) / atlasSize);
+        return decodeRGBP(texture(islandSkyAtlas, uv));
+    }
+
+    // A ray against the moored boat's mast and its sails, each a flat sheet, in the jetty's frame
+    // from the boat's middle: how far along it the ray meets them, or -1; the way what it meets
+    // faces, toward the ray; its color, the sails' cloth, or the ink of the mark printed on the
+    // mainsail, or the mast's; and how much of the sun on its far side comes through it
+    float islandRayRig(vec3 p, vec3 d, out vec3 n, out vec3 albedo, out float through) {
+        const vec3 tack = ${v3(RIG_MIRROR.sail[0])};
+        const vec3 head = ${v3(RIG_MIRROR.sail[1])};
+        const vec3 clew = ${v3(RIG_MIRROR.sail[2])};
+        const vec3 roach = ${v3(RIG_MIRROR.sail[3])};
+        float best = 1e9;
+        float lower = islandRayTriangle(p, d, tack, clew, roach);
+        float upper = islandRayTriangle(p, d, tack, roach, head);
+        float t = lower < 0.0 ? upper : (upper < 0.0 ? lower : min(lower, upper));
+        if (t >= 0.0) {
+            best = t;
+            n = normalize(cross(clew - tack, head - tack));
+            n = dot(n, d) > 0.0 ? -n : n;
+            vec3 q = p + d * t - tack;
+            vec2 m = (vec2(dot(q, ${v3(RIG_MIRROR.across)}), q.y) - vec2(${f(SAIL_PRINT.mark.x)}, ${f(SAIL_PRINT.mark.y)})) / ${f(SAIL_PRINT.mark.width)};
+            albedo = m.x >= 0.0 && m.y >= 0.0 && m.x <= 1.0 && m.y <= 1.0 ? ${linearGLSL(SAIL_PRINT.mark.ink)} : ${linearGLSL(SAILS.main.cloth)};
+            through = ${f(SAIL_TRANSMITTANCE)};
+        }
+        const vec3 jibTack = ${v3(RIG_MIRROR.jib[0])};
+        const vec3 jibHead = ${v3(RIG_MIRROR.jib[1])};
+        const vec3 jibClew = ${v3(RIG_MIRROR.jib[2])};
+        t = islandRayTriangle(p, d, jibTack, jibClew, jibHead);
+        if (t >= 0.0 && t < best) {
+            best = t;
+            n = normalize(cross(jibClew - jibTack, jibHead - jibTack));
+            n = dot(n, d) > 0.0 ? -n : n;
+            albedo = ${linearGLSL(SAILS.jib.cloth)};
+            through = ${f(SAIL_TRANSMITTANCE)};
+        }
+        vec3 side;
+        t = islandRayPile(p, d, vec2(${f(RIG_MIRROR.mast[0])}, 0.0), 0.04, ${f(RIG_MIRROR.mast[1])}, side);
+        if (t >= 0.0 && t < best) {
+            best = t;
+            n = side;
+            albedo = vec3(0.5, 0.51, 0.53);
+            through = 0.0;
+        }
+        return best < 1e9 ? best : -1.0;
+    }
+
     // The jetty's piles and deck and the moored boat, nearer along the ray than far: if the ray
     // meets one, far becomes how far, and color its color
     void islandMirrorJetty(vec3 start, vec3 dir, inout float far, inout vec3 color) {
@@ -283,10 +408,25 @@ const mirrorGLSL = /* glsl */ `
         vec3 p = vec3(dot(e, along), start.y, dot(e, across));
         vec3 d = vec3(dot(dir.xz, along), dir.y, dot(dir.xz, across));
         vec3 n;
+        // the boat's mast and sails, which stand high over the rest in the open: lit as the
+        // sails are, by the sky and by the sun on the side the ray meets, and through the cloth
+        // from the other
+        vec3 rig = p - vec3(${f(mooringAlong)}, 0.0, ${f(mooringAcross)});
+        if (islandRayBox(rig, d, ${v3(RIG_MIRROR.lo)}, ${v3(RIG_MIRROR.hi)}, n) >= 0.0) {
+            vec3 rigAlbedo;
+            float through;
+            float t = islandRayRig(rig, d, n, rigAlbedo, through);
+            if (t >= 0.0 && t < far) {
+                far = t;
+                vec3 world = vec3(along.x * n.x + across.x * n.z, n.y, along.y * n.x + across.y * n.z);
+                float sun = dot(world, islandSunDirection);
+                color = rigAlbedo * (islandSkyAmbient(world) + islandSunColor * (max(sun, 0.0) + max(-sun, 0.0) * through));
+            }
+        }
         // all of it, in one box first
         float near = islandRayBox(p, d,
-            vec3(-4.5, -0.5, ${f(Math.min(-JETTY.headWidth * 0.5, mooringAcross - 1.2) - 0.3)}),
-            vec3(${f(Math.max(JETTY.length + JETTY.headDepth, mooringAlong + 3.0) + 0.3)}, ${f(JETTY.deck + 0.8)}, ${f(Math.max(JETTY.headWidth * 0.5, mooringAcross + 1.2) + 0.3)}), n);
+            vec3(-4.5, -0.5, ${f(Math.min(-JETTY.headWidth * 0.5, mooringAcross - BOAT_PLAN.deck.beam) - 0.3)}),
+            vec3(${f(Math.max(JETTY.length + JETTY.headDepth, mooringAlong + BOAT_PLAN.deck.half) + 0.3)}, ${f(JETTY.deck + 0.8)}, ${f(Math.max(JETTY.headWidth * 0.5, mooringAcross + BOAT_PLAN.deck.beam) + 0.3)}), n);
         if (near < 0.0 || near > far) return;
 
         float best = far;
@@ -299,12 +439,14 @@ const mirrorGLSL = /* glsl */ `
         if (t >= 0.0 && t < best) { best = t; normal = hitN; albedo = vec3(0.24, 0.2, 0.15); }
         t = islandRayBox(p, d, vec3(${f(JETTY.length - 0.2)}, ${f(JETTY.deck - 0.23)}, ${f(-JETTY.headWidth * 0.5 - 0.3)}), vec3(${f(JETTY.length + JETTY.headDepth + 0.3)}, ${f(JETTY.deck)}, ${f(JETTY.headWidth * 0.5 + 0.3)}), hitN);
         if (t >= 0.0 && t < best) { best = t; normal = hitN; albedo = vec3(0.24, 0.2, 0.15); }
-        // the boat's hull, white, under its dark rub rail
+        // the boat's hull, white, under the navy stripe and the dark rub rail along its sheer
         t = islandRayHull(p - vec3(${f(mooringAlong)}, 0.0, ${f(mooringAcross)}), d, hitN);
         if (t >= 0.0 && t < best) {
             best = t;
             normal = hitN;
-            albedo = p.y + d.y * t > 0.78 ? vec3(0.05) : vec3(0.62, 0.62, 0.6);
+            float share = 0.5 - (p.x + d.x * t - ${f(mooringAlong)}) * ${f(1 / BOAT.length)} - ${f(BOAT.sheer[1])};
+            float sheer = ${f(BOAT.sheer[0])} + ${f(BOAT.sheer[2])} * share * share;
+            albedo = p.y + d.y * t > sheer - 0.13 ? vec3(0.03, 0.045, 0.08) : vec3(0.62, 0.62, 0.6);
         }
         // the walkway's piles, in two rows: the ones nearest where the ray crosses each row
         for (int row = 0; row < 2; row++) {
@@ -1985,8 +2127,9 @@ export const RING_SOURCES = (() => {
             sources.push(world(a, c));
         }
     }
-    for (const a of [-2.35, 0, 2.35]) {
-        sources.push(world(mooringAlong + a, mooringAcross));
+    const { middle, half } = BOAT_PLAN.waterline;
+    for (const a of [-half, 0, half]) {
+        sources.push(world(mooringAlong - middle + a, mooringAcross));
     }
     return sources;
 })();
@@ -2067,8 +2210,8 @@ const ringsGLSL = /* glsl */ `
         vec2 keep = 1.0 - smoothstep(vec2(0.12), vec2(0.3), footprint * vec2(${f(1 / RING_SHORT.length)}, ${f(1 / RING_LONG.length)}));
         vec2 e = xz - vec2(${f(JETTY.x)}, ${f(JETTY.z)});
         vec2 p = vec2(dot(e, RING_ALONG), dot(e, RING_ACROSS));
-        if (keep.y <= 0.0 || p.x < ${f(-RING_REACH)} || p.x > ${f(Math.max(JETTY.length + JETTY.headDepth, mooringAlong + 2.5) + RING_REACH)} ||
-            abs(p.y) > ${f(Math.max(JETTY.headWidth * 0.5, Math.abs(mooringAcross) + 0.8) + RING_REACH)}) {
+        if (keep.y <= 0.0 || p.x < ${f(-RING_REACH)} || p.x > ${f(Math.max(JETTY.length + JETTY.headDepth, mooringAlong - BOAT_PLAN.waterline.middle + BOAT_PLAN.waterline.half) + RING_REACH)} ||
+            abs(p.y) > ${f(Math.max(JETTY.headWidth * 0.5, Math.abs(mooringAcross) + BOAT_PLAN.waterline.beam) + RING_REACH)}) {
             return vec2(0.0);
         }
         vec2 slope = vec2(0.0);
@@ -2099,7 +2242,7 @@ const ringsGLSL = /* glsl */ `
         float r = islandHullPlan(b, HULL_WATERLINE);
         if (r > 0.0 && r < ${f(RING_REACH)}) {
             vec2 g = normalize(vec2(islandHullPlan(b + vec2(0.01, 0.0), HULL_WATERLINE) - r, islandHullPlan(b + vec2(0.0, 0.01), HULL_WATERLINE) - r));
-            float t = clamp((b.x - g.x * r) * ${f(1 / 2.35)}, -1.0, 1.0);
+            float t = clamp((b.x - g.x * r + ${f(BOAT_PLAN.waterline.middle)}) * ${f(1 / BOAT_PLAN.waterline.half)}, -1.0, 1.0);
             int row = t < 0.0 ? ${HULL_ROW} : ${HULL_ROW + 1};
             float then = time - r * ${f(1 / RING_GROUP)};
             vec4 flow = mix(islandRingFlow(row, then), islandRingFlow(row + 1, then), t < 0.0 ? t + 1.0 : t);
@@ -3695,19 +3838,20 @@ export const crabChunks = () => ({
 // ---------------------------------------------------------------------------------------------
 
 /**
- * Chunks for the boat's hull, outside: its paint, in the hull's own frame (x to starboard, y up
- * from the waterline, z aft), so its stripes stay crisp however coarse the mesh, and the wear of
- * a working skiff on it. Red bottom paint under a dark boot stripe at the waterline, white
- * topsides, a teal stripe under the gunwale; along the waterline, a stain of weed and scum,
- * olive and brown, thickest at the water and fading upward over 8 to 18 cm, its top edge ragged;
- * under the water, the bottom paint slimed over in patches; up the topsides, faint runs of grime
- * down from the rail. The stained paint is duller.
+ * Chunks for the boat's hull, outside, with its keel and its rudder's blade: its paint, in the
+ * hull's own frame (x to starboard, y up from the waterline, z aft), so its stripes stay crisp
+ * however coarse the mesh, and the wear of a boat kept in the water on it. Red bottom paint under
+ * a dark boot stripe at the waterline, white topsides, a navy stripe just under the sheer; along
+ * the waterline, a stain of weed and scum, olive and brown, thickest at the water and fading
+ * upward over 8 to 18 cm, its top edge ragged; under the water, the bottom paint slimed over in
+ * patches. The stained paint is duller.
  *
- * @param {{ length: number, draft: number, sheer: number[] }} boat - The hull's length, its
- * draft, and its gunwale's height above the keel at the bow and at the stern.
+ * @param {{ length: number, sheer: number[] }} boat - The hull's length, and its sheer (see BOAT):
+ * the height above the waterline where it is lowest, how far aft that is, and how fast it rises
+ * from there.
  * @returns {Record<string, string>} The chunks.
  */
-export const hullChunks = ({ length, draft, sheer }) => ({
+export const hullChunks = ({ length, sheer }) => ({
     ...litChunks(/* glsl */ `
         uniform sampler2D islandNoiseMap;
         varying vec3 vHullPosition;
@@ -3738,11 +3882,11 @@ export const hullChunks = ({ length, draft, sheer }) => ({
             vec3 n = normalize(vHullNormal);
             float w = max(fwidth(p.y) * 0.75, 0.0005);
             float t = clamp(p.z / ${length.toFixed(3)} + 0.5, 0.0, 1.0);
-            float gunwale = mix(${sheer[0].toFixed(3)}, ${sheer[1].toFixed(3)}, t) - ${draft.toFixed(3)};
+            float gunwale = ${f(sheer[0])} + ${f(sheer[2])} * (t - ${f(sheer[1])}) * (t - ${f(sheer[1])});
 
             // the paint (linear colors)
             vec3 color = vec3(0.718, 0.736, 0.7);
-            color = mix(color, vec3(0.0, 0.087, 0.133), hullBand(p.y, gunwale - 0.14, gunwale - 0.06, w));
+            color = mix(color, vec3(0.0, 0.087, 0.133), hullBand(p.y, gunwale - 0.13, gunwale - 0.07, w) * step(p.z, ${f(length * 0.5 + 0.02)}));
             color = mix(color, vec3(0.0005, 0.0014, 0.0063), hullBand(p.y, 0.02, 0.07, w));
             color = mix(color, vec3(0.148, 0.003, 0.002), 1.0 - smoothstep(0.02 - w, 0.02 + w, p.y));
 
@@ -3758,7 +3902,6 @@ export const hullChunks = ({ length, draft, sheer }) => ({
             // the bottom, slimed over in patches
             float slime = smoothstep(-0.03, -0.12, p.y) * smoothstep(0.35, 0.65, broad.b * 0.7 + fine.r * 0.3);
             color = mix(color, vec3(0.05, 0.055, 0.025), slime * 0.6);
-
 
             hullColor = color;
             hullStain = max(stain, slime);
@@ -3793,3 +3936,82 @@ export const hullChunks = ({ length, draft, sheer }) => ({
         }
     `
 });
+
+// ---------------------------------------------------------------------------------------------
+// The boat's sails
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Chunks for the boat's sails: sailcloth, its diffuse map (see paintSail), the mainsail's printed
+ * on both sides with the PlayCanvas mark, the brand's square with its two chevrons left as the
+ * bare cloth, and below it the PlayCanvas name, each in its ink (see SAIL_PRINT). Each print is
+ * laid out across the cloth by a rectangle of its texture coordinates, sailMarkRect and
+ * sailWordRect, set on each sail's material (see sailPrintUv; off the cloth, for a sail with
+ * none), and drawn from a map of how much of each texel its ink covers (see paintSailMark and
+ * paintSailWord), its edges a pixel soft. A print reads true from its own side: seen from behind,
+ * on the cloth's back faces, it is mirrored across its rectangle. The cloth lets through a share
+ * of the sun that falls on it from the far side, colored as the cloth is, and the print on that
+ * side, which stops a quarter of it, shows through the bare cloth against the light, mirrored
+ * (behind a print on the near side, only as an even shade); through cloth this thin, the sun is
+ * never in its own shade.
+ */
+export const sailChunks = {
+    ...litChunks(/* glsl */ `
+        uniform sampler2D sailMarkMap;
+        uniform sampler2D sailWordMap;
+        uniform vec4 sailMarkRect;
+        uniform vec4 sailWordRect;
+        uniform vec3 islandSunColor;
+
+        #ifdef FORWARD_PASS
+        // how the print on the far side colors the light through the cloth
+        vec3 sailThrough;
+
+        // How much of the cloth at uv a print within rect covers, mirrored across it from behind
+        float sailPrint(sampler2D map, vec2 uv, vec4 rect, bool mirrored) {
+            vec2 q = (uv - rect.xy) / rect.zw;
+            q.x = mirrored ? 1.0 - q.x : q.x;
+            vec2 w = fwidth(q) * 0.5 + 1e-5;
+            vec2 inside = smoothstep(-w, w, q) * smoothstep(-w, w, 1.0 - q);
+            return texture(map, q).r * inside.x * inside.y;
+        }
+        #endif
+    `, { bends: false }),
+    diffusePS: /* glsl */ `
+        void getAlbedo() {
+            vec2 uv = {STD_DIFFUSE_TEXTURE_UV};
+            vec3 cloth = texture2DBias({STD_DIFFUSE_TEXTURE_NAME}, uv, {STD_TEXTURE_BIAS}).rgb;
+            #ifdef FORWARD_PASS
+                vec4 markRect = sailMarkRect;
+                vec4 wordRect = sailWordRect;
+                // the inks (linear; see SAIL_PRINT)
+                const vec3 markInk = ${linearGLSL(SAIL_PRINT.mark.ink)};
+                const vec3 wordInk = ${linearGLSL(SAIL_PRINT.word.ink)};
+                bool behind = !gl_FrontFacing;
+                float markNear = sailPrint(sailMarkMap, uv, markRect, behind);
+                float wordNear = sailPrint(sailWordMap, uv, wordRect, behind);
+                float markFar = sailPrint(sailMarkMap, uv, markRect, !behind);
+                float wordFar = sailPrint(sailWordMap, uv, wordRect, !behind);
+                dAlbedo = mix(mix(cloth, markInk, markNear), wordInk, wordNear);
+                // (the layer of ink stops a quarter of the light that would come through; behind
+                // the print on this side, whose ink scatters the light, the print on the far side
+                // shows only as an even shade)
+                float farStop = mix(1.0, 0.75, markFar) * mix(1.0, 0.75, wordFar);
+                sailThrough = vec3(mix(farStop, 0.75, max(markNear, wordNear)));
+            #else
+                dAlbedo = cloth;
+            #endif
+        }
+    `,
+    emissivePS: /* glsl */ `
+        void getEmission() {
+            #ifdef FORWARD_PASS
+                vec3 light = islandGroundBounce(vPositionW, dNormalW);
+                light += islandSunColor * max(-dot(dNormalW, islandSunDirection), 0.0) * ${f(SAIL_TRANSMITTANCE)} * sailThrough;
+                dEmission = dAlbedo * light;
+            #else
+                dEmission = vec3(0.0);
+            #endif
+        }
+    `
+};
