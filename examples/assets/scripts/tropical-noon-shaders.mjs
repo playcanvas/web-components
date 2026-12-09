@@ -2808,6 +2808,296 @@ export const fishChunks = () => ({
 
 
 // ---------------------------------------------------------------------------------------------
+// The birds
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Where a bird flies, and how it lies, worked out from its few numbers and the time. A bird keeps
+ * to its haunt, whose middle roams a loop of its own: a bird that soars circles about it, others
+ * fly the loop itself, a flock's birds each in its place about its lead and a little behind. It
+ * rises and falls slowly, keeps clear of the ground, the jungle's crowns and the sea, and veers
+ * aside from the eye. It faces the way it flies, nose a little up, and banks so that its wings
+ * lift it the way it is turning, as a bird's do. It flaps in bouts, more as it climbs and less as
+ * it glides down, beat after beat at its own pace, its body rising a little at each downstroke.
+ */
+const birdPoseGLSL = /* glsl */ `
+    attribute vec4 birdHaunt;   // xy: the middle of its haunt, x and z; z: how high it flies, above the sea; w: its own clock
+    attribute vec4 birdWays;    // x: how fast it flies, m/s; y: how wide the circles it soars in are, negative to circle clockwise, 0 for none; z: how far its haunt's middle roams; w: how far it rises and falls
+    attribute vec4 birdPlace;   // xyz: its place in its flock, across, up and along its way; w: how far behind the flock's lead it follows, in seconds
+    attribute vec4 birdOwn;     // x: its span; y: its own phase; z: 1 for a female frigatebird; w: how fast its haunt's middle roams, m/s
+    attribute vec4 birdPart;    // the vertex's part (see buildBird)
+    uniform vec4 birdFlap;      // x: its wingbeats a second; y: how far its arms beat, radians either way; z: about what angle; w: the share of a beat that is the downstroke
+    uniform vec4 birdStroke;    // x: how far behind its arms its hands beat, in beats; y: how far its hands beat, radians either way; z: how far its hands sweep back on the upstroke; w: the share of the time it flaps
+    uniform vec4 birdGlide;     // gliding: x: its arms' angle up, radians; y: its hands', from its arms; z: its arms' sweep back; w: its hands'
+    uniform vec4 birdFrame;     // x: how far out its shoulders are, a share of its span; y: its wrists; z: how high its shoulders are; w: how much its tail spreads in a turn, a second per radian
+    uniform vec4 birdTail;      // x: how far its tail is spread flying straight, a share of its spread at rest; y: the most; z: how far its streamers wave; w: how far they sag
+    uniform vec4 birdReach;     // x: how far off it is drawn; y: how far off it casts a shadow; z: how far it keeps above the ground, the crowns and the sea
+    uniform sampler2D islandCanopyMap;
+    uniform vec4 islandCanopyParams;
+
+    // how near the eye a bird comes before it veers aside
+    const float birdKeep = 6.0;
+
+    // what its wings and tail need of its pose (see getPosition)
+    float birdBeat;
+    float birdFlapping;
+    float birdTurn;
+
+    vec2 birdLead(float t) {
+        float u = t * birdOwn.w / max(birdWays.z, 1.0) + birdHaunt.w;
+        vec2 loop = vec2(sin(u) + 0.35 * sin(2.3 * u + 1.7), cos(0.83 * u) + 0.35 * cos(1.9 * u + 0.4));
+        return birdHaunt.xy + loop * (birdWays.z * 0.74);
+    }
+
+    float birdSoftMax(float a, float b, float k) {
+        float h = clamp(0.5 + 0.5 * (a - b) / k, 0.0, 1.0);
+        return mix(b, a, h) + k * h * (1.0 - h);
+    }
+
+    vec3 birdPoint(float t) {
+        float behind = t - birdPlace.w;
+        vec2 lead = birdLead(behind);
+        vec2 ahead = normalize(lead - birdLead(behind - 0.5) + vec2(1e-5, 0.0));
+        vec2 xz = lead + vec2(-ahead.y, ahead.x) * birdPlace.x + ahead * birdPlace.z;
+        float r = birdWays.y;
+        if (r != 0.0) {
+            float a = behind * birdWays.x / r + birdHaunt.w * 2.7;
+            xz += vec2(cos(a), sin(a)) * r;
+        }
+        float y = birdHaunt.z + birdPlace.y + birdWays.w * sin(0.19 * behind + birdHaunt.w * 1.3);
+        float ground = max(textureLod(islandHeightMap, (xz - islandHeightParams.xy) * islandHeightParams.z, 0.0).r, islandWater.x);
+        float crowns = textureLod(islandCanopyMap, (xz - islandCanopyParams.xy) * islandCanopyParams.z, 0.0).g * 31.875;
+        y = birdSoftMax(y, ground + crowns + birdReach.z, 3.0);
+        vec3 p = vec3(xz.x, y, xz.y);
+        // aside from the eye: pushed out from it, by its whole distance close by and by nothing
+        // a few meters off
+        vec3 away = p - islandEye;
+        float d = length(away);
+        return p + away * (birdKeep * exp(-(d * d) / (birdKeep * birdKeep)) / max(d, 1e-3));
+    }
+
+    // where in its beat a wing is: 1 at the top, -1 at the bottom; the downstroke takes birdFlap.w
+    // of the beat and the upstroke the rest
+    float birdStrokeAt(float beat) {
+        float b = fract(beat);
+        float s = b < birdFlap.w ? b / birdFlap.w : 1.0 + (b - birdFlap.w) / (1.0 - birdFlap.w);
+        return cos(3.14159265 * s);
+    }
+
+    // 0 through the downstroke; on the upstroke, rising to 1 halfway and falling back
+    float birdUpstroke(float beat) {
+        float b = fract(beat);
+        return b < birdFlap.w ? 0.0 : sin(3.14159265 * (b - birdFlap.w) / (1.0 - birdFlap.w));
+    }
+
+    mat4 getModelMatrix() {
+        // a bird whose whole haunt is out of reach, or in the shadow pass, out of reach of its
+        // shadow, is not worked out at all
+        #ifdef SHADOW_PASS
+            float reach = birdReach.y;
+        #else
+            float reach = birdReach.x;
+        #endif
+        float roams = birdWays.z + abs(birdWays.y) + length(birdPlace.xz) + 10.0;
+        if (distance(birdHaunt.xy, islandEye.xz) > reach + roams) {
+            return mat4(0.0);
+        }
+        float t = islandWater.y;
+        const float h = 0.12;
+        vec3 p = birdPoint(t);
+        vec3 p1 = birdPoint(t - h);
+        vec3 p2 = birdPoint(t - 2.0 * h);
+        vec3 v = (p - p1) / h;
+        vec3 v1 = (p1 - p2) / h;
+        float level = length(v.xz) + 1e-4;
+        vec3 forward = normalize(vec3(v.x + 1e-4, clamp(v.y, -0.5 * level, 0.5 * level), v.z));
+        // banked so that its wings lift it the way it turns and hold it up: along what it speeds
+        // up by, less gravity, across its way; no steeper than 55 degrees
+        vec3 lift = (v - v1) / h + vec3(0.0, 9.8, 0.0);
+        lift -= forward * dot(lift, forward);
+        vec3 side = normalize(cross(forward, vec3(0.0, 1.0, 0.0)));
+        vec3 above = cross(side, forward);
+        float bank = clamp(atan(dot(lift, side), max(dot(lift, above), 1e-3)), -0.96, 0.96);
+        vec3 up = above * cos(bank) + side * sin(bank);
+        // how fast its heading swings, to its right positive
+        vec2 was = normalize(v1.xz + 1e-5);
+        vec2 now = normalize(v.xz + 1e-5);
+        birdTurn = (was.x * now.y - was.y * now.x) / h;
+        // it flaps in bouts, more as it climbs
+        float own = birdOwn.y;
+        float urge = 0.6 * sin(t * 0.29 + own * 5.0) + 0.4 * sin(t * 0.71 + own * 11.0) + 0.15 * v.y;
+        float threshold = cos(3.14159265 * birdStroke.w);
+        birdFlapping = birdStroke.w > 0.99 ? 1.0 : smoothstep(threshold - 0.2, threshold + 0.2, urge);
+        birdBeat = t * birdFlap.x * (0.92 + 0.16 * fract(own * 0.37)) + own;
+        // nose a little up, as its wings meet the air
+        const float pitch = 0.06;
+        vec3 back = -(forward * cos(pitch) + up * sin(pitch));
+        up = up * cos(pitch) - forward * sin(pitch);
+        vec3 right = cross(up, back);
+        // its body rising as its wings beat down and sinking as they rise
+        float s = birdOwn.x;
+        p -= up * (s * 0.012 * birdFlapping * birdStrokeAt(birdBeat - 0.1));
+        return mat4(vec4(right * s, 0.0), vec4(up * s, 0.0), vec4(back * s, 0.0), vec4(p, 1.0));
+    }
+`;
+
+/**
+ * A bird's wings, beating or held out to glide, and its tail and streamers. Each wing turns at the
+ * shoulder, up and down and swept back, and its hand turns again at the wrist, beating a little
+ * behind the arm and further, so the stroke runs out along the wing; on the upstroke the hand
+ * sweeps back, folding the wing. Gliding, the wings hold the bird's own shape, a frigatebird's
+ * crooked back at the wrist. The tail spreads as the bird turns, and streamers trail and wave.
+ */
+const birdBodyGLSL = /* glsl */ `
+    // the wing's turns at the shoulder and the wrist, for its normals (see birdNormalGLSL): x, the
+    // arm's up; y, its sweep back; z, the hand's up from the arm; w, its sweep back
+    vec4 birdBend;
+    float birdHandShare;
+    float birdSide;
+
+    vec3 birdTurnArm(vec3 r) {
+        float c = cos(birdBend.x);
+        float s = sin(birdBend.x);
+        r = vec3(r.x * c - r.y * s, r.x * s + r.y * c, r.z);
+        c = cos(birdBend.y);
+        s = sin(birdBend.y);
+        return vec3(r.x * c - r.z * s, r.y, r.x * s + r.z * c);
+    }
+
+    vec3 birdTurnHand(vec3 r) {
+        float c = cos(birdBend.z);
+        float s = sin(birdBend.z);
+        r = vec3(r.x * c - r.y * s, r.x * s + r.y * c, r.z);
+        c = cos(birdBend.w);
+        s = sin(birdBend.w);
+        return vec3(r.x * c - r.z * s, r.y, r.x * s + r.z * c);
+    }
+
+    vec4 getPosition() {
+        dModelMatrix = getModelMatrix();
+        vec3 local = vertex_position.xyz;
+        float part = birdPart.x;
+        float along = birdPart.y;
+        birdSide = local.x < 0.0 ? -1.0 : 1.0;
+        birdHandShare = 0.0;
+        birdBend = vec4(0.0);
+        if (part == 1.0) {
+            float stroke = birdStrokeAt(birdBeat);
+            float upstroke = birdUpstroke(birdBeat);
+            float armUp = birdFlap.z + birdFlap.y * stroke;
+            float handUp = birdFlap.z + birdStroke.y * birdStrokeAt(birdBeat - birdStroke.x) - armUp;
+            float trim = 0.025 * sin(islandWater.y * 1.3 + birdOwn.y * 9.0);
+            birdBend = mix(birdGlide + vec4(trim, 0.0, -trim, 0.0),
+                           vec4(armUp, birdGlide.z * 0.5 + 0.3 * birdStroke.z * upstroke, handUp, birdGlide.w * 0.5 + birdStroke.z * upstroke),
+                           birdFlapping);
+            vec3 q = vec3(abs(local.x), local.y, local.z);
+            vec3 shoulder = vec3(birdFrame.x, birdFrame.z, 0.0);
+            vec3 wrist = vec3(birdFrame.y, birdFrame.z, 0.0);
+            birdHandShare = smoothstep(birdFrame.y - 0.03, birdFrame.y + 0.03, q.x);
+            q = mix(q, wrist + birdTurnHand(q - wrist), birdHandShare);
+            q = shoulder + birdTurnArm(q - shoulder);
+            local = vec3(birdSide * q.x, q.y, q.z);
+        } else if (part == 2.0) {
+            float spread = clamp(birdTail.x + birdFrame.w * abs(birdTurn), birdTail.x, birdTail.y);
+            local.x *= mix(1.0, spread, along);
+        } else if (part == 3.0) {
+            float s2 = along * along;
+            local.x += birdTail.z * s2 * sin(islandWater.y * 5.0 - along * 5.0 + birdOwn.y * 6.28);
+            local.y += birdTail.z * 0.6 * s2 * sin(birdBeat * 6.2832 - along * 4.0) * birdFlapping - birdTail.w * s2;
+        }
+        vec4 posW = dModelMatrix * vec4(local, 1.0);
+        dPositionW = posW.xyz;
+        return matrix_viewProjection * posW;
+    }
+
+    vec3 getWorldPosition() {
+        return dPositionW;
+    }
+`;
+
+/** A bird's normals, turned with its wings. */
+const birdNormalGLSL = /* glsl */ `
+    mat3 dNormalMatrix;
+
+    vec3 getNormal() {
+        dNormalMatrix = getNormalMatrix(dModelMatrix);
+        vec3 n = getLocalNormal(vertex_normal);
+        if (birdPart.x == 1.0) {
+            n.x *= birdSide;
+            n = normalize(mix(n, birdTurnHand(n), birdHandShare));
+            n = birdTurnArm(n);
+            n.x *= birdSide;
+        }
+        return normalize(dNormalMatrix * n);
+    }
+`;
+
+/**
+ * Chunks for the birds: their flight and pose, their wings' beat, their colors (their vertices',
+ * and a frigatebird's red throat or white breast), and the light on them: the sun's and the sky's,
+ * the light the ground or the sea below sends up onto their undersides, the beach's white, the
+ * shallows' turquoise or the deep's navy, and the sunlight through their wings and tails, from
+ * behind, as feathers let it through, white through a tern's and copper through a frigatebird's.
+ *
+ * @returns {Record<string, string>} The chunks.
+ */
+export const birdChunks = () => ({
+    ...litChunks(/* glsl */ `
+        uniform vec3 islandSunColor;
+        uniform vec3 birdThroat;
+        uniform vec3 birdBreast;
+        uniform vec4 birdLook;      // xyz: how much of the sun's light passes through its wings and tail, by color; w: how glossy it is
+        uniform float birdShade;    // how bright its wings' own color is: where they are darker, less light passes
+        varying vec4 vBird;
+    `, {
+        bends: false,
+        vertexDeclarations: /* glsl */ `
+            varying vec4 vBird;
+        `,
+        vertexEnd: /* glsl */ `
+            vBird = vec4(birdPart.xzw, birdOwn.z);
+        `
+    }),
+    transformInstancingVS: birdPoseGLSL,
+    transformVS: birdBodyGLSL,
+    normalVS: birdNormalGLSL,
+    diffusePS: /* glsl */ `
+        void getAlbedo() {
+            vec3 c = vVertexColor.rgb;
+            float female = vBird.w;
+            c = mix(c, birdThroat, (1.0 - female) * smoothstep(0.35, 0.65, vBird.y));
+            c = mix(c, birdBreast, female * smoothstep(0.35, 0.65, vBird.z));
+            dAlbedo = c;
+        }
+    `,
+    glossPS: /* glsl */ `
+        void getGlossiness() {
+            dGlossiness = birdLook.w + 0.0000001;
+        }
+    `,
+    emissivePS: /* glsl */ `
+        void getEmission() {
+            #ifdef FORWARD_PASS
+                float depth = islandWater.x - texture(islandHeightMap, (vPositionW.xz - islandHeightParams.xy) * islandHeightParams.z).r;
+                float cover = texture(islandCanopyMap, (vPositionW.xz - islandCanopyParams.xy) * islandCanopyParams.z).r;
+                vec3 sea = mix(vec3(0.14, 0.3, 0.33), vec3(0.03, 0.07, 0.11), smoothstep(0.8, 12.0, depth));
+                vec3 land = mix(vec3(1.0), vec3(0.15, 0.22, 0.08), cover);
+                vec3 below = islandBounce * mix(land, sea, smoothstep(-0.3, 0.3, depth)) * (0.5 - 0.5 * dNormalW.y);
+                float shade = clamp(dot(dAlbedo, vec3(1.0 / 3.0)) / birdShade, 0.0, 1.0);
+                vec3 through = islandSunColor * birdLook.xyz * (shade * step(0.5, vBird.x) * max(dot(dNormalW, -islandSunDirection), 0.0));
+                dEmission = dAlbedo * below + through;
+                #ifdef STD_AO
+                    dEmission *= dAo;
+                #endif
+            #else
+                dEmission = vec3(0.0);
+            #endif
+        }
+    `
+});
+
+
+// ---------------------------------------------------------------------------------------------
 // The boat's hull
 // ---------------------------------------------------------------------------------------------
 

@@ -18,6 +18,7 @@ import {
     Quat,
     RenderPassShaderQuad,
     RenderTarget,
+    SEMANTIC_ATTR10,
     SEMANTIC_ATTR11,
     SEMANTIC_ATTR12,
     SEMANTIC_ATTR13,
@@ -45,6 +46,7 @@ import {
     Geo,
     PALM_SHAPES,
     bakeOcclusion,
+    buildBird,
     buildBoat,
     buildCoconut,
     buildCorals,
@@ -72,6 +74,7 @@ import {
 } from './tropical-noon-meshes.mjs';
 import {
     barkChunks,
+    birdChunks,
     RING_SAMPLES,
     RING_SOURCES,
     RING_STEP,
@@ -169,9 +172,11 @@ const linear = (() => {
  *
  * @param {import('playcanvas').GraphicsDevice} device - The device.
  * @param {{ positions: number[]|Float32Array, normals?: number[]|Float32Array, uvs?: number[]|Float32Array, colors?: number[]|Float32Array, indices: number[]|Uint32Array|Uint16Array }} geometry - The geometry.
+ * @param {[string, number[]|Float32Array, number][]} [streams] - Further vertex streams: their
+ * semantics, data and components. They go in here, as the mesh's vertex buffer is laid out once.
  * @returns {Mesh} The mesh.
  */
-const buildMesh = (device, geometry) => {
+const buildMesh = (device, geometry, streams = []) => {
     const mesh = new Mesh(device);
     mesh.setPositions(geometry.positions);
     if (geometry.normals) {
@@ -182,6 +187,9 @@ const buildMesh = (device, geometry) => {
     }
     if (geometry.colors) {
         mesh.setColors(geometry.colors);
+    }
+    for (const [semantic, data, components] of streams) {
+        mesh.setVertexStream(semantic, data, components);
     }
     mesh.setIndices(geometry.indices);
     mesh.update();
@@ -1763,6 +1771,287 @@ export class NoonFish extends Script {
             aabb.setMinMax(min, max);
             mi.setCustomAabb(aabb);
         }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The birds
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * The island's birds, the seabirds of a Pacific high island: how wide their wings span, in meters;
+ * their shape and colors, linear (see buildBird), and a frigatebird's red throat and white breast;
+ * how they beat their wings: beats a second, how far their arms beat either way and about what
+ * angle, in degrees, and the share of a beat that is the downstroke; how far behind the arm the
+ * hand beats, in beats, how far the hand beats, in degrees, how far it sweeps back on the upstroke,
+ * and the share of the time they flap at all; their wings' shape gliding, the arms' angle up, the
+ * hands' from the arms, the arms' sweep back and the hands', in degrees; their tails, how far
+ * spread flying straight and at most, a share of their spread at rest, how much more a turn
+ * spreads them, a second per radian, and how far their streamers wave and sag, shares of their
+ * span; the sunlight through their wings and tails, and how glossy they are; and how far off they
+ * are drawn, and cast shadows, and how far above the ground, the crowns and the sea they keep.
+ */
+const BIRD_SPECIES = {
+    // great frigatebirds, soaring for minutes without a beat, black, their long wings crooked
+    frigate: {
+        span: [2.05, 2.3],
+        shape: {
+            body: [0.22, 0.034, 0.38, 0.85], head: 0.6, bill: [0.06, 0.016, 0.009, 0],
+            wing: [[0, -0.045, 0.085], [0.12, -0.05, 0.088], [0.28, -0.052, 0.075], [0.45, -0.042, 0.055], [0.62, -0.032, 0.04], [0.78, -0.022, 0.027], [0.9, -0.013, 0.015], [1, -0.002, 0.004]],
+            wrist: 0.28, camber: 0.06, tail: [0.21, 0.018, 0.05, 0.25], eye: [0.007, 0]
+        },
+        colors: {
+            back: [0.022, 0.019, 0.018], belly: [0.02, 0.018, 0.017], bill: [0.16, 0.16, 0.17], eye: [0.005, 0.005, 0.005],
+            wing: [0.022, 0.019, 0.017], under: [0.017, 0.015, 0.014], tail: [0.02, 0.018, 0.017],
+            bar: { color: [0.06, 0.045, 0.033], from: 0.08, to: 0.3, front: 0.3, rear: 0.7 }
+        },
+        throat: [0.55, 0.035, 0.02], breast: [0.62, 0.61, 0.58],
+        flap: [2, 32, 2, 0.55], stroke: [0.08, 40, 25, 0.08], glide: [9, -16, -14, 30],
+        tail: [0.35, 1.4, 2.5, 0, 0], glow: [0.009, 0.0055, 0.0035], gloss: 0.45,
+        reach: 3000, shadows: 0, clearance: 25
+    },
+    // white terns, in pairs about the palms, white all over, their wings translucent
+    tern: {
+        span: [0.76, 0.8],
+        shape: {
+            body: [0.24, 0.042, 0.4, 0.9], head: 0.85, bill: [0.06, 0.016, 0, 0.012],
+            wing: [[0, -0.05, 0.1], [0.15, -0.055, 0.1], [0.33, -0.058, 0.085], [0.5, -0.05, 0.065], [0.68, -0.04, 0.045], [0.84, -0.026, 0.026], [1, -0.004, 0.004]],
+            wrist: 0.33, camber: 0.07, tail: [0.15, 0.022, 0.045, 0.75], eye: [0.016, 0]
+        },
+        colors: {
+            back: [0.7, 0.71, 0.7], belly: [0.76, 0.77, 0.76], bill: [0.01, 0.012, 0.016], eye: [0.004, 0.004, 0.005],
+            wing: [0.66, 0.67, 0.67], under: [0.72, 0.73, 0.72], tail: [0.7, 0.71, 0.7]
+        },
+        flap: [3.2, 34, 6, 0.55], stroke: [0.09, 46, 28, 0.8], glide: [6, -5, -6, 18],
+        tail: [0.85, 1.4, 0.6, 0, 0], glow: [0.035, 0.035, 0.033], gloss: 0.3,
+        reach: 600, shadows: 60, clearance: 6
+    },
+    // brown noddies, in flocks low over the lagoon and the reef, a pale cap on dark brown
+    noddy: {
+        span: [0.78, 0.86],
+        shape: {
+            body: [0.25, 0.042, 0.4, 0.9], head: 0.85, bill: [0.06, 0.014, 0.002, 0],
+            wing: [[0, -0.048, 0.1], [0.15, -0.054, 0.1], [0.32, -0.056, 0.082], [0.5, -0.048, 0.062], [0.68, -0.038, 0.044], [0.84, -0.025, 0.026], [1, -0.004, 0.004]],
+            wrist: 0.32, camber: 0.07, tail: [0.2, 0.02, 0.035, 1.45], eye: [0.012, 0]
+        },
+        colors: {
+            back: [0.05, 0.036, 0.026], belly: [0.055, 0.04, 0.03], cap: [0.42, 0.42, 0.43], bill: [0.008, 0.008, 0.009], eye: [0.004, 0.004, 0.004],
+            wing: [0.045, 0.032, 0.024], under: [0.05, 0.037, 0.028], tail: [0.03, 0.022, 0.017],
+            tip: { from: 0.55, chord: 1, top: [0.022, 0.017, 0.014], bottom: [0.03, 0.023, 0.018] }
+        },
+        flap: [3, 28, 2, 0.55], stroke: [0.08, 36, 22, 0.6], glide: [3, -10, -8, 22],
+        tail: [1, 1.25, 0.4, 0, 0], glow: [0.012, 0.008, 0.005], gloss: 0.35,
+        reach: 500, shadows: 60, clearance: 1.2
+    },
+    // white-tailed tropicbirds, circling before the cliffs of the mountain's crown, white, black
+    // at their wingtips and across their arms, trailing two long streamers
+    tropicbird: {
+        span: [0.9, 0.95],
+        shape: {
+            body: [0.27, 0.052, 0.4, 0.95], head: 0.8, bill: [0.055, 0.02, 0.004, 0],
+            wing: [[0, -0.055, 0.11], [0.15, -0.06, 0.11], [0.33, -0.062, 0.095], [0.5, -0.054, 0.075], [0.68, -0.044, 0.054], [0.84, -0.03, 0.032], [1, -0.006, 0.006]],
+            wrist: 0.33, camber: 0.07, tail: [0.12, 0.02, 0.04, 1.4], streamers: 0.42, eye: [0.012, 0.03]
+        },
+        colors: {
+            back: [0.72, 0.72, 0.7], belly: [0.76, 0.76, 0.74], bill: [0.85, 0.35, 0.03], eye: [0.006, 0.006, 0.007],
+            wing: [0.72, 0.72, 0.7], under: [0.76, 0.76, 0.74], tail: [0.74, 0.74, 0.72],
+            tip: { from: 0.62, chord: 0.55, top: [0.014, 0.014, 0.015], bottom: [0.12, 0.12, 0.12] },
+            bar: { color: [0.014, 0.014, 0.015], from: 0.05, to: 0.32, front: 0.35, rear: 0.75 }
+        },
+        flap: [4.2, 30, 4, 0.5], stroke: [0.07, 38, 20, 1], glide: [4, -6, -6, 16],
+        tail: [1, 1.2, 0.5, 0.018, 0.03], glow: [0.035, 0.035, 0.033], gloss: 0.3,
+        reach: 1500, shadows: 0, clearance: 18
+    }
+};
+
+/** How many floats each bird takes in its species' instance buffer: four vec4s (see birdChunks). */
+const BIRD_STRIDE = 16;
+
+/**
+ * The island's birds: great frigatebirds soaring high over the mountain and lower over the cove,
+ * pairs of white terns about the palms along the beaches, flocks of brown noddies low over the
+ * lagoon and the reef, and tropicbirds circling the mountain's crown. How they fly is worked out on
+ * the GPU (see birdChunks): each bird is a few numbers, set once, and the birds fly without the
+ * CPU. Each species is one instanced draw.
+ */
+export class NoonBirds extends Script {
+    static scriptName = 'noonBirds';
+
+    initialize() {
+        const island = getIsland(this.app);
+        const device = this.app.graphicsDevice;
+        const rng = random(7310);
+        const deg = Math.PI / 180;
+        const flocks = { frigate: [], tern: [], noddy: [], tropicbird: [] };
+
+        /**
+         * Adds a flock, or a lone bird, flying above the ground by its species' clearance at
+         * least wherever its haunt takes it.
+         *
+         * @param {string} species - Its species.
+         * @param {number} count - How many birds.
+         * @param {object} ways - How it flies: the middle of its haunt, x and z; how high above
+         * the sea; how fast; how wide the circles it soars in, negative for clockwise; how far its
+         * haunt's middle roams, and how fast; how far it rises and falls; how far its birds spread
+         * about its lead, across, up and along; and how far behind the lead they follow, in seconds.
+         */
+        const addFlock = (species, count, { x, z, height, speed, circle = 0, roam = 0, drift = 0, swing = 0, spread = [0, 0, 0], lag = 0 }) => {
+            const info = BIRD_SPECIES[species];
+            const clock = rng() * 100;
+            // the haunt's highest ground, from its middle's loop and its circles about that
+            let ground = SEA_LEVEL;
+            const reach = Math.abs(circle) + Math.max(spread[0], spread[2]);
+            for (let k = 0; k < 240; k++) {
+                const u = k * 0.37;
+                const lx = x + roam * 0.74 * (Math.sin(u) + 0.35 * Math.sin(2.3 * u + 1.7));
+                const lz = z + roam * 0.74 * (Math.cos(0.83 * u) + 0.35 * Math.cos(1.9 * u + 0.4));
+                for (let a = 0; a < 8; a++) {
+                    const angle = a * Math.PI / 4;
+                    ground = Math.max(ground, island.heightAt(lx + Math.cos(angle) * reach, lz + Math.sin(angle) * reach));
+                }
+            }
+            const base = Math.max(height, ground + info.clearance + swing);
+            const data = new Float32Array(count * BIRD_STRIDE);
+            for (let i = 0; i < count; i++) {
+                const o = i * BIRD_STRIDE;
+                const span = info.span[0] + rng() * (info.span[1] - info.span[0]);
+                data.set([x, z, base, clock], o);
+                data.set([speed * (0.95 + rng() * 0.1), circle, roam, swing], o + 4);
+                data.set([(rng() * 2 - 1) * spread[0], (rng() * 2 - 1) * spread[1], (rng() * 2 - 1) * spread[2], rng() * lag], o + 8);
+                data.set([span, rng(), species === 'frigate' && rng() < 0.45 ? 1 : 0, drift], o + 12);
+            }
+            const r = roam * 1.3 + reach + 6;
+            flocks[species].push({ data, count, min: [x - r, SEA_LEVEL, z - r], max: [x + r, base + swing + Math.max(spread[1], 0) + 45, z + r] });
+        };
+        const at = ([x, z]) => ({ x, z });
+
+        // Frigatebirds: a kettle high over the mountain, each bird circling at its own height;
+        // lower ones over the lagoon and the reef; and some hanging over the jungle behind the
+        // cove, in the sky above it from the jetty
+        for (let i = 0; i < 8; i++) {
+            addFlock('frigate', 1, {
+                x: 10 + (rng() * 2 - 1) * 40, z: -15 + (rng() * 2 - 1) * 50, height: 185 + rng() * 120,
+                speed: 9 + rng(), circle: (rng() < 0.5 ? -1 : 1) * (30 + rng() * 25), roam: 50, drift: 1.2, swing: 15
+            });
+        }
+        for (const angle of [2.55, 2.75, 2.9, 3.05, 3.25, 3.45, 0.2, 0.45, 5.6]) {
+            addFlock('frigate', 1, {
+                ...at(onShore(angle, -30 - rng() * 60)), height: 45 + rng() * 60,
+                speed: 8.5 + rng(), circle: (rng() < 0.5 ? -1 : 1) * (25 + rng() * 20), roam: 40, drift: 1, swing: 10
+            });
+        }
+        for (const angle of [2.7, 2.82, 2.95, 3.08]) {
+            addFlock('frigate', 1, {
+                ...at(onShore(angle, 25 + rng() * 40)), height: 60 + rng() * 30,
+                speed: 8.5 + rng(), circle: (rng() < 0.5 ? -1 : 1) * (20 + rng() * 15), roam: 30, drift: 1, swing: 8
+            });
+        }
+
+        // White terns in pairs along the beaches by the jetty, over the sand and the shallows
+        // before the palms, and over the palms' crowns
+        for (const angle of [2.62, 2.78, 2.98, 3.12, 3.28, 3.46, 3.74]) {
+            addFlock('tern', 2, {
+                ...at(onShore(angle, -8 - rng() * 6)), height: 7 + rng() * 6,
+                speed: 6.5, roam: 14 + rng() * 6, drift: 6.5, swing: 3, spread: [0.7, 0.3, 0.6], lag: 0.6
+            });
+        }
+        for (const [angle, inland] of [[3.12, 3], [2.9, 25]]) {
+            addFlock('tern', 2, {
+                ...at(onShore(angle, inland)), height: 24 + rng() * 6,
+                speed: 6.5, roam: 12, drift: 6.5, swing: 3, spread: [0.7, 0.3, 0.6], lag: 0.6
+            });
+        }
+
+        // Brown noddies wheeling low over the lagoon off the jetty, over the reef by the breakers,
+        // and out beyond the reef to the west
+        const noddies = [
+            onJetty(JETTY.length + 14, -14),
+            [Math.cos(0.3) * (breakRadius(0.3) - 25), Math.sin(0.3) * (breakRadius(0.3) - 25)],
+            [Math.cos(2.7) * 380, Math.sin(2.7) * 380],
+            onShore(3.4, -90)
+        ];
+        for (const [x, z] of noddies) {
+            addFlock('noddy', 12 + Math.floor(rng() * 8), {
+                x, z, height: 3.5, speed: 9, circle: (rng() < 0.5 ? -1 : 1) * 14, roam: 30, drift: 2.5, swing: 1.5,
+                spread: [7, 1.5, 7], lag: 1.5
+            });
+        }
+
+        // Tropicbirds circling before the cliffs of the mountain's crown
+        for (let i = 0; i < 4; i++) {
+            addFlock('tropicbird', 1, {
+                x: -15 + (rng() * 2 - 1) * 15, z: -15 + (rng() * 2 - 1) * 30, height: 120 + rng() * 25,
+                speed: 8.5, circle: (rng() < 0.5 ? -1 : 1) * (30 + rng() * 15), roam: 20, drift: 1, swing: 8
+            });
+        }
+
+        // One draw a species, of all its birds
+        const material = islandMaterial({ name: 'bird', diffuseVertexColor: true, vertexColorGamma: false }, birdChunks());
+        material.setAttribute('birdHaunt', SEMANTIC_ATTR11);
+        material.setAttribute('birdWays', SEMANTIC_ATTR12);
+        material.setAttribute('birdPlace', SEMANTIC_ATTR13);
+        material.setAttribute('birdOwn', SEMANTIC_ATTR14);
+        material.setAttribute('birdPart', SEMANTIC_ATTR10);
+        material.update();
+        const format = new VertexFormat(device, [
+            { semantic: SEMANTIC_ATTR11, components: 4, type: TYPE_FLOAT32 },
+            { semantic: SEMANTIC_ATTR12, components: 4, type: TYPE_FLOAT32 },
+            { semantic: SEMANTIC_ATTR13, components: 4, type: TYPE_FLOAT32 },
+            { semantic: SEMANTIC_ATTR14, components: 4, type: TYPE_FLOAT32 }
+        ]);
+        const meshInstances = [];
+        const bounds = [];
+        const shadeless = [];
+        for (const name in BIRD_SPECIES) {
+            const info = BIRD_SPECIES[name];
+            const groups = flocks[name];
+            const total = groups.reduce((n, g) => n + g.count, 0);
+            if (!total) continue;
+            const data = new Float32Array(total * BIRD_STRIDE);
+            const min = new Vec3(Infinity, Infinity, Infinity);
+            const max = new Vec3(-Infinity, -Infinity, -Infinity);
+            let n = 0;
+            for (const g of groups) {
+                data.set(g.data, n * BIRD_STRIDE);
+                n += g.count;
+                min.min(new Vec3(...g.min));
+                max.max(new Vec3(...g.max));
+            }
+            const vb = new VertexBuffer(device, format, total, { data });
+            const geo = buildBird(info.shape, info.colors, !!info.throat);
+            const mesh = buildMesh(device, geo, [[SEMANTIC_ATTR10, geo.parts, 4]]);
+            const mi = new MeshInstance(mesh, material);
+            mi.setInstancing(vb, true);
+            mi.instancingCount = total;
+            const aabb = new BoundingBox();
+            aabb.setMinMax(min, max);
+            bounds.push(aabb);
+            if (!info.shadows) shadeless.push(mi);
+            const { shape } = info;
+            const shoulder = shape.body[1] * shape.body[3] * 0.8;
+            const [glideArm, glideHand, glideArmSweep, glideHandSweep] = info.glide;
+            mi.setParameter('birdFlap', [info.flap[0], info.flap[1] * deg, info.flap[2] * deg, info.flap[3]]);
+            mi.setParameter('birdStroke', [info.stroke[0], info.stroke[1] * deg, info.stroke[2] * deg, info.stroke[3]]);
+            mi.setParameter('birdGlide', [glideArm * deg, glideHand * deg, glideArmSweep * deg, glideHandSweep * deg]);
+            mi.setParameter('birdFrame', [shoulder, shoulder + shape.wrist * (0.5 - shoulder), shape.body[1] * 0.3, info.tail[2]]);
+            mi.setParameter('birdTail', [info.tail[0], info.tail[1], info.tail[3], info.tail[4]]);
+            mi.setParameter('birdReach', [info.reach, info.shadows, info.clearance, 0]);
+            const wing = info.colors.wing;
+            mi.setParameter('birdLook', [...info.glow, info.gloss]);
+            mi.setParameter('birdShade', (wing[0] + wing[1] + wing[2]) / 3);
+            mi.setParameter('birdThroat', info.throat ?? [0, 0, 0]);
+            mi.setParameter('birdBreast', info.breast ?? [0, 0, 0]);
+            meshInstances.push(mi);
+        }
+        // (all added as casters, as a layer only keeps those that cast when added; then those that
+        // fly too high for their shadows to be seen are told not to; and bounded after, as the
+        // render component clears their bounds)
+        this.entity.addComponent('render', { meshInstances, castShadows: true, receiveShadows: true });
+        meshInstances.forEach((mi, i) => mi.setCustomAabb(bounds[i]));
+        for (const mi of shadeless) {
+            mi.castShadows = false;
+        }
+        nearDraws.push(...meshInstances);
     }
 }
 
