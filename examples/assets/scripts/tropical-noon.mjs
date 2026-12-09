@@ -915,17 +915,20 @@ export class NoonLight extends Script {
 const TERRAIN_CHUNKS = 8;
 
 /**
- * The engine's chunk that looks up the sun's shadow, for the ground. The engine looks it up a set
- * distance off the surface (the light's normal offset, 20 cm here, which the far cascades need),
- * and a set share of the shadow map's depth before it, which here, with the map's depth spread
- * over hundreds of meters, is some centimeters more: together they lose the shadow of anything on
- * the ground less than a hand high, a crab or a shell. Here both are shares of the texel of the
- * cascade it is looked up in instead, a centimeter or two near the eye, more far off.
+ * The engine's chunk that looks up the sun's shadow, for surfaces that small things beside them
+ * should shade: the ground, and the jetty and the boat. The engine looks it up a set distance off
+ * the surface (the light's normal offset, 20 cm here, which the far cascades need), and a set
+ * share of the shadow map's depth before it, which here, with the map's depth spread over
+ * hundreds of meters, is some centimeters more: together they lose the shadow of anything less
+ * than a hand high on the ground, a crab or a shell, and of anything standing out less than that
+ * from a timber or a hull, a block bolted to a pile or a cleat on a deck. Here both are shares of
+ * the texel of the cascade it is looked up in instead, a centimeter or two near the eye, more far
+ * off.
  *
  * @param {import('playcanvas').GraphicsDevice} device - The device.
  * @returns {string} The chunk.
  */
-const groundShadowGLSL = (device) => {
+const nearShadowGLSL = (device) => {
     const chunk = ShaderChunks.get(device, SHADERLANGUAGE_GLSL).get('lightFunctionShadowPS');
     // (the size of one of the cascade's texels, in meters across, and the share of the map's
     // depth in a meter)
@@ -960,7 +963,7 @@ export class NoonTerrain extends Script {
         // (the canopy's shade: set, the ao map switches ambient occlusion on, and the terrain's
         // shader works out the occlusion from the jungle's crowns above each point)
         material.aoMap = island.canopyMap;
-        setChunks(material, { ...terrainChunks, lightFunctionShadowPS: groundShadowGLSL(device) });
+        setChunks(material, { ...terrainChunks, lightFunctionShadowPS: nearShadowGLSL(device) });
         material.update();
         this.material = material;
 
@@ -3817,8 +3820,8 @@ const unshadedOcclusion = device => new Texture(device, {
 /**
  * Makes a material for the jetty or the boat. They all share their shaders: each takes its
  * colors from its vertices, times its texture, a plain white one if it has none, with its shade
- * from the occlusion map baked for it, and whether it stays dry below sea level is a uniform (see
- * propChunks).
+ * from the occlusion map baked for it, and the sun's shadow from its own small parts (see
+ * nearShadowGLSL), and whether it stays dry below sea level is a uniform (see propChunks).
  *
  * @param {import('playcanvas').GraphicsDevice} device - The device.
  * @param {Texture} occlusion - Its occlusion map (see bakeOcclusionMap).
@@ -3827,7 +3830,7 @@ const unshadedOcclusion = device => new Texture(device, {
  * @returns {StandardMaterial} The material.
  */
 const propMaterial = (device, occlusion, options, dry = false) => {
-    const material = islandMaterial({ diffuseMap: whiteTexture(device), diffuseVertexColor: true, ...bakedOcclusion(occlusion), ...options }, propChunks);
+    const material = islandMaterial({ diffuseMap: whiteTexture(device), diffuseVertexColor: true, ...bakedOcclusion(occlusion), ...options }, { ...propChunks, lightFunctionShadowPS: nearShadowGLSL(device) });
     material.setParameter('propDry', dry ? 1 : 0);
     return material;
 };
@@ -4276,7 +4279,7 @@ export class NoonBoat extends Script {
             rays: 24
         });
         const unshaded = unshadedOcclusion(device);
-        const skinMaterial = islandMaterial({ name: 'boat-skin', ...bakedOcclusion(occlusion), gloss: 0.72 }, hullChunks(BOAT));
+        const skinMaterial = islandMaterial({ name: 'boat-skin', ...bakedOcclusion(occlusion), gloss: 0.72 }, { ...hullChunks(BOAT), lightFunctionShadowPS: nearShadowGLSL(device) });
         // the deck and the cockpit, gelcoat with its non-skid, and the woodwork stay dry
         const deckMaterial = propMaterial(device, occlusion, { name: 'boat-deck', diffuseMap: canvasTexture(device, paintDeck(), 'boat-deck', true, false), gloss: 0.62 }, true);
         const paintMaterial = propMaterial(device, occlusion, { name: 'boat-paint', gloss: 0.72 });

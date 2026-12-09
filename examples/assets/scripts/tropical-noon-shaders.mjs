@@ -1053,14 +1053,14 @@ export const occlusionBakeVS = /* glsl */ `
  * Bakes the occlusion at a texel's point on a model (see bakeOcclusionMap): how much of the sky
  * it sees past the model's parts, and the ground, looking out in bakeRays directions over the
  * hemisphere its normal faces, as many toward its pole as the light from there is worth. A part
- * close by hides the sky that way, one at the edge of reach hardly at all. Each ray finds the
- * nearest of the model's triangles down a tree of boxes over them (see occlusionBvh in the
- * meshes), from the deepest node that holds all those within reach of the texel, the nearer of a
- * node's two children first, putting the other by for later and skipping any box past the
- * nearest hit so far; then it steps along over the ground. Each texel's
- * directions are turned a little differently, so the bake's
- * error is a fine grain that occlusionFillGLSL evens out. Red is the occlusion; green, that the
- * texel lies on the model.
+ * close by hides the sky that way all but wholly, one halfway to the edge of reach three quarters
+ * of it, and one at the edge hardly at all, so the shade is deep in a joint and fades out before
+ * the reach. Each ray finds the nearest of the model's triangles down a tree of boxes over them
+ * (see occlusionBvh in the meshes), from the deepest node that holds all those within reach of
+ * the texel, the nearer of a node's two children first, putting the other by for later and
+ * skipping any box past the nearest hit so far; then it steps along over the ground. Each
+ * texel's directions are turned a little differently, so the bake's error is a fine grain that
+ * occlusionFillGLSL evens out. Red is the occlusion; green, that the texel lies on the model.
  */
 export const occlusionBakeGLSL = /* glsl */ `
     uniform highp sampler2D bakeNodes;      // four texels each: for each child, its box's lowest corner and what it holds, then its highest corner and how many triangles
@@ -1201,7 +1201,8 @@ export const occlusionBakeGLSL = /* glsl */ `
             float r = sqrt((i + 0.5) / bakeRays);
             float angle = i * 2.39996323 + turn;
             vec3 d = t1 * (r * cos(angle)) + t2 * (r * sin(angle)) + n * sqrt(1.0 - r * r);
-            hidden += 1.0 - bakeNearest(o, d, entry) / bakeReach;
+            float t = bakeNearest(o, d, entry) / bakeReach;
+            hidden += 1.0 - t * t;
         }
         gl_FragColor = vec4(1.0 - hidden / bakeRays, 1.0, 0.0, 1.0);
     }
