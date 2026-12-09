@@ -15,6 +15,7 @@
  * perfectly clear.
  */
 
+import { BVH_DEPTH } from './tropical-noon-meshes.mjs';
 import { BAND_SKIRT, JETTY, MIRROR_KINDS, MIRROR_PALM_PACK, MIRROR_TOP_LEVEL, MOORING, REEF_BAND, REEF_PAST_OFFSET, RIPPLE_WAVES, SHORE_OFFSET, SWASH, breakerGLSL, reefSurfGLSL, swashGLSL, wavesGLSL } from './tropical-noon-world.mjs';
 
 /** A number for GLSL: always with a decimal point. */
@@ -861,25 +862,249 @@ const causticDiffuseGLSL = /* glsl */ `
 /**
  * Ambient occlusion: how much of the sky's light a point takes. Beneath the jungle's canopy, the
  * crowns hide most of the sky, so the forest floor, and the ferns, bushes and trunks on it, take
- * little of it; low on whatever stands on the ground, a coral or a trunk, what stands about it
- * hides more; and where a material bakes its own occlusion into its vertices' alpha (with
- * aoVertexColor), its parts hide the sky from each other. A material takes this chunk only with
- * an ao map or ao vertex color set, either of which switches the engine's ambient occlusion on;
- * the map itself is not read. It dims the sky's light only, never the sun's.
+ * little of it; and low on whatever stands on the ground, a coral or a trunk, what stands about it
+ * hides more. A material takes this chunk only with an ao map set, which switches the engine's
+ * ambient occlusion on; the map itself is read only where the material bakes its own occlusion
+ * into it (see bakeOcclusionMap), where its parts hide the sky from each other. It dims the sky's
+ * light only, never the sun's.
+ *
+ * @param {boolean} [mapped] - Whether the material's ao map holds its own occlusion.
+ * @returns {string} The chunk.
  */
-const occlusionGLSL = /* glsl */ `
+const occlusionGLSL = (mapped = false) => /* glsl */ `
     #ifdef FORWARD_PASS
         void getAO() {
             dAo = (1.0 - 0.6 * islandCanopyShade(vPositionW)) * (1.0 - islandContact(vPositionW));
-            #ifdef STD_AO_VERTEX
-                dAo *= saturate(vVertexColor.a);
-            #endif
+            ${mapped ? 'dAo *= texture2DBias({STD_AO_TEXTURE_NAME}, {STD_AO_TEXTURE_UV}, {STD_TEXTURE_BIAS}).{STD_AO_TEXTURE_CHANNEL};' : ''}
         }
     #else
         void getAO() {
             dAo = 1.0;
         }
     #endif
+`;
+
+/**
+ * Draws a model's parts into a map laid out over them (see unwrap in the meshes), each triangle
+ * where its texture coordinates put it, carrying where each point of it lies and the way it faces
+ * to occlusionBakeGLSL: in the frame of the tree of boxes the rays search (see occlusionBvh in the
+ * meshes), which bakeMatrix carries the part into.
+ */
+export const occlusionBakeVS = /* glsl */ `
+    attribute vec3 aPosition;
+    attribute vec3 aNormal;
+    attribute vec2 aUv1;
+
+    uniform mat4 bakeMatrix;
+
+    varying vec3 vPosition;
+    varying vec3 vNormal;
+
+    void main(void) {
+        vPosition = (bakeMatrix * vec4(aPosition, 1.0)).xyz;
+        vNormal = mat3(bakeMatrix) * aNormal;
+        gl_Position = vec4(aUv1 * 2.0 - 1.0, 0.0, 1.0);
+    }
+`;
+
+/**
+ * Bakes the occlusion at a texel's point on a model (see bakeOcclusionMap): how much of the sky
+ * it sees past the model's parts, and the ground, looking out in bakeRays directions over the
+ * hemisphere its normal faces, as many toward its pole as the light from there is worth. A part
+ * close by hides the sky that way, one at the edge of reach hardly at all. Each ray finds the
+ * nearest of the model's triangles down a tree of boxes over them (see occlusionBvh in the
+ * meshes), from the deepest node that holds all those within reach of the texel, the nearer of a
+ * node's two children first, putting the other by for later and skipping any box past the
+ * nearest hit so far; then it steps along over the ground. Each texel's
+ * directions are turned a little differently, so the bake's
+ * error is a fine grain that occlusionFillGLSL evens out. Red is the occlusion; green, that the
+ * texel lies on the model.
+ */
+export const occlusionBakeGLSL = /* glsl */ `
+    uniform highp sampler2D bakeNodes;      // four texels each: for each child, its box's lowest corner and what it holds, then its highest corner and how many triangles
+    uniform highp sampler2D bakeTriangles;  // three texels each: a corner, and the edges from it
+    uniform float bakeReach;
+    uniform float bakeRays;
+    uniform vec4 bakeGround;                // xyz: the tree's corner in the world; w: 1 if the ground hides the sky
+    uniform highp sampler2D bakeHeightMap;
+    uniform vec4 bakeHeightParams;
+
+    varying vec3 vPosition;
+    varying vec3 vNormal;
+
+    // Where a ray enters a box, if it does before best; else further
+    float bakeBox(vec3 o, vec3 inverse, vec3 lo, vec3 hi, float best) {
+        vec3 a = (lo - o) * inverse;
+        vec3 b = (hi - o) * inverse;
+        vec3 near = min(a, b);
+        vec3 far = max(a, b);
+        float enter = max(max(near.x, near.y), max(near.z, 0.0));
+        float leave = min(min(far.x, far.y), min(far.z, best));
+        return enter <= leave ? enter : 1e30;
+    }
+
+    // The nearest of a leaf's triangles a ray hits, if nearer than best: four at a time, their
+    // texels fetched together (any past the leaf's end fetched too, but not counted)
+    float bakeLeaf(vec3 o, vec3 d, float first, float count, float best) {
+        uint end = uint(first + count);
+        for (uint t = uint(first); t < end; t += 4u) {
+            for (int k = 0; k < 4; k++) {
+                uint i = t + uint(k);
+                ivec2 at = ivec2(int(i & 1023u) * 3, int(i >> 10u));
+                vec3 corner = texelFetch(bakeTriangles, at, 0).xyz;
+                vec3 e1 = texelFetch(bakeTriangles, at + ivec2(1, 0), 0).xyz;
+                vec3 e2 = texelFetch(bakeTriangles, at + ivec2(2, 0), 0).xyz;
+                // Moller-Trumbore, either face
+                vec3 p = cross(d, e2);
+                float det = dot(e1, p);
+                float inv = 1.0 / det;
+                vec3 q0 = o - corner;
+                float u = dot(q0, p) * inv;
+                vec3 q = cross(q0, e1);
+                float v = dot(d, q) * inv;
+                float hit = dot(e2, q) * inv;
+                if (i < end && abs(det) > 1e-12 && u >= 0.0 && v >= 0.0 && u + v <= 1.0 && hit > 1e-4 && hit < best) best = hit;
+            }
+        }
+        return best;
+    }
+
+    // Where a texel's rays start down the tree: the deepest node holding every triangle within
+    // reach of it, down from the root while the box that reach takes in about it meets only one
+    // child, a node
+    uint bakeEntry(vec3 o) {
+        vec3 lo = o - bakeReach;
+        vec3 hi = o + bakeReach;
+        uint node = 0u;
+        for (int depth = 0; depth < ${BVH_DEPTH}; depth++) {
+            ivec2 at = ivec2(int(node & 1023u) * 4, int(node >> 10u));
+            vec4 lo0 = texelFetch(bakeNodes, at, 0);
+            vec4 hi0 = texelFetch(bakeNodes, at + ivec2(1, 0), 0);
+            vec4 lo1 = texelFetch(bakeNodes, at + ivec2(2, 0), 0);
+            vec4 hi1 = texelFetch(bakeNodes, at + ivec2(3, 0), 0);
+            bool meets0 = (hi0.w > 0.0 || lo0.w > 0.0) && all(lessThanEqual(lo0.xyz, hi)) && all(lessThanEqual(lo, hi0.xyz));
+            bool meets1 = (hi1.w > 0.0 || lo1.w > 0.0) && all(lessThanEqual(lo1.xyz, hi)) && all(lessThanEqual(lo, hi1.xyz));
+            if (meets0 && !meets1 && hi0.w == 0.0) {
+                node = uint(lo0.w);
+            } else if (meets1 && !meets0 && hi1.w == 0.0) {
+                node = uint(lo1.w);
+            } else {
+                break;
+            }
+        }
+        return node;
+    }
+
+    float bakeNearest(vec3 o, vec3 d, uint entry) {
+        vec3 way = vec3(d.x < 0.0 ? min(d.x, -1e-6) : max(d.x, 1e-6),
+                        d.y < 0.0 ? min(d.y, -1e-6) : max(d.y, 1e-6),
+                        d.z < 0.0 ? min(d.z, -1e-6) : max(d.z, 1e-6));
+        vec3 inverse = 1.0 / way;
+        float best = bakeReach;
+        // the nodes put by, the last the next to visit
+        uint later[${BVH_DEPTH}];
+        int count = 0;
+        uint node = entry;
+        for (int visits = 0; visits < 4096; visits++) {
+            ivec2 at = ivec2(int(node & 1023u) * 4, int(node >> 10u));
+            vec4 lo0 = texelFetch(bakeNodes, at, 0);
+            vec4 hi0 = texelFetch(bakeNodes, at + ivec2(1, 0), 0);
+            vec4 lo1 = texelFetch(bakeNodes, at + ivec2(2, 0), 0);
+            vec4 hi1 = texelFetch(bakeNodes, at + ivec2(3, 0), 0);
+            float t0 = bakeBox(o, inverse, lo0.xyz, hi0.xyz, best);
+            float t1 = bakeBox(o, inverse, lo1.xyz, hi1.xyz, best);
+            // a leaf's triangles at once
+            if (hi0.w > 0.0 && t0 < best) best = bakeLeaf(o, d, lo0.w, hi0.w, best);
+            if (hi1.w > 0.0 && t1 < best) best = bakeLeaf(o, d, lo1.w, hi1.w, best);
+            // a node's children: the nearer first
+            bool in0 = hi0.w == 0.0 && lo0.w > 0.0 && t0 < best;
+            bool in1 = hi1.w == 0.0 && lo1.w > 0.0 && t1 < best;
+            if (in0 && in1) {
+                bool first0 = t0 <= t1;
+                later[count++] = uint(first0 ? lo1.w : lo0.w);
+                node = uint(first0 ? lo0.w : lo1.w);
+            } else if (in0) {
+                node = uint(lo0.w);
+            } else if (in1) {
+                node = uint(lo1.w);
+            } else if (count > 0) {
+                node = later[--count];
+            } else {
+                break;
+            }
+        }
+        if (bakeGround.w > 0.5) {
+            for (int k = 1; k <= 6; k++) {
+                float t = float(k) / 6.0 * best;
+                vec3 p = bakeGround.xyz + o + d * t;
+                if (p.y < textureLod(bakeHeightMap, (p.xz - bakeHeightParams.xy) * bakeHeightParams.z, 0.0).r) {
+                    best = t;
+                    break;
+                }
+            }
+        }
+        return best;
+    }
+
+    void main(void) {
+        vec3 n = normalize(vNormal);
+        vec3 t1 = normalize(cross(n, abs(n.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
+        vec3 t2 = cross(n, t1);
+        // a little off the surface, the directions turned by an interleaved gradient noise
+        vec3 o = vPosition + n * 0.002;
+        float turn = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+        uint entry = bakeEntry(o);
+        float hidden = 0.0;
+        for (float i = 0.0; i < bakeRays; i++) {
+            float r = sqrt((i + 0.5) / bakeRays);
+            float angle = i * 2.39996323 + turn;
+            vec3 d = t1 * (r * cos(angle)) + t2 * (r * sin(angle)) + n * sqrt(1.0 - r * r);
+            hidden += 1.0 - bakeNearest(o, d, entry) / bakeReach;
+        }
+        gl_FragColor = vec4(1.0 - hidden / bakeRays, 1.0, 0.0, 1.0);
+    }
+`;
+
+/**
+ * Finishes a baked occlusion map (see occlusionBakeGLSL): each texel on the model evened out
+ * with those about it on the model, and each texel about a chart, in the gap between charts,
+ * filled from the nearest of the chart's own, so filtering at a chart's edge finds its own
+ * shade. A texel with nothing near is left unshaded.
+ */
+export const occlusionFillGLSL = /* glsl */ `
+    uniform highp sampler2D occlusionBaked;
+
+    void main(void) {
+        ivec2 size = textureSize(occlusionBaked, 0);
+        ivec2 here = ivec2(gl_FragCoord.xy);
+        bool on = texelFetch(occlusionBaked, here, 0).g > 0.5;
+        int reach = on ? 1 : 3;
+        float sum = 0.0;
+        float weight = 0.0;
+        float nearest = 1e9;
+        for (int y = -3; y <= 3; y++) {
+            for (int x = -3; x <= 3; x++) {
+                if (abs(x) > reach || abs(y) > reach) continue;
+                vec2 texel = texelFetch(occlusionBaked, clamp(here + ivec2(x, y), ivec2(0), size - 1), 0).rg;
+                if (texel.y < 0.5) continue;
+                float d = float(x * x + y * y);
+                if (on) {
+                    float w = 1.0 / (1.0 + d);
+                    sum += texel.x * w;
+                    weight += w;
+                } else if (d < nearest + 0.5) {
+                    if (d < nearest - 0.5) {
+                        nearest = d;
+                        sum = 0.0;
+                        weight = 0.0;
+                    }
+                    sum += texel.x;
+                    weight += 1.0;
+                }
+            }
+        }
+        gl_FragColor = vec4(weight > 0.0 ? sum / weight : 1.0);
+    }
 `;
 
 /**
@@ -959,7 +1184,7 @@ export const litChunks = (declarations = '', { vertexDeclarations = '', vertexEn
     litUserMainEndVS: (bends ? bendVertexGLSL : '') + vertexEnd,
     fogPS: fogGLSL,
     lightDiffuseLambertPS: causticDiffuseGLSL,
-    aoPS: occlusionGLSL,
+    aoPS: occlusionGLSL(),
     emissivePS: bounceGLSL()
 });
 
@@ -973,7 +1198,8 @@ const propDryGLSL = /* glsl */ `
  * boat's hull, takes the air between it and the eye as if it lay at the surface, with none of the
  * sea's dimming, glow, caustics or bend. Whether a surface does is a uniform, propDry, which every
  * material that takes these sets, rather than chunks of its own, so the dry and the wet surfaces
- * share their shaders.
+ * share their shaders. The shade their parts throw on each other is read from their ao maps,
+ * baked for them (see bakeOcclusionMap).
  */
 export const propChunks = {
     ...litChunks(propDryGLSL, {
@@ -985,6 +1211,7 @@ export const propChunks = {
             #endif
         `
     }),
+    aoPS: occlusionGLSL(true),
     fogPS: /* glsl */ `
         float dBlendModeFogFactor = 1.0;
 
@@ -3551,6 +3778,7 @@ export const hullChunks = ({ length, draft, sheer }) => ({
             #endif
         `
     }),
+    aoPS: occlusionGLSL(true),
     diffusePS: /* glsl */ `
         void getAlbedo() {
             hullPrepare();
