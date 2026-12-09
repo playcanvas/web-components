@@ -5069,12 +5069,21 @@ export class NoonWalk extends Script {
 // ---------------------------------------------------------------------------------------------
 
 /**
+ * The presses the island's sound may start at. Browsers let sound start only in answer to a
+ * gesture, which a mouse button or a key gives as it goes down, but a touch only as it lifts; and
+ * iOS Safari takes only a tap, never a drag.
+ */
+const WAKE_EVENTS = ['pointerdown', 'pointerup', 'keydown'];
+
+/**
  * The island's sound, made with Web Audio: the lagoon lapping on the sand, the far roar of the
  * surf on the reef, the trade wind in the palms rising and falling with its gusts, and now and
- * then a bird. It starts at the first click or key press, as browsers ask, and swells or fades
- * with how near the camera is to the beach. It pauses while the page is hidden, in a tab in the
- * background or a minimized window, and goes on when it is shown again; and it fades out while
- * it is `muted`, as the page's sound switch sets it, and back in when it is not.
+ * then a bird. It starts at the first press of a mouse button or a key, or the first tap, as
+ * browsers ask (see WAKE_EVENTS), and swells or fades with how near the camera is to the beach.
+ * It pauses while the page is hidden, in a tab in the background or a minimized window, and goes
+ * on when it is shown again; and it fades out while it is `muted`, as the page's sound switch
+ * sets it, and back in when it is not. On an iPhone it plays with the silent switch on too, as a
+ * video does, since the page's sound switch is there to turn it off.
  */
 export class NoonAudio extends Script {
     static scriptName = 'noonAudio';
@@ -5115,7 +5124,7 @@ export class NoonAudio extends Script {
 
     initialize() {
         this.island = getIsland(this.app);
-        const start = () => this._start();
+        const wake = () => this._wake();
         const visibility = () => {
             if (document.hidden) {
                 this.context?.suspend();
@@ -5123,15 +5132,30 @@ export class NoonAudio extends Script {
                 this.context?.resume();
             }
         };
-        window.addEventListener('pointerdown', start, { once: true });
-        window.addEventListener('keydown', start, { once: true });
+        for (const type of WAKE_EVENTS) {
+            window.addEventListener(type, wake, true);
+        }
         document.addEventListener('visibilitychange', visibility);
         this.on('destroy', () => {
-            window.removeEventListener('pointerdown', start);
-            window.removeEventListener('keydown', start);
+            for (const type of WAKE_EVENTS) {
+                window.removeEventListener(type, wake, true);
+            }
             document.removeEventListener('visibilitychange', visibility);
             this.context?.close();
         });
+    }
+
+    /**
+     * Starts the sound at a press, or sets it going again if it has stopped: tried at every press,
+     * as only some let it start (see WAKE_EVENTS).
+     *
+     * @private
+     */
+    _wake() {
+        this._start();
+        if (this.context.state !== 'running' && !document.hidden) {
+            this.context.resume();
+        }
     }
 
     /**
@@ -5146,6 +5170,11 @@ export class NoonAudio extends Script {
 
     _start() {
         if (this.context) return;
+        // heard with an iPhone's silent switch on, as a video is (sound from other apps pauses as
+        // it starts)
+        if (navigator.audioSession) {
+            navigator.audioSession.type = 'playback';
+        }
         const ctx = new AudioContext();
         this.context = ctx;
         const master = ctx.createGain();
