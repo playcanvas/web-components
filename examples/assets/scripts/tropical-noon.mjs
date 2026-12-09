@@ -4736,6 +4736,12 @@ const EYE = 0.7;
 const TRUNK_REACH = 3.5;
 
 /**
+ * How far a drag to look turns the walker's view on a touch screen, in degrees for each point the
+ * finger moves, at any frame rate: a drag across a phone held upright turns it about 80 degrees.
+ */
+const TOUCH_LOOK = 0.2;
+
+/**
  * Where the sea is wading deep all round the island: on each of a number of bearings, how far out
  * the sea floor first drops below wading depth, searching out from the beach line.
  *
@@ -4903,11 +4909,11 @@ const buildSolid = (device, island, ring) => {
  * on this entity, which needs a capsule collision and a dynamic rigid body: W A S D walk, Shift
  * runs, Space jumps and the mouse looks, once a click has captured it, or while it drags where
  * the browser will not capture it. On a touch screen, a drag on the left of the view pushes the
- * controller's joystick, which walks, and further runs, one on the right looks, and a double tap
- * jumps (the page draws the joystick). NoonView starts and stops the walk. The walker carries the
- * camera at its eyes, and the island it walks on is built the first time, as one static collider
- * (see buildSolid). The controller is made on starting and destroyed on stopping, as it holds the
- * mouse and the keys for as long as it lives.
+ * controller's joystick, which walks, and further runs, one on the right looks (see TOUCH_LOOK),
+ * and a double tap jumps (the page draws the joystick). NoonView starts and stops the walk. The
+ * walker carries the camera at its eyes, and the island it walks on is built the first time, as
+ * one static collider (see buildSolid). The controller is made on starting and destroyed on
+ * stopping, as it holds the mouse and the keys for as long as it lives.
  */
 export class NoonWalk extends Script {
     static scriptName = 'noonWalk';
@@ -5050,6 +5056,15 @@ export class NoonWalk extends Script {
             document.exitPointerLock();
         }
         this.entity.enabled = false;
+    }
+
+    update(dt) {
+        // The controller turns the view by its touch turn speed times the frame's time for each
+        // point a finger drags, so the same drag turns it further the slower the frames come, as
+        // they do on a phone. Set afresh each frame, the speed holds the turn to TOUCH_LOOK.
+        if (this._controller && dt > 0) {
+            this._controller.mobileTurnSpeed = TOUCH_LOOK / dt;
+        }
     }
 
     postUpdate() {
