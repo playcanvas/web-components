@@ -137,21 +137,62 @@
                 outline: 1px solid #5fe1d4;
             }
 
-            /* Only the hint for the mode in force shows */
+            /* Only the hint for the mode in force shows, and for what works the view: the mouse
+               and the keys, or a touch screen */
             .noon-hint {
                 display: none;
             }
 
-            .noon-panel[data-mode="demo"] .noon-hint[data-mode="demo"],
-            .noon-panel[data-mode="explore"] .noon-hint[data-mode="explore"],
-            .noon-panel[data-mode="walk"][data-mouse="captured"] .noon-hint[data-mouse="captured"],
-            .noon-panel[data-mode="walk"]:not([data-mouse="captured"]) .noon-hint[data-mouse="free"] {
+            .noon-panel[data-mode="demo"] .noon-hint[data-mode="demo"] {
                 display: block;
+            }
+
+            @media (hover: hover) {
+                .noon-panel[data-mode="explore"] .noon-hint[data-mode="explore"][data-input="keys"],
+                .noon-panel[data-mode="walk"][data-mouse="captured"] .noon-hint[data-mouse="captured"],
+                .noon-panel[data-mode="walk"]:not([data-mouse="captured"]) .noon-hint[data-mouse="free"] {
+                    display: block;
+                }
+            }
+
+            @media (hover: none) {
+                .noon-panel[data-mode="explore"] .noon-hint[data-mode="explore"][data-input="touch"],
+                .noon-panel[data-mode="walk"] .noon-hint[data-mode="walk"][data-input="touch"] {
+                    display: block;
+                }
             }
 
             /* Where the browser will not capture the mouse, the walk hint does not offer to */
             .noon-panel[data-mouse="refused"] .noon-capture {
                 display: none;
+            }
+
+            /* The walk's joystick on a touch screen: its ring where the thumb came down, and its
+               stick where the thumb is now (see js/tropical-noon.mjs). The ring is as wide as the
+               stick's reach: pushed out to it, the walker runs. */
+            .noon-joystick {
+                position: fixed;
+                left: -70px;
+                top: -70px;
+                box-sizing: border-box;
+                width: 140px;
+                height: 140px;
+                border: 1.5px solid rgba(95, 225, 212, 0.55);
+                border-radius: 50%;
+                background: radial-gradient(rgba(4, 22, 30, 0.08), rgba(4, 22, 30, 0.32));
+                pointer-events: none;
+            }
+
+            .noon-stick {
+                position: absolute;
+                left: calc(50% - 28px);
+                top: calc(50% - 28px);
+                box-sizing: border-box;
+                width: 56px;
+                height: 56px;
+                border: 1.5px solid rgba(255, 244, 220, 0.75);
+                border-radius: 50%;
+                background: rgba(246, 236, 214, 0.35);
             }
 
             /* ?hud=0 hides the card, for recordings and screenshots */
@@ -297,6 +338,8 @@
                 </pc-entity>
             </pc-scene>
         </pc-app>
+        <!-- The walk's joystick, drawn on a touch screen where the thumb comes down -->
+        <div class="noon-joystick" hidden><div class="noon-stick"></div></div>
         <div class="noon-panel example-panel" data-mode="demo" data-mouse="free">
             <div class="noon-head">
                 <h1>Tropical Noon</h1>
@@ -315,9 +358,11 @@
                 <button type="button" class="noon-mode" data-mode="walk" aria-pressed="false">Walk</button>
             </div>
             <p class="noon-hint" data-mode="demo">The island, shot by shot. Choose Explore or Walk to take the camera.</p>
-            <p class="noon-hint" data-mode="explore">Drag to look, <kbd>W A S D</kbd> to move, <kbd>1</kbd>&ndash;<kbd>6</kbd> for the viewpoints.</p>
-            <p class="noon-hint" data-mode="walk" data-mouse="captured">The mouse looks, <kbd>W A S D</kbd> walk, <kbd>Shift</kbd> runs, <kbd>Space</kbd> jumps. <kbd>Esc</kbd> frees the mouse.</p>
-            <p class="noon-hint" data-mode="walk" data-mouse="free">Drag to look, <kbd>W A S D</kbd> walk, <kbd>Shift</kbd> runs, <kbd>Space</kbd> jumps.<span class="noon-capture"> Click the view to capture the mouse.</span></p>
+            <p class="noon-hint" data-mode="explore" data-input="keys">Drag to look, <kbd>W A S D</kbd> to move, <kbd>1</kbd>&ndash;<kbd>6</kbd> for the viewpoints.</p>
+            <p class="noon-hint" data-mode="explore" data-input="touch">Drag to look, pinch to zoom, drag two fingers to move.</p>
+            <p class="noon-hint" data-mode="walk" data-input="keys" data-mouse="captured">The mouse looks, <kbd>W A S D</kbd> walk, <kbd>Shift</kbd> runs, <kbd>Space</kbd> jumps. <kbd>Esc</kbd> frees the mouse.</p>
+            <p class="noon-hint" data-mode="walk" data-input="keys" data-mouse="free">Drag to look, <kbd>W A S D</kbd> walk, <kbd>Shift</kbd> runs, <kbd>Space</kbd> jumps.<span class="noon-capture"> Click the view to capture the mouse.</span></p>
+            <p class="noon-hint" data-mode="walk" data-input="touch">Drag on the left to walk, further to run, and on the right to look. Double-tap to jump.</p>
         </div>
         <script type="module">
             if (new URLSearchParams(window.location.search).get('hud') === '0') {
