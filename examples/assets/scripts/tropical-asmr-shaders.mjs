@@ -1,5 +1,5 @@
 /**
- * The island's shaders, for tropical-noon.mjs. All GLSL: the example runs on WebGL 2.
+ * The island's shaders, for tropical-asmr.mjs. All GLSL: the example runs on WebGL 2.
  *
  * Most are overrides of the engine's own shader chunks, which keep everything the standard
  * material does - image based lighting from the sky, the sun's shadows - and change only what the
@@ -15,8 +15,8 @@
  * perfectly clear.
  */
 
-import { BOAT, BOAT_PLAN, BVH_DEPTH, RIG, SAILS, SAIL_PRINT } from './tropical-noon-meshes.mjs';
-import { BAND_SKIRT, JETTY, MIRROR_KINDS, MIRROR_PALM_PACK, MIRROR_TOP_LEVEL, MOORING, REEF_BAND, REEF_PAST_OFFSET, RIPPLE_WAVES, SHORE_OFFSET, SWASH, breakerGLSL, reefSurfGLSL, swashGLSL, wavesGLSL } from './tropical-noon-world.mjs';
+import { BOAT, BOAT_PLAN, BVH_DEPTH, RIG, SAILS, SAIL_PRINT } from './tropical-asmr-meshes.mjs';
+import { BAND_SKIRT, JETTY, MIRROR_KINDS, MIRROR_PALM_PACK, MIRROR_TOP_LEVEL, MOORING, REEF_BAND, REEF_PAST_OFFSET, RIPPLE_WAVES, SHORE_OFFSET, SWASH, breakerGLSL, reefSurfGLSL, swashGLSL, wavesGLSL } from './tropical-asmr-world.mjs';
 
 /** A number for GLSL: always with a decimal point. */
 const f = n => n.toFixed(4);

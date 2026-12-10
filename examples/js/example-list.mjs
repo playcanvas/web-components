@@ -28,7 +28,7 @@ export const examples = [
     { name: 'Falling Blocks', path: 'falling-blocks.html', category: 'Showcases' },
     { name: 'Clock Tower', path: 'clock-tower.html', category: 'Showcases' },
     { name: 'Golden Meadow', path: 'golden-meadow.html', category: 'Showcases' },
-    { name: 'Tropical Noon', path: 'tropical-noon.html', category: 'Showcases' },
+    { name: 'Tropical ASMR', path: 'tropical-asmr.html', category: 'Showcases' },
     { name: 'Scroll Story', path: 'scroll-story.html', category: 'Showcases' },
     { name: 'Ocean Assault', path: 'ocean-assault.html', category: 'Showcases' },
     // Getting Started

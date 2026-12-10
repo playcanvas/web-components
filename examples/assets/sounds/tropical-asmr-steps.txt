@@ -1,9 +1,9 @@
-Tropical Noon's footsteps, generated for this example with ElevenLabs Sound Effects
+Tropical ASMR's footsteps, generated for this example with ElevenLabs Sound Effects
 (eleven_text_to_sound_v2, https://elevenlabs.io): two takes of bare feet on each kind of ground,
 cut into single steps, cleaned of the steady hiss and hum behind them and made as loud as each
 other; then the six to eight most typical steps of each kind were packed one after another, 80 ms
-apart, into tropical-noon-steps.mp3 (mono, 44.1 kHz, LAME VBR quality 5). STEP_SOUNDS in
-examples/assets/scripts/tropical-noon.mjs gives where each step starts and how long it is.
+apart, into tropical-asmr-steps.mp3 (mono, 44.1 kHz, LAME VBR quality 5). STEP_SOUNDS in
+examples/assets/scripts/tropical-asmr.mjs gives where each step starts and how long it is.
 
 The prompts, for five seconds each, with a prompt influence of 0.7:
 

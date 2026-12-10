@@ -1,11 +1,11 @@
-Tropical Noon's boat sounds, generated for this example with ElevenLabs Sound Effects
+Tropical ASMR's boat sounds, generated for this example with ElevenLabs Sound Effects
 (eleven_text_to_sound_v3, https://elevenlabs.io): takes of each sound; of the four loops, which
 were generated to loop smoothly, the most typical take of each, filtered below 40 Hz; of the
 rest, a few single sounds cut from the takes. Each was made as loud as it goes and packed one
-after another, 80 ms apart, into tropical-noon-sail.mp3 (mono, 44.1 kHz, LAME VBR quality 5); a
+after another, 80 ms apart, into tropical-asmr-sail.mp3 (mono, 44.1 kHz, LAME VBR quality 5); a
 loop has a quarter second of its own end before it and of its start after it, so that it turns
 without a seam, however late a browser decodes the file. SAIL_SOUNDS in
-examples/assets/scripts/tropical-noon.mjs gives where each sound is and how loud it plays.
+examples/assets/scripts/tropical-asmr.mjs gives where each sound is and how loud it plays.
 
 The prompts, with a prompt influence of 0.6 for the loops and 0.7 for the rest:
 
