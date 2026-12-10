@@ -1,5 +1,5 @@
 import { examples } from './example-list.mjs';
-import { setupNavigation } from './navigation.mjs';
+import { exampleAt, setupNavigation } from './navigation.mjs';
 import { showQRCode } from './qr-code.mjs';
 import { openInStackBlitz } from './stackblitz.mjs';
 
@@ -446,7 +446,7 @@ class ExampleBrowser {
             return;
         }
         const hash = window.location.hash.slice(1);
-        const initial = examples.find((ex) => ex.path === hash) ?? examples[0];
+        const initial = exampleAt(hash) ?? examples[0];
         if (initial.path !== hash) {
             this.updateURL(initial.path, true);
         }

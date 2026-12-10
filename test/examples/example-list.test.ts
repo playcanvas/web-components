@@ -2,7 +2,7 @@
 
 import { describe, expect, it, test } from 'vitest';
 
-import { examples } from '../../examples/js/example-list.mjs';
+import { examples, renamed } from '../../examples/js/example-list.mjs';
 
 /**
  * Every page under examples/, inlined by Vite as text. A glob rather than fs reads because the repo
@@ -79,6 +79,23 @@ describe('example-list.mjs', () => {
     describe('filename', () => {
         test.for(examples)('$name', ({ name, path: page }) => {
             expect(page).toBe(`${slugOf(name)}.html`);
+        });
+    });
+
+    /**
+     * An old filename stays in `renamed` for good, for the links made before the rename. It has to
+     * lead to a listed example, and must not be listed itself, or the links to the example listed
+     * under it would be sent on to the renamed one.
+     */
+    describe('renamed', () => {
+        const listed = examples.map((example) => example.path);
+
+        it('leads each old filename to a listed example', () => {
+            expect([...renamed.values()].filter((page) => !listed.includes(page))).toEqual([]);
+        });
+
+        it('lists no old filename as an example', () => {
+            expect([...renamed.keys()].filter((page) => listed.includes(page))).toEqual([]);
         });
     });
 });

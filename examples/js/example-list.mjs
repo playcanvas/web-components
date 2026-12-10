@@ -16,7 +16,8 @@
  *
  * The filename rule means renaming an example changes its URL, and these URLs are public: the User
  * Manual links several directly. Prefer getting the name right to keeping a stale filename, but
- * grep developer-site for the old one first.
+ * grep developer-site for the old one first, and add the old filename to `renamed` below, so that
+ * links into the browser made before the rename still open the example.
  */
 export const examples = [
     // Showcases
@@ -83,3 +84,12 @@ export const examples = [
     { name: 'Scroll View', path: 'scroll-view.html', category: 'UI & Text' },
     { name: 'UI Layout', path: 'ui-layout.html', category: 'UI & Text' }
 ];
+
+/**
+ * The old filenames of renamed examples, each with the filename it took, so that a link into the
+ * browser made before a rename (`#tropical-noon.html`) still opens the example: see `exampleAt` in
+ * navigation.mjs. A link straight to the old page still breaks, since that page is gone.
+ */
+export const renamed = new Map([
+    ['tropical-noon.html', 'tropical-asmr.html']
+]);
