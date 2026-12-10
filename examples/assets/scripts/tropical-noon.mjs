@@ -48,6 +48,7 @@ import {
     TYPE_FLOAT32,
     Texture,
     Vec3,
+    Vec4,
     VertexBuffer,
     VertexFormat,
     math
@@ -102,6 +103,10 @@ import {
     RING_SAMPLES,
     RING_SOURCES,
     RING_STEP,
+    WAKES,
+    WAKE_LIFE,
+    WAKE_REACH,
+    WAKE_SPEED,
     coralChunks,
     crabChunks,
     hullChunks,
@@ -114,6 +119,7 @@ import {
     occlusionFillGLSL,
     propChunks,
     rippleGLSL,
+    wakeMapGLSL,
     rootChunks,
     sailChunks,
     sprayFragmentGLSL,
@@ -133,6 +139,8 @@ import {
     REEF_BAND,
     SEA_LEVEL,
     SWASH,
+    WAKE_SIZE,
+    WAKE_TEXELS,
     WIND,
     WORLD_SIZE,
     addContact,
@@ -664,6 +672,9 @@ export class NoonLight extends Script {
         this._ringNewest = -Infinity;
         this._ringTime = -Infinity;
         scope.resolve('islandRingFlows').setValue(this._ringFlows);
+        // and the wake of a walker wading, none until one does (see NoonWalk)
+        scope.resolve('islandWakeMap').setValue(island.wakeMap);
+        scope.resolve('islandWakeParams').setValue([0, 0, 0, 0]);
 
         // what the batches of plants and corals draw, for where the eye is once everything has
         // moved, before any of it is culled
@@ -4732,6 +4743,15 @@ const WADE = 1;
 /** How high the walker's eyes are above its middle: 1.6 m above its feet, on its 1.8 m capsule. */
 const EYE = 0.7;
 
+/** How far the walker's feet are below its middle. */
+const FEET = 0.9;
+
+/**
+ * How the sea slows a walker wading: from this deep, in meters, until from this deep it goes at
+ * this share of its pace on land.
+ */
+const WADE_SLOW = { from: 0.1, to: 0.7, pace: 0.4 };
+
 /** How far up a palm's trunk, leaning toward its crown, a walker can bump into it, in meters. */
 const TRUNK_REACH = 3.5;
 
@@ -4740,6 +4760,69 @@ const TRUNK_REACH = 3.5;
  * finger moves, at any frame rate: a drag across a phone held upright turns it about 80 degrees.
  */
 const TOUCH_LOOK = 0.2;
+
+/**
+ * How much sky the jungle's crowns hide at a point (see paintCanopy), none before they are planted.
+ *
+ * @param {object} island - The island.
+ * @param {number} x - World x.
+ * @param {number} z - World z.
+ * @returns {number} From 0, open sky, to 1.
+ */
+const canopyCover = (island, x, z) => {
+    const cover = island.canopyCover;
+    if (!cover) return 0;
+    const n = Math.round(Math.sqrt(cover.length));
+    const i = Math.floor((x / CANOPY_SIZE + 0.5) * n);
+    const j = Math.floor((z / CANOPY_SIZE + 0.5) * n);
+    return i < 0 || j < 0 || i >= n || j >= n ? 0 : cover[j * n + i];
+};
+
+const _normal = [0, 0, 0];
+
+/**
+ * What a walker's foot meets at a point: the jetty's boards, the sea, or the ground, as the
+ * ground's shader paints it (see terrainChunks): wet sand at the water's edge, dry sand above it,
+ * strewn with leaves beneath the scrub at the back of the beach, then grass, or the jungle's
+ * litter of fallen leaves beneath its crowns, and rock where it is too steep for either.
+ *
+ * @param {object} island - The island.
+ * @param {number} x - World x.
+ * @param {number} z - World z.
+ * @param {number} feet - The height of the walker's feet.
+ * @returns {{ kind: string, depth: number, leaves: number, board: number }} The kind of ground:
+ * boards, water, wet, sand, grass, litter or rock; for the sea, how deep it is; for sand, how
+ * strewn with leaves, from 0 to 1; and for the jetty, which of its boards.
+ */
+const footing = (island, x, z, feet) => {
+    const step = { kind: 'sand', depth: 0, leaves: 0, board: 0 };
+    const ground = island.heightAt(x, z);
+    const { along, across } = jettyLocal(x, z);
+    const half = (along > JETTY.length ? JETTY.headWidth : JETTY.width) * 0.5 + 0.1;
+    if (along > -3 && along < JETTY.length + JETTY.headDepth + 0.1 && Math.abs(across) < half && feet > ground + 0.08) {
+        step.kind = 'boards';
+        // (laid across it, one every 20.5 cm)
+        step.board = Math.floor(along / 0.205);
+        return step;
+    }
+    const depth = waveHeight(island, x, z, island.state.time) - ground;
+    if (depth > 0.01) {
+        step.kind = 'water';
+        step.depth = depth;
+        return step;
+    }
+    const cover = canopyCover(island, x, z);
+    island.normalAt(x, z, _normal);
+    if (ground < 2.4) {
+        step.kind = ground < 0.22 ? 'wet' : 'sand';
+        step.leaves = math.smoothstep(0.2, 0.65, cover);
+    } else if (_normal[1] < 0.52) {
+        step.kind = 'rock';
+    } else {
+        step.kind = cover > 0.4 ? 'litter' : 'grass';
+    }
+    return step;
+};
 
 /**
  * Where the sea is wading deep all round the island: on each of a number of bearings, how far out
@@ -4914,6 +4997,11 @@ const buildSolid = (device, island, ring) => {
  * walker carries the camera at its eyes, and the island it walks on is built the first time, as
  * one static collider (see buildSolid). The controller is made on starting and destroyed on
  * stopping, as it holds the mouse and the keys for as long as it lives.
+ *
+ * Its steps are heard: each, as it lands, fires noon:step on the app with what the foot meets (see
+ * footing), which NoonAudio plays. Out in the sea it wades, slower the deeper it goes, and its
+ * legs leave a wake: each step planted, each stride, and the water running past its legs as it
+ * stands, sends out rings, which the water and the floor beneath it show (see wakeGLSL).
  */
 export class NoonWalk extends Script {
     static scriptName = 'noonWalk';
@@ -4933,6 +5021,46 @@ export class NoonWalk extends Script {
      * @private
      */
     _controller = null;
+
+    /** Where the walker is in its stride: a step lands each time this passes a whole number. */
+    _pace = 0;
+
+    /** Whether it was walking, at the last frame. */
+    _moving = false;
+
+    /** How long it has been off the ground, and how fast it has fallen, in a jump. */
+    _airborne = 0;
+
+    _fall = 0;
+
+    /** The foot that last stepped, and the leg that last pushed through the water: -1 or 1. */
+    _foot = 1;
+
+    _leg = 1;
+
+    /** How deep the sea is where it stands. */
+    _depth = 0;
+
+    /** How long until its legs next push through the water. */
+    _pushIn = 0;
+
+    /** Its wake: its latest pushes through the water (see wakeGLSL), and the next to replace. */
+    _wakes = new Float32Array(WAKES * 4);
+
+    _wakeNext = 0;
+
+    _wakeBounds = [0, 0, -1, 0];
+
+    _wakeArea = [0, 0, WAKE_SIZE, WAKE_SIZE / WAKE_TEXELS];
+
+    _wakeParams = [0, 0, 1 / WAKE_SIZE, 0];
+
+    /** What draws the wake map, made the first time there is a wake, and the part it draws. */
+    _wakePass = null;
+
+    _wakeDrawn = new Vec4();
+
+    _flow = [0, 0];
 
     initialize() {
         this.island = getIsland(this.app);
@@ -5042,6 +5170,11 @@ export class NoonWalk extends Script {
         // the controller keeps where it looks as Euler angles, from zero, facing -z
         this._controller._angles.set(0, yaw * math.RAD_TO_DEG, 0);
         this._followMouse();
+        // its pace on land, which the sea slows
+        this._speed = this._controller.speedGround;
+        this._pace = 0.6;
+        this._moving = false;
+        this._airborne = 0;
         this.postUpdate();
     }
 
@@ -5055,6 +5188,9 @@ export class NoonWalk extends Script {
         if (document.pointerLockElement) {
             document.exitPointerLock();
         }
+        // its wake goes with it
+        this._wakes.fill(0);
+        this._showWake();
         this.entity.enabled = false;
     }
 
@@ -5064,10 +5200,13 @@ export class NoonWalk extends Script {
         // they do on a phone. Set afresh each frame, the speed holds the turn to TOUCH_LOOK.
         if (this._controller && dt > 0) {
             this._controller.mobileTurnSpeed = TOUCH_LOOK / dt;
+            // and the sea slows a walker wading, the deeper the more
+            const slow = math.smoothstep(WADE_SLOW.from, WADE_SLOW.to, this._depth);
+            this._controller.speedGround = this._speed * (1 - (1 - WADE_SLOW.pace) * slow);
         }
     }
 
-    postUpdate() {
+    postUpdate(dt) {
         const p = this.entity.getPosition();
         // one who somehow falls through the world is set down on the beach again
         if (p.y < -12) {
@@ -5076,6 +5215,206 @@ export class NoonWalk extends Script {
             this.entity.rigidbody.linearVelocity = Vec3.ZERO;
         }
         this.camera.setPosition(p.x, p.y + EYE, p.z);
+        if (this._controller && dt > 0) {
+            this._stride(dt);
+        }
+        this._showWake();
+    }
+
+    /**
+     * The walker's steps, each frame: one lands with each stride, at a pace that quickens with
+     * its speed, from about two steps a second walking to three running; one more as it stops,
+     * the trailing foot drawn up; and both feet together as it lands from a jump. Wading, its
+     * legs push through the water as they go, or the water runs past them as they stand, and
+     * each push sends out rings (see _push).
+     *
+     * @param {number} dt - The frame's time.
+     * @private
+     */
+    _stride(dt) {
+        const p = this.entity.getPosition();
+        const v = this.entity.rigidbody.linearVelocity;
+        const speed = Math.hypot(v.x, v.z);
+        const here = footing(this.island, p.x, p.z, p.y - FEET);
+        this._depth = here.kind === 'water' ? here.depth : 0;
+
+        if (!this._controller._grounded) {
+            this._airborne += dt;
+            this._fall = Math.max(this._fall, -v.y);
+            return;
+        }
+        if (this._airborne > 0.3) {
+            this._step(p, v, speed, 1 + Math.min(this._fall / 8, 1), true);
+            this._pace = 0.3;
+        } else if (speed > 0.5) {
+            this._pace += (1.5 + 0.3 * speed) * dt;
+            if (this._pace >= 1) {
+                this._pace -= 1;
+                this._step(p, v, speed, 0.55 + 0.45 * math.smoothstep(1, 6.5, speed), false);
+            }
+            this._moving = true;
+        } else if (this._moving) {
+            this._step(p, v, speed, 0.4, false);
+            this._moving = false;
+            this._pace = 0.6;
+        }
+        this._airborne = 0;
+        this._fall = 0;
+
+        // wading, a leg pushes through the water every few tenths of a second, harder the faster
+        // the water runs past it, as it goes or as the waves and the swash run past it
+        this._pushIn -= dt;
+        if (this._depth > 0.03 && this._pushIn <= 0) {
+            const flow = waveFlow(this.island, p.x, p.z, this.island.state.time, this._flow);
+            const rush = Math.hypot(flow[0] - v.x, flow[1] - v.z);
+            this._leg = -this._leg;
+            const [x, z] = this._footAt(p, v, speed, 0.1, 0.11 * this._leg);
+            this._push(x, z, 0.5 * rush / (rush + 0.25) * math.smoothstep(0.03, 0.3, this._depth));
+            this._pushIn = speed > 0.5 ? 0.25 : 0.45;
+        }
+    }
+
+    /**
+     * Where a foot is: a distance ahead of the walker's middle, the way it goes, or the way it
+     * looks if it is hardly moving, and a distance to one side.
+     *
+     * @param {Vec3} p - The walker's middle.
+     * @param {Vec3} v - Its velocity.
+     * @param {number} speed - How fast it goes over the ground.
+     * @param {number} ahead - How far ahead.
+     * @param {number} side - How far to the side, either way.
+     * @returns {number[]} The world x and z.
+     * @private
+     */
+    _footAt(p, v, speed, ahead, side) {
+        let fx = v.x / speed;
+        let fz = v.z / speed;
+        if (!(speed > 0.3)) {
+            const f = this.camera.forward;
+            const length = Math.hypot(f.x, f.z) || 1;
+            fx = f.x / length;
+            fz = f.z / length;
+        }
+        return [p.x + fx * ahead - fz * side, p.z + fz * ahead + fx * side];
+    }
+
+    /**
+     * A step: a foot lands, ahead of the walker as it strides, and is heard (the app fires
+     * noon:step with its footing, its strength, and whether it is a landing from a jump); in the
+     * sea, it sends out rings of its own.
+     *
+     * @param {Vec3} p - The walker's middle.
+     * @param {Vec3} v - Its velocity.
+     * @param {number} speed - How fast it goes over the ground.
+     * @param {number} strength - How hard the foot lands: 1 for a run.
+     * @param {boolean} landing - Whether both feet land, from a jump.
+     * @private
+     */
+    _step(p, v, speed, strength, landing) {
+        this._foot = -this._foot;
+        const [x, z] = landing ? this._footAt(p, v, speed, 0.05, 0) : this._footAt(p, v, speed, 0.3 * Math.min(speed / 2, 1), 0.11 * this._foot);
+        const step = footing(this.island, x, z, p.y - FEET);
+        step.strength = strength;
+        step.landing = landing;
+        step.side = landing ? 0 : this._foot;
+        this.app.fire('noon:step', step);
+        if (step.kind === 'water') {
+            this._push(x, z, strength * math.smoothstep(0.02, 0.2, step.depth));
+        }
+    }
+
+    /**
+     * Adds a push through the water to the walker's wake, in place of the oldest: a train of rings
+     * from a point, as strong as given, from now.
+     *
+     * @param {number} x - World x.
+     * @param {number} z - World z.
+     * @param {number} strength - How strong its rings are: 1 as a pile's in a brisk flow.
+     * @private
+     */
+    _push(x, z, strength) {
+        if (strength < 0.02) return;
+        const i = this._wakeNext * 4;
+        this._wakes.set([x, z, this.island.state.time, strength], i);
+        this._wakeNext = (this._wakeNext + 1) % WAKES;
+    }
+
+    /**
+     * Draws the walker's wake into the wake map (see wakeMapGLSL) for the water and the floor to
+     * read, while there is one: pushes whose rings are gone drop out, and with none left the
+     * shaders read none. The map covers what the rings cover as far as it can, as long as it
+     * keeps the water around the walker; its texels lie still in the world as it moves, so the
+     * rings in it hold still. A circle that all the rings stay inside lets it pass over the rest
+     * of itself at once.
+     *
+     * @private
+     */
+    _showWake() {
+        const p = this.entity.getPosition();
+        const wakes = this._wakes;
+        const time = this.island.state.time;
+        const box = [Infinity, Infinity, -Infinity, -Infinity];
+        let reach = -1;
+        for (let i = 0; i < WAKES * 4; i += 4) {
+            const age = time - wakes[i + 2];
+            if (age < 0 || age > WAKE_LIFE) {
+                wakes[i + 3] = 0;
+            }
+            if (wakes[i + 3] > 0) {
+                const spread = Math.min(age * WAKE_SPEED, WAKE_REACH) + 0.05;
+                reach = Math.max(reach, Math.hypot(wakes[i] - p.x, wakes[i + 1] - p.z) + spread);
+                box[0] = Math.min(box[0], wakes[i] - spread);
+                box[1] = Math.min(box[1], wakes[i + 1] - spread);
+                box[2] = Math.max(box[2], wakes[i] + spread);
+                box[3] = Math.max(box[3], wakes[i + 1] + spread);
+            }
+        }
+        const scope = this.app.graphicsDevice.scope;
+        const params = this._wakeParams;
+        params[3] = reach > 0 ? 1 : 0;
+        if (reach > 0) {
+            // the map around the rings and the walker, as far as it keeps the walker; and of it,
+            // what the rings reach, in texels, to draw
+            const texel = WAKE_SIZE / WAKE_TEXELS;
+            const keep = WAKE_SIZE * 0.5 - 2.5;
+            const x = math.clamp((Math.min(box[0], p.x - 2) + Math.max(box[2], p.x + 2)) * 0.5, p.x - keep, p.x + keep);
+            const z = math.clamp((Math.min(box[1], p.z - 2) + Math.max(box[3], p.z + 2)) * 0.5, p.z - keep, p.z + keep);
+            params[0] = this._wakeArea[0] = Math.round(x / texel) * texel - WAKE_SIZE * 0.5;
+            params[1] = this._wakeArea[1] = Math.round(z / texel) * texel - WAKE_SIZE * 0.5;
+            const from = (v, at) => math.clamp(Math.floor((v - at) / texel), 0, WAKE_TEXELS - 1);
+            const to = (v, at) => math.clamp(Math.ceil((v - at) / texel), 1, WAKE_TEXELS);
+            const x0 = from(box[0], params[0]);
+            const z0 = from(box[1], params[1]);
+            this._wakeDrawn.set(x0, z0, Math.max(to(box[2], params[0]) - x0, 1), Math.max(to(box[3], params[1]) - z0, 1));
+            this._wakeBounds[0] = p.x;
+            this._wakeBounds[1] = p.z;
+            this._wakeBounds[2] = reach;
+            scope.resolve('islandWakes[0]').setValue(wakes);
+            scope.resolve('islandWakeBounds').setValue(this._wakeBounds);
+            scope.resolve('islandWakeArea').setValue(this._wakeArea);
+            if (!this._wakePass) {
+                const device = this.app.graphicsDevice;
+                const target = new RenderTarget({ name: 'island-wake', colorBuffer: this.island.wakeMap, depth: false });
+                const pass = new RenderPassShaderQuad(device);
+                pass.name = 'IslandWake';
+                pass.shader = ShaderUtils.createShader(device, {
+                    uniqueName: 'IslandWake',
+                    attributes: { aPosition: SEMANTIC_POSITION },
+                    vertexChunk: 'quadVS',
+                    fragmentGLSL: wakeMapGLSL
+                });
+                pass.init(target);
+                pass.setClearColor(new Color(128 / 255, 128 / 255, 128 / 255, 1));
+                pass.viewport = this._wakeDrawn;
+                this._wakePass = pass;
+                this.on('destroy', () => {
+                    pass.destroy();
+                    target.destroy();
+                });
+            }
+            this._wakePass.render();
+        }
+        scope.resolve('islandWakeParams').setValue(params);
     }
 }
 
@@ -5091,15 +5430,199 @@ export class NoonWalk extends Script {
 const WAKE_EVENTS = ['pointerdown', 'pointerup', 'keydown'];
 
 /**
- * The island's sound, made with Web Audio: the lagoon lapping on the sand, the far roar of the
- * surf on the reef, the trade wind in the palms rising and falling with its gusts, and now and
- * then a bird. It starts at the first press of a mouse button or a key, or the first tap, as
- * browsers ask (see WAKE_EVENTS), and swells or fades with how near the camera is to the beach.
- * It pauses while the page is hidden, in a tab in the background or a minimized window, and goes
- * on when it is shown again; and while it is `muted`, as the page's sound switch sets it, it fades
- * out and stops, and it fades back in when it is not. On an iPhone it plays with the silent switch
- * on too, as a video does, pausing the sound of other apps as it starts; muted, it stops, and
- * leaves them free to play.
+ * A number, varied up or down at random by as much as a share of itself.
+ *
+ * @param {number} value - The number.
+ * @param {number} by - The share.
+ * @returns {number} The number varied.
+ */
+const vary = (value, by) => value * (1 + (Math.random() * 2 - 1) * by);
+
+/**
+ * The island's footsteps: bare feet on each kind of ground, from takes made with ElevenLabs'
+ * sound effects, cut into single steps, cleaned of the hiss and hum behind them, made as loud as
+ * each other and packed one after another into one file (see STEP_SOUNDS_URL, and
+ * assets/sounds/tropical-noon-steps.txt for how). For each kind: how loud its steps play, a
+ * walking step's against the island's other sounds, and where each of its steps is in the file,
+ * its start and its length, in seconds. Sand has steps in the leaves strewn over it too, and the
+ * sea steps in a film of water, to the ankles, to the knees and to the waist (see stepKind).
+ */
+const STEP_SOUNDS = {
+    sand: {
+        level: 0.72,
+        steps: [
+            [0.08, 0.7243], [0.8843, 0.525], [1.4893, 0.6707], [2.24, 0.6148],
+            [2.9348, 0.717], [3.7318, 0.6458], [4.4576, 0.6168], [5.1543, 0.5538]
+        ]
+    },
+    leaves: {
+        level: 0.81,
+        steps: [
+            [5.7881, 0.75], [6.6181, 0.6543], [7.3523, 0.75], [8.1823, 0.5188],
+            [8.7811, 0.6183], [9.4793, 0.538], [10.0973, 0.618], [10.7954, 0.671]
+        ]
+    },
+    wet: {
+        level: 0.99,
+        steps: [
+            [11.5463, 0.75], [12.3763, 0.6569], [13.1133, 0.743], [13.9363, 0.6202],
+            [14.6366, 0.6909], [15.4074, 0.1927], [15.6802, 0.583]
+        ]
+    },
+    grass: {
+        level: 1.07,
+        steps: [
+            [16.3432, 0.483], [16.9062, 0.441], [17.4272, 0.3988], [17.906, 0.378],
+            [18.364, 0.4325], [18.8765, 0.543], [19.4995, 0.6135], [20.193, 0.45]
+        ]
+    },
+    litter: {
+        level: 1.02,
+        steps: [
+            [20.723, 0.7002], [21.5032, 0.6995], [22.2827, 0.504], [22.8667, 0.544],
+            [23.4907, 0.5519], [24.1226, 0.5295], [24.7321, 0.7105], [25.5226, 0.5328]
+        ]
+    },
+    rock: {
+        level: 1.01,
+        steps: [
+            [26.1354, 0.7043], [26.9196, 0.5245], [27.5241, 0.603], [28.2071, 0.5655],
+            [28.8527, 0.3168], [29.2494, 0.3112]
+        ]
+    },
+    boards: {
+        level: 1.19,
+        steps: [
+            [29.6406, 0.1542], [29.8748, 0.2965], [30.2513, 0.3193], [30.6506, 0.2907],
+            [31.0213, 0.3002], [31.4016, 0.3285], [31.8101, 0.2995], [32.1896, 0.2998]
+        ]
+    },
+    film: {
+        level: 1.23,
+        steps: [
+            [32.5693, 0.403], [33.0523, 0.9], [34.0323, 0.6994], [34.8117, 0.695],
+            [35.5867, 0.8649], [36.5316, 0.5583], [37.1699, 0.7155]
+        ]
+    },
+    ankle: {
+        level: 1.42,
+        steps: [
+            [37.9654, 0.7575], [38.8029, 1], [39.8829, 0.473], [40.4359, 0.1793],
+            [40.6951, 0.492], [41.2671, 0.622], [41.9691, 0.536], [42.5851, 1]
+        ]
+    },
+    knee: {
+        level: 1.46,
+        steps: [
+            [43.6651, 1.0798], [44.8248, 0.355], [45.2598, 0.6415], [45.9813, 0.409],
+            [46.4703, 0.4415], [46.9918, 1.1], [48.1718, 0.4042], [48.6561, 0.3565]
+        ]
+    },
+    waist: {
+        level: 1.74,
+        steps: [
+            [49.0925, 1.1101], [50.2826, 0.433], [50.7956, 0.5185], [51.3941, 0.988],
+            [52.4621, 1.012], [53.5541, 1.2]
+        ]
+    }
+};
+
+/**
+ * The file of the footsteps' sounds (see STEP_SOUNDS).
+ */
+const STEP_SOUNDS_URL = 'assets/sounds/tropical-noon-steps.mp3';
+
+/**
+ * How deep the sea is for each of its kinds of footstep (see STEP_SOUNDS), in meters.
+ */
+const WATER_STEPS = [['film', 0.03], ['ankle', 0.12], ['knee', 0.45], ['waist', 0.9]];
+
+/**
+ * The two footsteps of each kind played last (see playStep), which the next of the kind is not.
+ */
+const lastSteps = new Map();
+
+/**
+ * Which kind of footstep a step makes (see STEP_SOUNDS): in the sea, by how deep it is, the kind
+ * for that depth or, between two, either, the nearer more often; on sand, a step in the leaves as
+ * often as they cover it.
+ *
+ * @param {object} step - The step (see playStep).
+ * @returns {string} The kind.
+ */
+const stepKind = (step) => {
+    if (step.kind === 'water') {
+        const last = WATER_STEPS.length - 1;
+        const depth = math.clamp(step.depth, WATER_STEPS[0][1], WATER_STEPS[last][1]);
+        let i = 0;
+        while (i < last - 1 && depth > WATER_STEPS[i + 1][1]) {
+            i++;
+        }
+        const [shallower, from] = WATER_STEPS[i];
+        const [deeper, to] = WATER_STEPS[i + 1];
+        return Math.random() < Math.log(depth / from) / Math.log(to / from) ? deeper : shallower;
+    }
+    if (step.kind === 'sand' && Math.random() < step.leaves) {
+        return 'leaves';
+    }
+    return step.kind in STEP_SOUNDS ? step.kind : 'sand';
+};
+
+/**
+ * Plays a footstep (see NoonWalk, which fires noon:step with one): one of the steps of its kind
+ * (see stepKind), never either of the last two of the kind, a little higher or lower and louder
+ * or quieter each time, as loud as the foot lands hard, and a little to the side of its foot; on
+ * the jetty, each board at its own pitch. Landing from a jump, both feet land, a moment apart,
+ * harder and lower.
+ *
+ * @param {BaseAudioContext} ctx - The context.
+ * @param {AudioBuffer} sounds - The footsteps' sounds (see STEP_SOUNDS).
+ * @param {AudioNode} out - Where it plays to.
+ * @param {number} when - When the foot lands, on the context's clock.
+ * @param {{ kind: string, depth: number, leaves: number, board: number, strength: number, landing: boolean, side: number }} step -
+ * The step: its footing (see footing), how hard it lands, from 0 to 2 (a walking step about 0.9),
+ * whether it is a landing, and which foot, -1 or 1.
+ */
+const playStep = (ctx, sounds, out, when, step) => {
+    const kind = stepKind(step);
+    const { level, steps } = STEP_SOUNDS[kind];
+    let pitch = step.landing ? 0.92 : 1;
+    if (step.kind === 'boards') {
+        const hash = Math.sin(step.board * 12.9898 + 1) * 43758.5453;
+        pitch *= 0.94 + 0.12 * (hash - Math.floor(hash));
+    }
+    const gain = level * (Math.min(step.strength, 2) / 0.88) * (step.landing ? 0.8 : 1);
+    for (let foot = 0; foot < (step.landing ? 2 : 1); foot++) {
+        const last = lastSteps.get(kind) ?? [];
+        let i;
+        do {
+            i = Math.floor(Math.random() * steps.length);
+        } while (steps.length > 2 && last.includes(i));
+        lastSteps.set(kind, [i, last[0]]);
+        const [start, length] = steps[i];
+        const source = ctx.createBufferSource();
+        source.buffer = sounds;
+        source.playbackRate.value = vary(pitch, 0.04);
+        const volume = ctx.createGain();
+        volume.gain.value = vary(gain, 0.15);
+        const pan = ctx.createStereoPanner();
+        pan.pan.value = step.landing ? 0.1 * (foot * 2 - 1) : 0.12 * step.side;
+        source.connect(volume).connect(pan).connect(out);
+        // on to a little after its end, as some browsers decode the file a little late
+        source.start(when + foot * (0.006 + 0.014 * Math.random()), start, length + 0.03);
+    }
+};
+
+/**
+ * The island's sound, made with Web Audio: the lagoon lapping on the sand, the far roar of the surf
+ * on the reef, the trade wind in the palms rising and falling with its gusts, now and then a bird,
+ * and a walker's footsteps (see playStep). It starts at the first press of a mouse button or a key,
+ * or the first tap, as browsers ask (see WAKE_EVENTS), and swells or fades with how near the camera
+ * is to the beach. It pauses while the page is hidden, in a tab in the background or a minimized
+ * window, and goes on when it is shown again; and while it is `muted`, as the page's sound switch
+ * sets it, it fades out and stops, and it fades back in when it is not. On an iPhone it plays with
+ * the silent switch on too, as a video does, pausing the sound of other apps as it starts; muted,
+ * it stops, and leaves them free to play.
  */
 export class NoonAudio extends Script {
     static scriptName = 'noonAudio';
@@ -5153,6 +5676,7 @@ export class NoonAudio extends Script {
             }
         };
         const click = () => this._wake();
+        const step = s => this._step(s);
         const visibility = () => {
             if (document.hidden) {
                 this.context?.suspend();
@@ -5165,12 +5689,14 @@ export class NoonAudio extends Script {
         }
         window.addEventListener('click', click);
         document.addEventListener('visibilitychange', visibility);
+        this.app.on('noon:step', step);
         this.on('destroy', () => {
             for (const type of WAKE_EVENTS) {
                 window.removeEventListener(type, wake, true);
             }
             window.removeEventListener('click', click);
             document.removeEventListener('visibilitychange', visibility);
+            this.app.off('noon:step', step);
             clearTimeout(this._hush);
             this.context?.close();
         });
@@ -5221,6 +5747,18 @@ export class NoonAudio extends Script {
         master.connect(ctx.destination);
         this.master = master;
         this._fade();
+
+        // the footsteps, which a limiter keeps from clipping as a walker lands from a jump on
+        // dry leaves (see playStep)
+        const steps = ctx.createDynamicsCompressor();
+        steps.threshold.value = -3;
+        steps.knee.value = 6;
+        steps.ratio.value = 8;
+        steps.attack.value = 0.002;
+        steps.release.value = 0.15;
+        steps.connect(master);
+        this.steps = steps;
+        this._loadSteps(ctx);
 
         // two seconds of brown noise, looped, for the sea and the wind to be made from
         const noise = ctx.createBuffer(1, ctx.sampleRate * 4, ctx.sampleRate);
@@ -5273,6 +5811,39 @@ export class NoonAudio extends Script {
         this.wind = windGain;
 
         this._nextBird = ctx.currentTime + 2;
+    }
+
+    /**
+     * Plays a walker's footstep, while the sound plays.
+     *
+     * @param {object} step - The step (see playStep).
+     * @private
+     */
+    _step(step) {
+        const ctx = this.context;
+        if (ctx?.state === 'running' && !this._muted && this._stepSounds) {
+            playStep(ctx, this._stepSounds, this.steps, ctx.currentTime + 0.01, step);
+        }
+    }
+
+    /**
+     * Loads the footsteps' sounds (see STEP_SOUNDS): until they have loaded, steps are not heard.
+     *
+     * @param {AudioContext} ctx - The context they play in.
+     * @private
+     */
+    async _loadSteps(ctx) {
+        try {
+            const response = await fetch(STEP_SOUNDS_URL);
+            if (!response.ok) {
+                throw new Error(`${response.status} ${response.statusText}`);
+            }
+            this._stepSounds = await ctx.decodeAudioData(await response.arrayBuffer());
+        } catch (error) {
+            if (ctx.state !== 'closed') {
+                console.warn(`Tropical Noon's footsteps did not load: ${error.message}`);
+            }
+        }
     }
 
     _chirp(when, base) {

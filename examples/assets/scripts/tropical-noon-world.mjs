@@ -1231,6 +1231,14 @@ export const RIPPLE_WAVES = 48;
 export const RIPPLE_TEXELS = NOISE_SIZE;
 
 /**
+ * Texels along each side of the wake map, into which a walker wading has its wake drawn around it
+ * each frame (see NoonWalk), and how far the map reaches, in meters: 2 cm a texel, four to the
+ * wake's shortest ripples.
+ */
+export const WAKE_TEXELS = 512;
+export const WAKE_SIZE = WAKE_TEXELS * 0.02;
+
+/**
  * The little waves the ripple fields are made of, for the ripple map to be drawn from every frame
  * (see rippleGLSL). Each runs across its tile a whole number of cycles, so the field tiles, and
  * mostly downwind, fanning out to either side. Each runs at its own speed, as ripples on water do:
@@ -1437,6 +1445,7 @@ const makeCaustics = () => {
  * @property {Texture} seaMap - The sea map, for the shaders.
  * @property {Texture} noiseMap - Four channels of tiling noise.
  * @property {Texture} rippleMap - Tiling ripples for the water's surface.
+ * @property {Texture} wakeMap - The wake of a walker wading, drawn around it while there is one.
  * @property {Texture} causticsMap - The caustics, a loop of frames in a volume texture.
  * @property {Texture} canopyMap - How much sky the jungle's crowns hide (r), how high above the
  * ground they reach (g) and the wrack on the beaches (b), for the shaders: empty until the jungle
@@ -1626,6 +1635,20 @@ export const getIsland = (app) => {
         anisotropy: 8
     });
 
+    // drawn every frame while a walker wading leaves a wake (see NoonWalk's _showWake)
+    const wakeMap = new Texture(device, {
+        name: 'island-wake',
+        width: WAKE_TEXELS,
+        height: WAKE_TEXELS,
+        format: PIXELFORMAT_RGBA8,
+        mipmaps: true,
+        minFilter: FILTER_LINEAR_MIPMAP_LINEAR,
+        magFilter: FILTER_LINEAR,
+        addressU: ADDRESS_CLAMP_TO_EDGE,
+        addressV: ADDRESS_CLAMP_TO_EDGE,
+        anisotropy: 4
+    });
+
     const causticsMap = new Texture(device, {
         name: 'island-caustics',
         width: CAUSTICS_SIZE,
@@ -1682,6 +1705,7 @@ export const getIsland = (app) => {
         seaMap,
         noiseMap,
         rippleMap,
+        wakeMap,
         causticsMap,
         canopyMap,
         wrack: null,
