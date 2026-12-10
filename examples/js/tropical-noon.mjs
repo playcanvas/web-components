@@ -1,23 +1,23 @@
 /**
- * Page glue for tropical-noon.html: the panel's switch between the demo and walking, its sound
- * switch, which mutes the island's sound (see NoonAudio), and its button that takes the boat out
- * from a walk, or brings it back.
+ * Page glue for tropical-noon.html: the panel's switch between the demo and exploring, its sound
+ * switch, which mutes the island's sound (see NoonAudio), and the buttons that take the boat out
+ * from the jetty, and bring it back.
  *
  * The switch sets the view's mode attribute, as the page's own markup does, and is the only way
  * out of the demo. The app fires noon:mode whenever the mode changes, and the panel and the
  * attribute follow it. The walk's hint follows the mouse as well: captured, free, or refused by
  * the browser, as embedded browsers do, and as iOS Safari always does, having no pointer lock. And
- * it follows the boat, as the app fires noon:boat: near the moored boat, or aboard it, the hint is
- * the boat's, and on a touch screen holds the button, which sets or clears the view's aboard
- * attribute as the E key does. On a touch screen, where the hints are for touch, the joystick that
- * walks, or steers the boat, is drawn under the thumb.
+ * the page follows the boat, as the app fires noon:boat: near the moored boat, a button comes up
+ * that takes it out, and aboard, one that brings it back, each setting or clearing the view's
+ * aboard attribute as the E key does; and aboard, the hint is the boat's. On a touch screen, where
+ * the hints are for touch, the joystick that walks, or steers the boat, is drawn under the thumb.
  */
 import { whenReady } from '@playcanvas/web-components';
 
 const panel = document.querySelector('.noon-panel');
 const view = document.querySelector('pc-script-instance[name="noonView"]');
 const buttons = panel.querySelectorAll('.noon-mode');
-const boardButtons = panel.querySelectorAll('.noon-board');
+const actions = document.querySelectorAll('.noon-action');
 const audio = document.querySelector('pc-script-instance[name="noonAudio"]');
 const soundToggle = document.getElementById('sound-toggle');
 const joystick = document.querySelector('.noon-joystick');
@@ -39,11 +39,22 @@ for (const button of buttons) {
     button.addEventListener('click', () => view.setAttribute('mode', button.dataset.mode));
 }
 
-// the boat's button shows only near the moored boat, which it takes out, and aboard, where it
-// brings the boat back
-for (const button of boardButtons) {
-    button.addEventListener('click', () => view.setAttribute('aboard', String(panel.dataset.boat === 'near')));
+// The boat's buttons: one near the moored boat, which takes it out, and one aboard, which brings
+// it back. Each lets go of the focus once pressed, or Space, which jumps, would press it again.
+for (const button of actions) {
+    button.addEventListener('click', () => {
+        view.setAttribute('aboard', String(button.dataset.boat === 'near'));
+        button.blur();
+    });
 }
+
+// How far up the view the panel reaches, above which the boat's buttons ride where they would
+// run into it (see tropical-noon.html): its height, and its gap from the bottom when it is not
+// docked along it.
+new ResizeObserver(() => {
+    const reach = panel.offsetHeight + parseFloat(getComputedStyle(panel).bottom);
+    document.body.style.setProperty('--noon-panel-reach', `${Math.round(reach)}px`);
+}).observe(panel);
 
 soundToggle.addEventListener('click', () => {
     const on = soundToggle.getAttribute('aria-pressed') !== 'true';
@@ -87,6 +98,9 @@ app.on('noon:mode', (mode) => {
 app.on('noon:boat', (boat) => {
     panel.dataset.boat = boat;
     view.setAttribute('aboard', String(boat === 'aboard'));
+    for (const button of actions) {
+        button.hidden = button.dataset.boat !== boat;
+    }
     // (nor does one that took the boat out)
     if (boat === 'aboard') {
         joystick.hidden = true;

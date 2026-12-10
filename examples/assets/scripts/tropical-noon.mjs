@@ -5383,18 +5383,18 @@ const demoShots = (island) => {
     ];
 };
 
-/** The ways round the island: filmed in the demo, and on foot. */
-const MODES = ['demo', 'walk'];
+/** The ways round the island: filmed in the demo, and explored, on foot and under sail. */
+const MODES = ['demo', 'explore'];
 
 /**
- * Where the walk can take the boat out: the middle of the jetty's head, where the boat is moored,
+ * Where the walker can take the boat out: the middle of the jetty's head, where the boat is moored,
  * and how near it the walker comes, in meters: anywhere on the head, or on the last few meters of
  * the jetty before it.
  */
 const BOARDING = { at: onJetty(JETTY.length + JETTY.headDepth * 0.5), reach: 5 };
 
 /**
- * Where the walker is set down when the walk brings the boat back: at the outer end of the jetty's
+ * Where the walker is set down when the boat is brought back: at the outer end of the jetty's
  * head, from where, facing the moored boat, it looks past the boat to the beach.
  */
 const ASHORE = onJetty(JETTY.length + JETTY.headDepth - 0.7, -0.5);
@@ -5402,20 +5402,20 @@ const ASHORE = onJetty(JETTY.length + JETTY.headDepth - 0.7, -0.5);
 /**
  * The camera's ways round the island, and the switch between them, its `mode`. In the demo, as
  * the page opens, the camera films the island shot by shot (see demoShots), round and round, until
- * the mode is set to walk: a click on the view, as wakes the page's sound, leaves it filming.
+ * the mode is set to explore: a click on the view, as wakes the page's sound, leaves it filming.
  * The page's `shot` query parameter, a shot's name or number, holds it on that one shot, for a
  * closer look or a recording. The app fires `noon:cut` with the shot at each cut, so what follows
- * the camera by easing can jump with it. Walking, the walker carries it (see NoonWalk), and from
- * the jetty's head the walk can take the boat out (see `aboard`), when the camera follows the boat
- * instead (see NoonHelm). The app fires `noon:mode` with the mode whenever it changes, and
- * `noon:boat` with where the walk stands with the boat whenever that changes: 'near' enough to
- * take it out, 'aboard', or 'away'.
+ * the camera by easing can jump with it. Exploring, the walker carries it (see NoonWalk), and from
+ * the jetty's head can take the boat out (see `aboard`), when the camera follows the boat instead
+ * (see NoonHelm). The app fires `noon:mode` with the mode whenever it changes, and `noon:boat`
+ * with how things stand with the boat whenever that changes: the walker 'near' enough to take it
+ * out, 'aboard', or 'away'.
  */
 export class NoonView extends Script {
     static scriptName = 'noonView';
 
     /**
-     * The walker, with NoonWalk, which takes the camera when the mode is walk.
+     * The walker, with NoonWalk, which takes the camera while exploring on foot.
      *
      * @attribute
      * @type {EntityType}
@@ -5423,7 +5423,7 @@ export class NoonView extends Script {
     walker = null;
 
     /**
-     * The boat, with NoonHelm, which takes the camera while the walk has the boat out.
+     * The boat, with NoonHelm, which takes the camera while it is out.
      *
      * @attribute
      * @type {EntityType}
@@ -5437,7 +5437,7 @@ export class NoonView extends Script {
     _aboard = false;
 
     /**
-     * Where the walk stood with the boat when the app last fired `noon:boat`.
+     * How things stood with the boat when the app last fired `noon:boat`.
      *
      * @private
      */
@@ -5473,7 +5473,7 @@ export class NoonView extends Script {
     _hold = -1;
 
     /**
-     * How the camera goes round the island: 'demo' or 'walk'.
+     * How the camera goes round the island: 'demo' or 'explore'.
      *
      * @attribute
      * @type {string}
@@ -5492,11 +5492,11 @@ export class NoonView extends Script {
     }
 
     /**
-     * Whether the walk has the boat out. Set, the walker steps aboard, the boat casts off, and the
-     * camera comes round behind it (see NoonHelm); cleared, the boat is moored again, and the
-     * walker set down on the jetty's head, facing it. On the jetty's head, or aboard, the E key
-     * sets it or clears it, as the page's button does. The walk starts on foot unless it is set,
-     * and leaving the walk clears it.
+     * Whether the boat is out. Set, the walker steps aboard, the boat casts off, and the camera
+     * comes round behind it (see NoonHelm); cleared, the boat is moored again, and the walker set
+     * down on the jetty's head, facing it. On the jetty's head, or aboard, the E key sets it or
+     * clears it, as the page's buttons do. Exploring starts on foot unless it is set, and leaving
+     * it clears it.
      *
      * @attribute
      * @type {boolean}
@@ -5504,7 +5504,7 @@ export class NoonView extends Script {
     set aboard(value) {
         if (!!value === this._aboard) return;
         this._aboard = !!value;
-        if (this._started && this._mode === 'walk') {
+        if (this._started && this._mode === 'explore') {
             this._board();
         }
     }
@@ -5518,12 +5518,12 @@ export class NoonView extends Script {
         this.shots = demoShots(this.island);
         this._target = new Vec3();
         this._point = [];
-        // the page's lens, for the walk: the demo changes it shot by shot
+        // the page's lens, for exploring: the demo changes it shot by shot
         this._fov = this.entity.camera.fov;
         // On the jetty's head, E takes the boat out, and aboard, brings it back. It is heard as the
         // key goes down, as a tap quicker than a frame never shows in the keyboard's state.
         const keydown = (event) => {
-            if (event.key === KEY_E && !event.event.repeat && this._mode === 'walk' && this._tell() !== 'away') {
+            if (event.key === KEY_E && !event.event.repeat && this._mode === 'explore' && this._tell() !== 'away') {
                 this.aboard = !this._aboard;
             }
         };
@@ -5555,8 +5555,8 @@ export class NoonView extends Script {
         const mode = this._mode;
         const walk = this.walker.script.noonWalk;
         const helm = this.boat.script.noonHelm;
-        if (from === 'walk') {
-            // a walk that has the boat out brings it back
+        if (from === 'explore') {
+            // leaving with the boat out brings it back
             if (this._aboard) {
                 this._aboard = false;
                 helm.stop();
@@ -5604,16 +5604,16 @@ export class NoonView extends Script {
     }
 
     /**
-     * Fires `noon:boat` if where the walk stands with the boat has changed: 'aboard' while it has
-     * the boat out, 'near' while the walker is on the jetty's head, or nearly, where it can take
-     * the boat out, and otherwise 'away'.
+     * Fires `noon:boat` if how things stand with the boat has changed: 'aboard' while it is out,
+     * 'near' while the walker is on the jetty's head, or nearly, where it can take the boat out,
+     * and otherwise 'away'.
      *
-     * @returns {string} Where the walk stands with the boat.
+     * @returns {string} How things stand with the boat.
      * @private
      */
     _tell() {
         let boat = 'away';
-        if (this._mode === 'walk') {
+        if (this._mode === 'explore') {
             if (this._aboard) {
                 boat = 'aboard';
             } else {
@@ -6810,15 +6810,17 @@ const playStep = (ctx, sounds, out, when, step) => {
  * loud it plays against the island's other sounds, heard from where the camera follows the boat
  * (see CHASE); for those the boat strikes, how hard a strike is heard in full, a softer one as
  * much softer, but never under three tenths as loud (the softest heard, see STRIKES); and where
- * it is in the file, its start and its length, in seconds.
+ * it is in the file, its start and its length, in seconds. A slam or a knock starts a
+ * millisecond before its take strikes, cutting off the take's quiet lead-in, so it is heard as
+ * the boat strikes.
  */
 const SAIL_SOUNDS = {
     lap: { level: 0.8, loop: [0.33, 10] },
     rush: { level: 0.38, loop: [10.91, 10] },
     rigging: { level: 0.26, loop: [21.49, 10] },
     flog: { level: 1.06, loop: [32.07, 6] },
-    slam: { level: 1.26, full: 2.5, shots: [[38.4, 1.54], [40.02, 0.915], [41.015, 0.965]] },
-    knock: { level: 2.67, full: 0.8, shots: [[42.06, 0.45], [42.59, 0.445], [43.115, 0.445], [43.64, 0.375]] },
+    slam: { level: 1.26, full: 2.5, shots: [[38.431, 1.509], [40.053, 0.882], [41.06, 0.92]] },
+    knock: { level: 2.67, full: 0.8, shots: [[42.102, 0.408], [42.62, 0.415], [43.16, 0.4], [43.677, 0.338]] },
     scrape: { level: 3.2, full: 2, shots: [[44.0949, 2.56], [46.7349, 1.45]] },
     creak: { level: 0.46, shots: [[48.2649, 1.27], [49.6149, 0.85], [50.5449, 1.2]] }
 };
@@ -6858,8 +6860,8 @@ const playShot = (ctx, sounds, out, kind, gain) => {
     const volume = ctx.createGain();
     volume.gain.value = gain;
     source.connect(volume).connect(out);
-    // on to a little after its end, as some browsers decode the file a little late
-    source.start(ctx.currentTime + 0.01, start, length + 0.03);
+    // at once, and on to a little after its end, as Safari decodes the file 13 ms late
+    source.start(0, start, length + 0.03);
     return length / source.playbackRate.value;
 };
 
