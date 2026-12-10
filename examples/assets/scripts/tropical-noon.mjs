@@ -4055,6 +4055,15 @@ const HULL_CIRCLES = [[-2.6, 0.35], [-1.6, 0.8], [-0.2, 1.1], [1.4, 1.1], [2.8, 
 const SAIL_RANGE = 540;
 
 /**
+ * What the boat may strike as it sails, each noted as it moves on (see Sailing), and how hard it
+ * must strike it to be heard (see NoonBoat): its boom, the end of its sheet, in radians a second,
+ * faster than the crew lets the sheet out (0.7), since as the sheet is let out the boom follows
+ * it, striking its end all the way; its hull, the jetty; and its keel, dragging over the bottom,
+ * in meters a second.
+ */
+const STRIKES = { slam: 0.8, knock: 0.05, scrape: 0.2 };
+
+/**
  * The boat under sail: where it is and its heading, its way through the water and its turn, its
  * heel, and its boom and jib, each swinging where the wind pushes it, held by its sheet, which the
  * crew trims; in small steps of the forces on it. The wind on its sails, lift and drag, drives it
@@ -4095,17 +4104,20 @@ class Sailing {
         this.jibRate = 0;
         this.jibSheet = this.jib;
         this.rudder = 0;
-        // how fast it goes ahead; how much its sails flog, 0 to 1; how hard its boom last struck
-        // the end of its sheet, and it last struck the bottom or the jetty, in meters a second
+        // how fast it goes ahead; how much its sails flog, 0 to 1; and as it last moved on (see
+        // advance), how hard its boom struck the end of its sheet, in radians a second, and how
+        // hard its hull struck the jetty and how fast it went with its keel on the bottom, in
+        // meters a second
         this.speed = 0;
         this.luff = 0;
         this.slam = 0;
         this.knock = 0;
+        this.scrape = 0;
         this.aground = false;
     }
 
     /**
-     * Moves the boat on.
+     * Moves the boat on, noting afresh what it strikes as it goes (see moor).
      *
      * @param {number} dt - How long to move it on by, in seconds.
      * @param {number} time - The island's clock, at the end of it.
@@ -4114,6 +4126,9 @@ class Sailing {
     advance(dt, time, helm) {
         const steps = Math.min(Math.ceil(dt * 120), 8);
         const h = Math.min(dt, 1 / 15) / steps;
+        this.slam = 0;
+        this.knock = 0;
+        this.scrape = 0;
         for (let i = 1; i <= steps; i++) {
             this.step(h, time - (steps - i) * h, helm);
         }
@@ -4288,6 +4303,7 @@ class Sailing {
             const length = Math.hypot(nx, nz);
             if (length < 1e-9) continue;
             this.aground = true;
+            this.scrape = Math.max(this.scrape, Math.hypot(this.vx, this.vz));
             this.push(wx - this.x, wz - this.z, nx / length, nz / length, into / Math.max(slope, 0.1), 0.15, 0.15);
         }
 
@@ -4318,7 +4334,7 @@ class Sailing {
                 }
                 const nx = ja[0] * ua + jc[0] * uc;
                 const nz = ja[1] * ua + jc[1] * uc;
-                this.push(cx - nx * radius - this.x, cz - nz * radius - this.z, nx, nz, radius - d, 0.2, 0);
+                this.knock = Math.max(this.knock, this.push(cx - nx * radius - this.x, cz - nz * radius - this.z, nx, nz, radius - d, 0.2, 0));
             }
         }
 
@@ -4346,6 +4362,8 @@ class Sailing {
      * @param {number} into - How far in it is.
      * @param {number} bounce - How much of its speed into it comes back.
      * @param {number} friction - How hard it drags along it.
+     * @returns {number} How fast it struck it, in meters a second, if it was still going into it,
+     * or 0.
      */
     push(rx, rz, nx, nz, into, bounce, friction) {
         const move = Math.min(into, 0.05);
@@ -4354,7 +4372,7 @@ class Sailing {
         const pvx = this.vx + this.yawRate * rz;
         const pvz = this.vz - this.yawRate * rx;
         const vn = pvx * nx + pvz * nz;
-        if (vn >= 0) return;
+        if (vn >= 0) return 0;
         const m = 1 / HULL.mass;
         const arm = rz * nx - rx * nz;
         const j = -(1 + bounce) * vn / (m + arm * arm / HULL.yaw);
@@ -4369,7 +4387,7 @@ class Sailing {
         this.vx += jt * tx * m;
         this.vz += jt * tz * m;
         this.yawRate += jt * tarm / HULL.yaw;
-        this.knock = Math.max(this.knock, -vn);
+        return -vn;
     }
 }
 
@@ -4782,7 +4800,9 @@ class SailCloth {
  * swell, its sails set and filling in the trade wind, which blows from astern; or under way, its
  * helm put over by NoonHelm (see Sailing), its fenders brought aboard, its boom and jib swinging
  * where the wind and their sheets put them, and heeling to the wind. Its mainsail is printed with
- * the PlayCanvas mark and name, and both sails are simulated as cloth (see SailCloth).
+ * the PlayCanvas mark and name, and both sails are simulated as cloth (see SailCloth). What it
+ * strikes as it sails is heard: each time it moves on, it fires noon:strike on the app for each
+ * thing it struck hard enough (see STRIKES), with what and how hard (see NoonAudio).
  */
 export class NoonBoat extends Script {
     static scriptName = 'noonBoat';
@@ -4987,6 +5007,11 @@ export class NoonBoat extends Script {
         const t = island.state.time;
         if (this._sailing && dt > 0) {
             motion.advance(dt, t, this.helm);
+            for (const what in STRIKES) {
+                if (motion[what] >= STRIKES[what]) {
+                    this.app.fire('noon:strike', what, motion[what]);
+                }
+            }
         }
         this.entity.setPosition(motion.x, SEA_LEVEL, motion.z);
         this.entity.setEulerAngles(0, motion.heading * math.RAD_TO_DEG, 0);
@@ -6776,15 +6801,79 @@ const playStep = (ctx, sounds, out, when, step) => {
 };
 
 /**
+ * The boat's sounds, from takes made with ElevenLabs' sound effects, cut, filtered and packed one
+ * after another into one file (see SAIL_SOUNDS_URL, and assets/sounds/tropical-noon-sail.txt for
+ * how), each as loud as it goes: four loops, the water lapping at the hull as the boat lies still
+ * and rushing past it under way, the wind in the rigging, and the sails flogging; and a few takes of
+ * each of four sounds, the boom slamming over to the end of its sheet, the hull knocking on the
+ * jetty, the keel dragging over the bottom, and the sheets creaking in their blocks. For each: how
+ * loud it plays against the island's other sounds, heard from where the camera follows the boat
+ * (see CHASE); for those the boat strikes, how hard a strike is heard in full, a softer one as
+ * much softer, but never under three tenths as loud (the softest heard, see STRIKES); and where
+ * it is in the file, its start and its length, in seconds.
+ */
+const SAIL_SOUNDS = {
+    lap: { level: 0.8, loop: [0.33, 10] },
+    rush: { level: 0.38, loop: [10.91, 10] },
+    rigging: { level: 0.26, loop: [21.49, 10] },
+    flog: { level: 1.06, loop: [32.07, 6] },
+    slam: { level: 1.26, full: 2.5, shots: [[38.4, 1.54], [40.02, 0.915], [41.015, 0.965]] },
+    knock: { level: 2.67, full: 0.8, shots: [[42.06, 0.45], [42.59, 0.445], [43.115, 0.445], [43.64, 0.375]] },
+    scrape: { level: 3.2, full: 2, shots: [[44.0949, 2.56], [46.7349, 1.45]] },
+    creak: { level: 0.46, shots: [[48.2649, 1.27], [49.6149, 0.85], [50.5449, 1.2]] }
+};
+
+/**
+ * The file of the boat's sounds (see SAIL_SOUNDS).
+ */
+const SAIL_SOUNDS_URL = 'assets/sounds/tropical-noon-sail.mp3';
+
+/**
+ * The take of each of the boat's sounds played last (see playShot), which the next is not.
+ */
+const lastShots = new Map();
+
+/**
+ * Plays one of the boat's sounds heard once (see SAIL_SOUNDS): one of its takes, never the one
+ * played last, a little higher or lower each time.
+ *
+ * @param {BaseAudioContext} ctx - The context.
+ * @param {AudioBuffer} sounds - The boat's sounds.
+ * @param {AudioNode} out - Where it plays to.
+ * @param {string} kind - Which sound.
+ * @param {number} gain - How loud.
+ * @returns {number} How long it plays, in seconds.
+ */
+const playShot = (ctx, sounds, out, kind, gain) => {
+    const { shots } = SAIL_SOUNDS[kind];
+    let i;
+    do {
+        i = Math.floor(Math.random() * shots.length);
+    } while (shots.length > 1 && i === lastShots.get(kind));
+    lastShots.set(kind, i);
+    const [start, length] = shots[i];
+    const source = ctx.createBufferSource();
+    source.buffer = sounds;
+    source.playbackRate.value = vary(1, 0.05);
+    const volume = ctx.createGain();
+    volume.gain.value = gain;
+    source.connect(volume).connect(out);
+    // on to a little after its end, as some browsers decode the file a little late
+    source.start(ctx.currentTime + 0.01, start, length + 0.03);
+    return length / source.playbackRate.value;
+};
+
+/**
  * The island's sound, made with Web Audio: the lagoon lapping on the sand, the far roar of the surf
  * on the reef, the trade wind in the palms rising and falling with its gusts, now and then a bird,
- * and a walker's footsteps (see playStep). It starts at the first press of a mouse button or a key,
- * or the first tap, as browsers ask (see WAKE_EVENTS), and swells or fades with how near the camera
- * is to the beach. It pauses while the page is hidden, in a tab in the background or a minimized
- * window, and goes on when it is shown again; and while it is `muted`, as the page's sound switch
- * sets it, it fades out and stops, and it fades back in when it is not. On an iPhone it plays with
- * the silent switch on too, as a video does, pausing the sound of other apps as it starts; muted,
- * it stops, and leaves them free to play.
+ * a walker's footsteps (see playStep), and the boat's sounds, as it lies at the jetty or sails (see
+ * SAIL_SOUNDS). It starts at the first press of a mouse button or a key, or the first tap, as
+ * browsers ask (see WAKE_EVENTS), and swells or fades with how near the camera is to the beach. It
+ * pauses while the page is hidden, in a tab in the background or a minimized window, and goes on
+ * when it is shown again; and while it is `muted`, as the page's sound switch sets it, it fades
+ * out and stops, and it fades back in when it is not. On an iPhone it plays with the silent switch
+ * on too, as a video does, pausing the sound of other apps as it starts; muted, it stops, and
+ * leaves them free to play.
  */
 export class NoonAudio extends Script {
     static scriptName = 'noonAudio';
@@ -6796,6 +6885,14 @@ export class NoonAudio extends Script {
      * @type {EntityType}
      */
     camera = null;
+
+    /**
+     * The boat, whose sounds it plays (see NoonBoat).
+     *
+     * @attribute
+     * @type {EntityType}
+     */
+    boat = null;
 
     /**
      * The overall volume.
@@ -6839,6 +6936,7 @@ export class NoonAudio extends Script {
         };
         const click = () => this._wake();
         const step = s => this._step(s);
+        const strike = (what, speed) => this._strike(what, speed);
         const visibility = () => {
             if (document.hidden) {
                 this.context?.suspend();
@@ -6852,6 +6950,7 @@ export class NoonAudio extends Script {
         window.addEventListener('click', click);
         document.addEventListener('visibilitychange', visibility);
         this.app.on('noon:step', step);
+        this.app.on('noon:strike', strike);
         this.on('destroy', () => {
             for (const type of WAKE_EVENTS) {
                 window.removeEventListener(type, wake, true);
@@ -6859,6 +6958,7 @@ export class NoonAudio extends Script {
             window.removeEventListener('click', click);
             document.removeEventListener('visibilitychange', visibility);
             this.app.off('noon:step', step);
+            this.app.off('noon:strike', strike);
             clearTimeout(this._hush);
             this.context?.close();
         });
@@ -6910,17 +7010,30 @@ export class NoonAudio extends Script {
         this.master = master;
         this._fade();
 
-        // the footsteps, which a limiter keeps from clipping as a walker lands from a jump on
-        // dry leaves (see playStep)
-        const steps = ctx.createDynamicsCompressor();
-        steps.threshold.value = -3;
-        steps.knee.value = 6;
-        steps.ratio.value = 8;
-        steps.attack.value = 0.002;
-        steps.release.value = 0.15;
-        steps.connect(master);
-        this.steps = steps;
-        this._loadSteps(ctx);
+        // the footsteps and the boat's sounds, which a limiter keeps from clipping as a walker
+        // lands from a jump on dry leaves, or the boom slams over (see playStep and playShot)
+        const limiter = ctx.createDynamicsCompressor();
+        limiter.threshold.value = -3;
+        limiter.knee.value = 6;
+        limiter.ratio.value = 8;
+        limiter.attack.value = 0.002;
+        limiter.release.value = 0.15;
+        limiter.connect(master);
+        this.limiter = limiter;
+        this._load(ctx, STEP_SOUNDS_URL, 'footsteps').then((sounds) => {
+            this._stepSounds = sounds;
+        });
+
+        // the boat's, as loud as the camera is near it, and to the side it is on (see _hearBoat)
+        const boatPan = ctx.createStereoPanner();
+        boatPan.connect(limiter);
+        const boatGain = ctx.createGain();
+        boatGain.gain.value = 0;
+        boatGain.connect(boatPan);
+        this._boat = { gain: boatGain, pan: boatPan, sounds: null, loops: {}, until: {}, creak: 0 };
+        this._load(ctx, SAIL_SOUNDS_URL, 'boat sounds').then((sounds) => {
+            this._boatLoops(sounds);
+        });
 
         // two seconds of brown noise, looped, for the sea and the wind to be made from
         const noise = ctx.createBuffer(1, ctx.sampleRate * 4, ctx.sampleRate);
@@ -6984,28 +7097,124 @@ export class NoonAudio extends Script {
     _step(step) {
         const ctx = this.context;
         if (ctx?.state === 'running' && !this._muted && this._stepSounds) {
-            playStep(ctx, this._stepSounds, this.steps, ctx.currentTime + 0.01, step);
+            playStep(ctx, this._stepSounds, this.limiter, ctx.currentTime + 0.01, step);
         }
     }
 
     /**
-     * Loads the footsteps' sounds (see STEP_SOUNDS): until they have loaded, steps are not heard.
+     * Loads a file of sounds (see STEP_SOUNDS and SAIL_SOUNDS): until they have loaded, they are
+     * not heard, and if they do not load, never.
      *
      * @param {AudioContext} ctx - The context they play in.
+     * @param {string} url - The file.
+     * @param {string} what - What they are, should they not load.
+     * @returns {Promise<AudioBuffer|null>} The sounds, or null.
      * @private
      */
-    async _loadSteps(ctx) {
+    async _load(ctx, url, what) {
         try {
-            const response = await fetch(STEP_SOUNDS_URL);
+            const response = await fetch(url);
             if (!response.ok) {
                 throw new Error(`${response.status} ${response.statusText}`);
             }
-            this._stepSounds = await ctx.decodeAudioData(await response.arrayBuffer());
+            return await ctx.decodeAudioData(await response.arrayBuffer());
         } catch (error) {
             if (ctx.state !== 'closed') {
-                console.warn(`Tropical Noon's footsteps did not load: ${error.message}`);
+                console.warn(`Tropical Noon's ${what} did not load: ${error.message}`);
             }
+            return null;
         }
+    }
+
+    /**
+     * Sets the boat's looped sounds going, silent until they are heard (see _hearBoat), each from
+     * somewhere along its loop.
+     *
+     * @param {AudioBuffer|null} sounds - The boat's sounds (see SAIL_SOUNDS).
+     * @private
+     */
+    _boatLoops(sounds) {
+        const ctx = this.context;
+        if (!sounds || ctx.state === 'closed') return;
+        const boat = this._boat;
+        boat.sounds = sounds;
+        for (const kind of ['lap', 'rush', 'rigging', 'flog']) {
+            const [start, length] = SAIL_SOUNDS[kind].loop;
+            const source = ctx.createBufferSource();
+            source.buffer = sounds;
+            source.loop = true;
+            source.loopStart = start;
+            source.loopEnd = start + length;
+            const gain = ctx.createGain();
+            gain.gain.value = 0;
+            source.connect(gain).connect(boat.gain);
+            source.start(0, start + Math.random() * length);
+            boat.loops[kind] = { source, gain: gain.gain };
+        }
+    }
+
+    /**
+     * Plays the boat's sounds as it lies at the jetty or sails, from its motion (see Sailing): as
+     * loud as it is near the camera, as from the helm's camera (see CHASE), and louder nearer, and
+     * to the side it is on; the water lapping at its hull as it lies still, rushing past it as it
+     * gathers way, higher the faster it goes; the wind in its rigging, as hard as the wind it
+     * sails in blows; its sails flogging, faster in a harder wind, as they shake; and now and then,
+     * as the wind fills its sails, its sheets creaking.
+     *
+     * @param {object} boat - The boat (see NoonBoat).
+     * @param {Vec3} eye - Where the camera is.
+     * @param {number} now - The context's clock.
+     * @private
+     */
+    _hearBoat(boat, eye, now) {
+        const sound = this._boat;
+        const { motion, sailing } = boat;
+        const at = boat.entity.getPosition();
+        const dx = at.x - eye.x;
+        const dz = at.z - eye.z;
+        const distance = Math.max(Math.hypot(dx, at.y - eye.y, dz), 1);
+        const right = this.camera.right;
+        sound.gain.gain.setTargetAtTime(Math.min(CHASE.distance / distance, 1.4), now, 0.1);
+        sound.pan.pan.setTargetAtTime(0.5 * (dx * right.x + dz * right.z) / distance, now, 0.1);
+        const speed = sailing ? Math.max(motion.speed, 0) : 0;
+        const wind = sailing ? Math.hypot(motion.apparent[0], motion.apparent[1]) : 0;
+        const way = math.smoothstep(0.3, 3, speed);
+        const { lap, rush, rigging, flog } = sound.loops;
+        lap.gain.setTargetAtTime(SAIL_SOUNDS.lap.level * (0.6 + 0.4 * math.smoothstep(0, 0.8, speed)) * (1 - 0.7 * way), now, 0.3);
+        rush.gain.setTargetAtTime(SAIL_SOUNDS.rush.level * way, now, 0.3);
+        rush.source.playbackRate.setTargetAtTime(0.85 + 0.3 * way, now, 0.3);
+        rigging.gain.setTargetAtTime(SAIL_SOUNDS.rigging.level * Math.min((wind / 10) ** 2, 1.2), now, 0.5);
+        flog.gain.setTargetAtTime(SAIL_SOUNDS.flog.level * (sailing ? motion.luff : 0) * Math.min((wind / 7) ** 1.5, 1.2), now, 0.15);
+        flog.source.playbackRate.setTargetAtTime(0.8 + 0.4 * math.smoothstep(3, 10, wind), now, 0.3);
+        if (sailing && now > sound.creak) {
+            const load = (1 - motion.luff) * Math.min((wind / 8) ** 2, 1.3);
+            if (load > 0.2) {
+                playShot(this.context, sound.sounds, sound.gain, 'creak', SAIL_SOUNDS.creak.level * vary(load, 0.3));
+            }
+            sound.creak = now + 4 + Math.random() * 6;
+        }
+    }
+
+    /**
+     * Plays the sound of the boat striking something as it sails (see NoonBoat, which fires
+     * noon:strike with what it struck and how hard), louder the harder it struck: its boom
+     * slamming over to the end of its sheet; its hull knocking on the jetty; or its keel dragging
+     * over the bottom, one drag at a time.
+     *
+     * @param {string} what - What it struck (see STRIKES).
+     * @param {number} speed - How hard: the boom's swing, in radians a second, or the boat's
+     * speed, in meters a second.
+     * @private
+     */
+    _strike(what, speed) {
+        const ctx = this.context;
+        const sound = this._boat;
+        if (ctx?.state !== 'running' || this._muted || !sound?.sounds) return;
+        const now = ctx.currentTime;
+        if (now < (sound.until[what] ?? 0)) return;
+        const { level, full } = SAIL_SOUNDS[what];
+        const length = playShot(ctx, sound.sounds, sound.gain, what, level * math.clamp(speed / full, 0.3, 1));
+        sound.until[what] = now + (what === 'scrape' ? length * 0.8 : 0.12);
     }
 
     _chirp(when, base) {
@@ -7048,6 +7257,10 @@ export class NoonAudio extends Script {
         }
         this.lap.gain.setTargetAtTime(near * (0.12 + 0.5 * rush), ctx.currentTime, 0.2);
         this.wind.gain.setTargetAtTime(0.06 + 0.1 * math.smoothstep(0, 30, eye.y), ctx.currentTime, 0.5);
+        const boat = this.boat?.script?.noonBoat;
+        if (boat && this._boat.sounds) {
+            this._hearBoat(boat, eye, ctx.currentTime);
+        }
         if (ctx.currentTime > this._nextBird) {
             const calls = 1 + Math.floor(Math.random() * 4);
             const base = 2200 + Math.random() * 1600;
