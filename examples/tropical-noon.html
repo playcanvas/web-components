@@ -20,13 +20,18 @@
                 --pc-loading-bar-background: rgba(95, 225, 212, 0.14);
             }
 
-            /* A small card of sea glass in the corner: what the place is, and how to look around. It
-               is as wide as its head, and the hint wraps within that. */
+            /* A small card of sea glass in the corner, with the sound's switch at its side. In the
+               demo it says what the place is, and offers to explore it, and is as wide as its head,
+               the line under the title wrapping within that. Exploring, it holds only the hint for
+               how to walk, or sail, at a width of its own. */
             .noon-panel {
                 position: absolute;
                 left: max(16px, env(safe-area-inset-left));
                 bottom: max(16px, env(safe-area-inset-bottom));
                 box-sizing: border-box;
+                display: flex;
+                align-items: flex-start;
+                gap: 10px;
                 width: fit-content;
                 padding: 10px 10px 11px 16px;
                 background: linear-gradient(180deg, rgba(8, 44, 52, 0.55), rgba(4, 22, 30, 0.72));
@@ -38,8 +43,25 @@
                 font: 400 13px/1.45 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
             }
 
+            .noon-text {
+                flex: 1 1 auto;
+                min-width: 0;
+            }
+
+            .noon-panel[data-mode="explore"] {
+                align-items: center;
+            }
+
+            .noon-panel[data-mode="explore"] .noon-text {
+                width: 300px;
+            }
+
+            .noon-panel[data-mode="explore"] .noon-head {
+                display: none;
+            }
+
             /* (on the narrowest screens the title runs into its own padding, rather than push the
-               switches off the card) */
+               button off the card) */
             .noon-panel h1 {
                 flex: 1 1 auto;
                 min-width: 0;
@@ -50,7 +72,7 @@
                 white-space: nowrap;
             }
 
-            /* The title, and beside it the switch between the demo and exploring, and the sound's */
+            /* The title, and beside it the way out of the demo */
             .noon-head {
                 display: flex;
                 align-items: center;
@@ -104,56 +126,53 @@
                 contain: inline-size;
             }
 
+            .noon-panel[data-mode="explore"] p {
+                margin-top: 0;
+            }
+
             .noon-panel kbd {
                 font: inherit;
                 color: #5fe1d4;
             }
 
-            /* The switch between the demo and exploring, its two halves the same width */
-            .noon-modes {
+            /* The way out of the demo, for good, to explore the island */
+            .noon-explore {
                 flex: none;
-                display: grid;
-                grid-auto-columns: 1fr;
-                grid-auto-flow: column;
-                gap: 2px;
-                padding: 2px;
-                background: rgba(4, 22, 30, 0.5);
-                border: 1px solid rgba(95, 225, 212, 0.18);
-                border-radius: 14px;
-            }
-
-            .noon-mode {
-                padding: 4px 10px;
-                background: none;
+                padding: 6px 14px;
+                background: #5fe1d4;
                 border: 0;
-                border-radius: 12px;
-                color: rgba(246, 236, 214, 0.7);
-                font: 500 12px/1.2 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+                border-radius: 14px;
+                color: #06262e;
+                font: 600 13px/1.2 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
                 letter-spacing: 0.02em;
                 cursor: pointer;
+                transition: background-color 0.2s;
             }
 
-            .noon-mode:hover {
-                color: #fff4dc;
+            .noon-explore:hover {
+                background: #93efe6;
             }
 
-            .noon-mode[aria-pressed="true"] {
-                background: rgba(95, 225, 212, 0.2);
-                color: #fff4dc;
-            }
-
-            .noon-mode:focus-visible {
+            .noon-explore:focus-visible {
                 outline: 1px solid #5fe1d4;
+                outline-offset: 2px;
             }
 
-            /* On the narrowest phones, the title and the switch close up a little to share the row */
+            /* On the narrowest phones, the title and the button close up a little to share the row */
             @media (max-width: 359px) {
                 .noon-panel h1 {
                     font-size: 18px;
                 }
 
-                .noon-mode {
-                    padding: 4px 8px;
+                .noon-explore {
+                    padding: 6px 11px;
+                }
+            }
+
+            /* Docked along the bottom of a narrow screen, the hint takes the card's width */
+            @media (max-width: 720px) {
+                .noon-panel[data-mode="explore"] .noon-text {
+                    width: auto;
                 }
             }
 
@@ -457,27 +476,26 @@
         <!-- The joystick for walking and steering, drawn on a touch screen where the thumb comes down -->
         <div class="noon-joystick" hidden><div class="noon-stick"></div></div>
         <div class="noon-panel example-panel" data-mode="demo" data-mouse="free" data-boat="away">
-            <div class="noon-head">
-                <h1>Tropical Noon</h1>
-                <div class="noon-modes" role="group" aria-label="View">
-                    <button type="button" class="noon-mode" data-mode="demo" aria-pressed="true">Demo</button>
-                    <button type="button" class="noon-mode" data-mode="explore" aria-pressed="false">Explore</button>
+            <div class="noon-text">
+                <div class="noon-head">
+                    <h1>Tropical Noon</h1>
+                    <button type="button" class="noon-explore">Explore</button>
                 </div>
-                <button type="button" class="noon-sound" id="sound-toggle" aria-pressed="true" aria-label="Sound" title="Sound">
-                    <svg class="sound-on" viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/>
-                    </svg>
-                    <svg class="sound-off" viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M11 5 6 9H3v6h3l5 4z"/><path d="m16 9.5 5 5"/><path d="m21 9.5-5 5"/>
-                    </svg>
-                </button>
+                <p class="noon-hint" data-mode="demo">Walk the island, and sail the boat from the jetty.</p>
+                <p class="noon-hint" data-mode="explore" data-input="keys" data-mouse="captured">The mouse looks, <kbd>W A S D</kbd> walk, <kbd>Shift</kbd> runs, <kbd>Space</kbd> jumps. <kbd>Esc</kbd> frees the mouse.</p>
+                <p class="noon-hint" data-mode="explore" data-input="keys" data-mouse="free">Drag to look, <kbd>W A S D</kbd> walk, <kbd>Shift</kbd> runs, <kbd>Space</kbd> jumps.<span class="noon-capture"> Click the view to capture the mouse.</span></p>
+                <p class="noon-hint" data-mode="explore" data-input="touch">Drag on the left to walk, further to run, and on the right to look. Double-tap to jump.</p>
+                <p class="noon-hint" data-boat="aboard" data-input="keys"><kbd>A D</kbd> or <kbd>&larr; &rarr;</kbd> steer, and the crew trims the sails. Drag to look, scroll to zoom.</p>
+                <p class="noon-hint" data-boat="aboard" data-input="touch">Drag on the left to steer, and the crew trims the sails. Drag on the right to look.</p>
             </div>
-            <p class="noon-hint" data-mode="demo">The island, shot by shot. Choose Explore to walk it, and sail the boat from the jetty.</p>
-            <p class="noon-hint" data-mode="explore" data-input="keys" data-mouse="captured">The mouse looks, <kbd>W A S D</kbd> walk, <kbd>Shift</kbd> runs, <kbd>Space</kbd> jumps. <kbd>Esc</kbd> frees the mouse.</p>
-            <p class="noon-hint" data-mode="explore" data-input="keys" data-mouse="free">Drag to look, <kbd>W A S D</kbd> walk, <kbd>Shift</kbd> runs, <kbd>Space</kbd> jumps.<span class="noon-capture"> Click the view to capture the mouse.</span></p>
-            <p class="noon-hint" data-mode="explore" data-input="touch">Drag on the left to walk, further to run, and on the right to look. Double-tap to jump.</p>
-            <p class="noon-hint" data-boat="aboard" data-input="keys"><kbd>A D</kbd> or <kbd>&larr; &rarr;</kbd> steer, and the crew trims the sails. Drag to look, scroll to zoom.</p>
-            <p class="noon-hint" data-boat="aboard" data-input="touch">Drag on the left to steer, and the crew trims the sails. Drag on the right to look.</p>
+            <button type="button" class="noon-sound" id="sound-toggle" aria-pressed="true" aria-label="Sound" title="Sound">
+                <svg class="sound-on" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/>
+                </svg>
+                <svg class="sound-off" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M11 5 6 9H3v6h3l5 4z"/><path d="m16 9.5 5 5"/><path d="m21 9.5-5 5"/>
+                </svg>
+            </button>
         </div>
         <!-- The way aboard the boat from the jetty's head, and back to the jetty, each shown only
              where it goes -->
