@@ -109,7 +109,7 @@ import {
     sailPrintUv,
     unwrap,
     whiteTexture
-} from './tropical-noon-meshes.mjs';
+} from './tropical-asmr-meshes.mjs';
 import {
     BOAT_TRACK,
     BOAT_TRACK_STEP,
@@ -149,7 +149,7 @@ import {
     terrainChunks,
     waterFragmentGLSL,
     waterVertexGLSL
-} from './tropical-noon-shaders.mjs';
+} from './tropical-asmr-shaders.mjs';
 import {
     BOMMIES,
     CANOPY_SIZE,
@@ -182,14 +182,14 @@ import {
     swashReach,
     waveFlow,
     waveHeight
-} from './tropical-noon-world.mjs';
+} from './tropical-asmr-world.mjs';
 
 /**
  * @import { Entity as EntityType } from 'playcanvas';
  */
 
 /**
- * The scripts behind Tropical Noon: the island of the Tropical Island showcase at one moment, a
+ * The scripts behind Tropical ASMR: the island of the Tropical Island showcase at one moment, a
  * clear noon, rebuilt as a place to look at rather than to play. NoonLight hands every shader the
  * light, the air and the sea, from the engine's dynamic sky; NoonTerrain raises the island and
  * the reef; NoonWater lays the sea over them; NoonReef grows the corals, and NoonFish fills the
@@ -199,8 +199,8 @@ import {
  * first person controller; and NoonAudio plays the surf, the breeze and the birds.
  *
  * The world - the island's shape, the waves, the generated textures - is in
- * tropical-noon-world.mjs, the shaders in tropical-noon-shaders.mjs, and the meshes, built from
- * code, in tropical-noon-meshes.mjs.
+ * tropical-asmr-world.mjs, the shaders in tropical-asmr-shaders.mjs, and the meshes, built from
+ * code, in tropical-asmr-meshes.mjs.
  */
 
 // ---------------------------------------------------------------------------------------------
@@ -6629,7 +6629,7 @@ const vary = (value, by) => value * (1 + (Math.random() * 2 - 1) * by);
  * The island's footsteps: bare feet on each kind of ground, from takes made with ElevenLabs'
  * sound effects, cut into single steps, cleaned of the hiss and hum behind them, made as loud as
  * each other and packed one after another into one file (see STEP_SOUNDS_URL, and
- * assets/sounds/tropical-noon-steps.txt for how). For each kind: how loud its steps play, a
+ * assets/sounds/tropical-asmr-steps.txt for how). For each kind: how loud its steps play, a
  * walking step's against the island's other sounds, and where each of its steps is in the file,
  * its start and its length, in seconds. Sand has steps in the leaves strewn over it too, and the
  * sea steps in a film of water, to the ankles, to the knees and to the waist (see stepKind).
@@ -6717,7 +6717,7 @@ const STEP_SOUNDS = {
 /**
  * The file of the footsteps' sounds (see STEP_SOUNDS).
  */
-const STEP_SOUNDS_URL = 'assets/sounds/tropical-noon-steps.mp3';
+const STEP_SOUNDS_URL = 'assets/sounds/tropical-asmr-steps.mp3';
 
 /**
  * How deep the sea is for each of its kinds of footstep (see STEP_SOUNDS), in meters.
@@ -6802,7 +6802,7 @@ const playStep = (ctx, sounds, out, when, step) => {
 
 /**
  * The boat's sounds, from takes made with ElevenLabs' sound effects, cut, filtered and packed one
- * after another into one file (see SAIL_SOUNDS_URL, and assets/sounds/tropical-noon-sail.txt for
+ * after another into one file (see SAIL_SOUNDS_URL, and assets/sounds/tropical-asmr-sail.txt for
  * how), each as loud as it goes: four loops, the water lapping at the hull as the boat lies still
  * and rushing past it under way, the wind in the rigging, and the sails flogging; and a few takes of
  * each of four sounds, the boom slamming over to the end of its sheet, the hull knocking on the
@@ -6828,7 +6828,7 @@ const SAIL_SOUNDS = {
 /**
  * The file of the boat's sounds (see SAIL_SOUNDS).
  */
-const SAIL_SOUNDS_URL = 'assets/sounds/tropical-noon-sail.mp3';
+const SAIL_SOUNDS_URL = 'assets/sounds/tropical-asmr-sail.mp3';
 
 /**
  * The take of each of the boat's sounds played last (see playShot), which the next is not.
@@ -7122,7 +7122,7 @@ export class NoonAudio extends Script {
             return await ctx.decodeAudioData(await response.arrayBuffer());
         } catch (error) {
             if (ctx.state !== 'closed') {
-                console.warn(`Tropical Noon's ${what} did not load: ${error.message}`);
+                console.warn(`Tropical ASMR's ${what} did not load: ${error.message}`);
             }
             return null;
         }

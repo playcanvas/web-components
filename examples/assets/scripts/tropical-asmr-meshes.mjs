@@ -15,13 +15,13 @@ import {
     math
 } from 'playcanvas';
 
-import { JETTY, SEA_LEVEL, noise, random } from './tropical-noon-world.mjs';
+import { JETTY, SEA_LEVEL, noise, random } from './tropical-asmr-world.mjs';
 
 /**
  * The island's things, made from code: a small kit for building meshes, the textures painted for
  * them on canvases, and the jetty, the boat, the palms and trees and the corals built with it.
  * Every builder returns plain geometry - positions, normals, uvs, colors and indices - for
- * tropical-noon.mjs to turn into meshes.
+ * tropical-asmr.mjs to turn into meshes.
  */
 
 // ---------------------------------------------------------------------------------------------
