@@ -50,7 +50,7 @@
                 white-space: nowrap;
             }
 
-            /* The title, and beside it the switch between the demo and walking, and the sound's */
+            /* The title, and beside it the switch between the demo and exploring, and the sound's */
             .noon-head {
                 display: flex;
                 align-items: center;
@@ -109,7 +109,7 @@
                 color: #5fe1d4;
             }
 
-            /* The switch between the demo and walking, its two halves the same width */
+            /* The switch between the demo and exploring, its two halves the same width */
             .noon-modes {
                 flex: none;
                 display: grid;
@@ -146,9 +146,20 @@
                 outline: 1px solid #5fe1d4;
             }
 
+            /* On the narrowest phones, the title and the switch close up a little to share the row */
+            @media (max-width: 359px) {
+                .noon-panel h1 {
+                    font-size: 18px;
+                }
+
+                .noon-mode {
+                    padding: 4px 8px;
+                }
+            }
+
             /* Only the hint for the mode in force shows, and for what works the view: the mouse
-               and the keys, or a touch screen. Near the moored boat, or aboard it, the boat's hint
-               shows in place of the walk's. */
+               and the keys, or a touch screen. Aboard the boat, the boat's hint shows in place of
+               the walk's. */
             .noon-hint {
                 display: none;
             }
@@ -158,39 +169,111 @@
             }
 
             @media (hover: hover) {
-                .noon-panel[data-mode="walk"][data-boat="away"][data-mouse="captured"] .noon-hint[data-mouse="captured"],
-                .noon-panel[data-mode="walk"][data-boat="away"]:not([data-mouse="captured"]) .noon-hint[data-mouse="free"],
-                .noon-panel[data-boat="near"] .noon-hint[data-boat="near"][data-input="keys"],
+                .noon-panel[data-mode="explore"]:not([data-boat="aboard"])[data-mouse="captured"] .noon-hint[data-mouse="captured"],
+                .noon-panel[data-mode="explore"]:not([data-boat="aboard"]):not([data-mouse="captured"]) .noon-hint[data-mouse="free"],
                 .noon-panel[data-boat="aboard"] .noon-hint[data-boat="aboard"][data-input="keys"] {
                     display: block;
                 }
             }
 
             @media (hover: none) {
-                .noon-panel[data-mode="walk"][data-boat="away"] .noon-hint[data-mode="walk"][data-input="touch"],
-                .noon-panel[data-boat="near"] .noon-hint[data-boat="near"][data-input="touch"],
+                .noon-panel[data-mode="explore"]:not([data-boat="aboard"]) .noon-hint[data-mode="explore"][data-input="touch"],
                 .noon-panel[data-boat="aboard"] .noon-hint[data-boat="aboard"][data-input="touch"] {
                     display: block;
                 }
             }
 
-            /* On a touch screen, the button that takes the boat out, or brings it back */
-            .noon-board {
-                display: block;
-                margin-top: 8px;
-                padding: 7px 16px;
-                background: rgba(95, 225, 212, 0.2);
-                border: 1px solid rgba(95, 225, 212, 0.45);
-                border-radius: 14px;
+            /* The way aboard the moored boat, and back to the jetty: a button low in the middle of
+               the view, which comes up as the walker reaches the jetty's head, and again once
+               aboard, and glows a moment to catch the eye. Where it would run into the panel, it
+               rides above it, by the panel's reach up the view, which js/tropical-noon.mjs
+               publishes. On a touch screen it drops in at the top instead, clear of the thumbs
+               that walk, steer and look, and of the boat, and leaves off its key, E. */
+            .noon-action {
+                position: absolute;
+                left: 50%;
+                bottom: max(24px, env(safe-area-inset-bottom));
+                display: flex;
+                align-items: center;
+                gap: 10px;
+                padding: 6px 18px 6px 6px;
+                background: linear-gradient(180deg, rgba(8, 44, 52, 0.62), rgba(4, 22, 30, 0.78));
+                border: 1px solid rgba(95, 225, 212, 0.55);
+                border-radius: 20px;
+                backdrop-filter: blur(14px);
+                -webkit-backdrop-filter: blur(14px);
                 color: #fff4dc;
-                font: 500 13px/1.2 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-                letter-spacing: 0.02em;
+                font: 500 15px/1.2 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+                letter-spacing: 0.01em;
+                white-space: nowrap;
                 cursor: pointer;
+                transform: translateX(-50%);
+                animation: noon-action-in 0.35s ease-out, noon-action-glow 1.4s ease-in-out 0.35s 2;
             }
 
-            .noon-board:focus-visible {
+            .noon-action[hidden] {
+                display: none;
+            }
+
+            .noon-action:hover {
+                border-color: #5fe1d4;
+            }
+
+            .noon-action:focus-visible {
                 outline: 1px solid #5fe1d4;
-                outline-offset: 2px;
+                outline-offset: 3px;
+            }
+
+            .noon-action kbd {
+                display: grid;
+                place-items: center;
+                box-sizing: border-box;
+                min-width: 26px;
+                height: 26px;
+                padding: 0 6px;
+                background: rgba(255, 244, 220, 0.92);
+                border-radius: 14px;
+                color: #06262e;
+                font: 600 13px/1 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+            }
+
+            @media (hover: hover) and (max-width: 960px) {
+                .noon-action {
+                    bottom: calc(var(--noon-panel-reach, 120px) + 12px);
+                }
+            }
+
+            @media (hover: none) {
+                .noon-action {
+                    top: max(16px, env(safe-area-inset-top));
+                    bottom: auto;
+                    padding: 10px 22px;
+                    animation-name: noon-action-drop, noon-action-glow;
+                }
+
+                .noon-action kbd {
+                    display: none;
+                }
+            }
+
+            @keyframes noon-action-in {
+                from {
+                    opacity: 0;
+                    transform: translate(-50%, 10px);
+                }
+            }
+
+            @keyframes noon-action-drop {
+                from {
+                    opacity: 0;
+                    transform: translate(-50%, -10px);
+                }
+            }
+
+            @keyframes noon-action-glow {
+                50% {
+                    box-shadow: 0 0 0 5px rgba(95, 225, 212, 0.2), 0 0 26px rgba(95, 225, 212, 0.4);
+                }
             }
 
             /* Where the browser will not capture the mouse, the walk hint does not offer to */
@@ -226,8 +309,9 @@
                 background: rgba(246, 236, 214, 0.35);
             }
 
-            /* ?hud=0 hides the card, for recordings and screenshots */
-            .hud-off .noon-panel {
+            /* ?hud=0 hides the card and the boat's button, for recordings and screenshots */
+            .hud-off .noon-panel,
+            .hud-off .noon-action {
                 display: none;
             }
         </style>
@@ -266,7 +350,7 @@
                 </pc-entity>
 
                 <!-- The walker: a capsule for the engine's first person controller, which the view
-                     gives it, with the camera at its eyes, while the mode is walk -->
+                     gives it, with the camera at its eyes, while exploring on foot -->
                 <pc-entity name="walker" enabled="false">
                     <pc-collision type="capsule" radius="0.35" height="1.8"></pc-collision>
                     <pc-rigid-body type="dynamic" angular-factor="0 0 0" mass="100" friction="0.5" restitution="0"></pc-rigid-body>
@@ -347,7 +431,7 @@
                     </pc-script>
                 </pc-entity>
 
-                <!-- The jetty, and the boat moored at its head, until a walk takes it out -->
+                <!-- The jetty, and the boat moored at its head, until it is taken out sailing -->
                 <pc-entity name="jetty">
                     <pc-script>
                         <pc-script-instance name="noonJetty"></pc-script-instance>
@@ -377,7 +461,7 @@
                 <h1>Tropical Noon</h1>
                 <div class="noon-modes" role="group" aria-label="View">
                     <button type="button" class="noon-mode" data-mode="demo" aria-pressed="true">Demo</button>
-                    <button type="button" class="noon-mode" data-mode="walk" aria-pressed="false">Walk</button>
+                    <button type="button" class="noon-mode" data-mode="explore" aria-pressed="false">Explore</button>
                 </div>
                 <button type="button" class="noon-sound" id="sound-toggle" aria-pressed="true" aria-label="Sound" title="Sound">
                     <svg class="sound-on" viewBox="0 0 24 24" aria-hidden="true">
@@ -388,15 +472,17 @@
                     </svg>
                 </button>
             </div>
-            <p class="noon-hint" data-mode="demo">The island, shot by shot. Choose Walk to explore it on foot, and sail the boat from the jetty.</p>
-            <p class="noon-hint" data-mode="walk" data-input="keys" data-mouse="captured">The mouse looks, <kbd>W A S D</kbd> walk, <kbd>Shift</kbd> runs, <kbd>Space</kbd> jumps. <kbd>Esc</kbd> frees the mouse.</p>
-            <p class="noon-hint" data-mode="walk" data-input="keys" data-mouse="free">Drag to look, <kbd>W A S D</kbd> walk, <kbd>Shift</kbd> runs, <kbd>Space</kbd> jumps.<span class="noon-capture"> Click the view to capture the mouse.</span></p>
-            <p class="noon-hint" data-mode="walk" data-input="touch">Drag on the left to walk, further to run, and on the right to look. Double-tap to jump.</p>
-            <p class="noon-hint" data-boat="near" data-input="keys">The boat is moored here: <kbd>E</kbd> takes it out.</p>
-            <p class="noon-hint" data-boat="near" data-input="touch">The boat is moored here. <button type="button" class="noon-board">Take it out</button></p>
-            <p class="noon-hint" data-boat="aboard" data-input="keys"><kbd>A D</kbd> or <kbd>&larr; &rarr;</kbd> steer, and the crew trims the sails. Drag to look, scroll to zoom. <kbd>E</kbd> takes you back to the jetty.</p>
-            <p class="noon-hint" data-boat="aboard" data-input="touch">Drag on the left to steer, and the crew trims the sails. Drag on the right to look. <button type="button" class="noon-board">Back to the jetty</button></p>
+            <p class="noon-hint" data-mode="demo">The island, shot by shot. Choose Explore to walk it, and sail the boat from the jetty.</p>
+            <p class="noon-hint" data-mode="explore" data-input="keys" data-mouse="captured">The mouse looks, <kbd>W A S D</kbd> walk, <kbd>Shift</kbd> runs, <kbd>Space</kbd> jumps. <kbd>Esc</kbd> frees the mouse.</p>
+            <p class="noon-hint" data-mode="explore" data-input="keys" data-mouse="free">Drag to look, <kbd>W A S D</kbd> walk, <kbd>Shift</kbd> runs, <kbd>Space</kbd> jumps.<span class="noon-capture"> Click the view to capture the mouse.</span></p>
+            <p class="noon-hint" data-mode="explore" data-input="touch">Drag on the left to walk, further to run, and on the right to look. Double-tap to jump.</p>
+            <p class="noon-hint" data-boat="aboard" data-input="keys"><kbd>A D</kbd> or <kbd>&larr; &rarr;</kbd> steer, and the crew trims the sails. Drag to look, scroll to zoom.</p>
+            <p class="noon-hint" data-boat="aboard" data-input="touch">Drag on the left to steer, and the crew trims the sails. Drag on the right to look.</p>
         </div>
+        <!-- The way aboard the boat from the jetty's head, and back to the jetty, each shown only
+             where it goes -->
+        <button type="button" class="noon-action" data-boat="near" hidden><kbd>E</kbd>Sail the boat</button>
+        <button type="button" class="noon-action" data-boat="aboard" hidden><kbd>E</kbd>Back to the jetty</button>
         <script type="module">
             if (new URLSearchParams(window.location.search).get('hud') === '0') {
                 document.body.classList.add('hud-off');
