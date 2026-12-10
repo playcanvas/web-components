@@ -1487,26 +1487,35 @@ export const SAILS = (() => {
 /**
  * What each sail's cloth is kept out of (see SailCloth), each a capsule a little thicker than
  * what it stands for, from one end to the other, and its radius: the mainsail out of the mast and
- * the boom, and, let out as it is, the starboard shrouds and spreader it presses against; the jib
- * out of the mast.
+ * the boom (second, for it swings: see SAIL_BOOM), and, let out, the shrouds and spreader it
+ * presses against on either side; the jib out of the mast.
  */
 export const SAIL_OBSTACLES = (() => {
     const { mast, boom, hounds, spreaders, chainplate, lower } = RIG;
     const sweep = spreaders.sweep * Math.PI / 180;
-    const tip = [spreaders.length * Math.cos(sweep), spreaders.height, mast.z + spreaders.length * Math.sin(sweep)];
     const mastCapsule = [[0, mast.foot, mast.z], [0, mast.top, mast.z], mast.radius + 0.012];
+    const shrouds = (side) => {
+        const tip = [side * spreaders.length * Math.cos(sweep), spreaders.height, mast.z + spreaders.length * Math.sin(sweep)];
+        return [
+            [[side * 0.04, hounds - 0.02, mast.z], tip, 0.03],
+            [tip, [side * chainplate[0], chainplate[1], chainplate[2]], 0.03],
+            [[side * 0.045, spreaders.height - 0.05, mast.z], [side * lower[0], lower[1], lower[2]], 0.03],
+            [[side * mast.radius, spreaders.height, mast.z], tip, 0.035]
+        ];
+    };
     return {
         main: [
             mastCapsule,
             [GOOSENECK, add(GOOSENECK, scale(BOOM_DIRECTION, boom.length)), boom.radius + 0.015],
-            [[0.04, hounds - 0.02, mast.z], tip, 0.03],
-            [tip, chainplate, 0.03],
-            [[0.045, spreaders.height - 0.05, mast.z], lower, 0.03],
-            [[mast.radius, spreaders.height, mast.z], tip, 0.035]
+            ...shrouds(1),
+            ...shrouds(-1)
         ],
         jib: [mastCapsule]
     };
 })();
+
+/** Which of the mainsail's obstacles is the boom (see SAIL_OBSTACLES). */
+export const SAIL_BOOM = 1;
 
 /**
  * A point on a sail, in the boat's frame, from where it is on the sail laid flat (see buildSail).
@@ -1615,6 +1624,7 @@ const cleat = (geo, at, along, color, size = 0.08) => {
  */
 const buildRig = () => {
     const spars = new Geo();
+    const boomGeo = new Geo();
     const wire = new Geo();
     const rope = new Geo();
     const { mast, boom, hounds, spreaders, chainplate, lower, stem, stern } = RIG;
@@ -1642,14 +1652,16 @@ const buildRig = () => {
         spars.box(tip, AXES, [0.016, 0.03, 0.016], RIGGING.fitting);
     }
 
-    // The boom, from its gooseneck on the mast's after face out to its end fitting
+    // The boom, from its gooseneck on the mast's after face out to its end fitting, with the
+    // mainsheet's block under its end: in a geometry of its own, to swing (see NoonBoat)
     const along = BOOM_DIRECTION;
     const across = [-along[2], 0, along[0]];
     const boomAt = d => add(GOOSENECK, scale(along, d));
     const BOOM_AXES = [across, [0, 1, 0], along];
-    spars.cylinder(boomAt(0.03), boomAt(boom.length), boom.radius, boom.radius, 12, 4, spar, true);
-    spars.box(boomAt(0.01), BOOM_AXES, [0.03, 0.045, 0.035], RIGGING.fitting);
-    spars.box(boomAt(boom.length + 0.012), BOOM_AXES, [boom.radius + 0.004, boom.radius + 0.006, 0.02], RIGGING.fitting);
+    boomGeo.cylinder(boomAt(0.03), boomAt(boom.length), boom.radius, boom.radius, 12, 4, spar, true);
+    boomGeo.box(boomAt(0.01), BOOM_AXES, [0.03, 0.045, 0.035], RIGGING.fitting);
+    boomGeo.box(boomAt(boom.length + 0.012), BOOM_AXES, [boom.radius + 0.004, boom.radius + 0.006, 0.02], RIGGING.fitting);
+    boomGeo.box(add(boomAt(boom.length - 0.3), [0, -boom.radius - 0.06, 0]), BOOM_AXES, [0.022, 0.035, 0.028], RIGGING.fitting);
 
     // The standing rigging: the forestay, from its fitting on the stem; the backstay, from the
     // crane down to the transom; and each side, the cap shroud from the hounds over its
@@ -1680,11 +1692,9 @@ const buildRig = () => {
         spars.box(sailPoint(jibFrame, 0, y), [[1, 0, 0], jibFrame.up, cross([1, 0, 0], jibFrame.up)], [0.008, 0.02, 0.012], RIGGING.wire);
     }
 
-    // The running rigging: the main halyard down the mast's face to its cleat; the jib halyard,
-    // from the jib's head up to its sheave over the forestay and down the mast; the mainsheet,
-    // two parts from a block under the boom's end to the traveler's car; the vang, two parts from
-    // the boom down to the mast's foot; and the jib's sheets, from its clew aft to the fairleads
-    // and the winches, the lazy one round the front of the mast to the port side
+    // The halyards: the main's down the mast's face to its cleat; the jib's, from the jib's head
+    // up to its sheave over the forestay and down the mast. The sheets and the vang move with
+    // the boom and the jib (see buildRunningRigging); their fairleads and the vang's foot stay.
     const halyardAt = (y, radius, a) => [Math.sin(a) * (radius + 0.005), y, mast.z - Math.cos(a) * (radius + 0.005)];
     const cleatAt = 1.1 + mast.foot;
     rigLine(rope, halyardAt(mast.top - 0.06, mast.tip, -0.7), halyardAt(hounds + 0.06, mast.radius, -0.7), 0.004, RIGGING.halyard);
@@ -1696,44 +1706,120 @@ const buildRig = () => {
     rigLine(rope, sheave, halyardAt(cleatAt, mast.radius, 0.6), 0.004, RIGGING.rope);
     spars.box(halyardAt(cleatAt - 0.02, mast.radius - 0.003, 0.6), AXES, [0.012, 0.035, 0.012], RIGGING.fitting);
 
-    const { from, to } = BOAT.cockpit;
-    const traveler = (to - 0.5) * BOAT.length + 0.07;
-    const travelerY = deckHeightAt(to, 0.55) + 0.035;
-    const sheetTop = add(boomAt(boom.length - 0.3), [0, -boom.radius - 0.06, 0]);
-    const sheetFoot = [0.55, travelerY + 0.05, traveler];
-    spars.box(sheetTop, BOOM_AXES, [0.022, 0.035, 0.028], RIGGING.fitting);
-    spars.box(sheetFoot, AXES, [0.028, 0.035, 0.022], RIGGING.fitting);
-    const sheetAcross = normalize(cross(sub(sheetFoot, sheetTop), [0, 1, 0]));
+    spars.box(RUNNING.vangFoot, AXES, [0.02, 0.03, 0.02], RIGGING.fitting);
     for (const side of [-1, 1]) {
-        const off = scale(sheetAcross, side * 0.013);
-        rigLine(rope, add(sheetTop, off), add(sheetFoot, off), 0.0045, RIGGING.sheet);
+        spars.box(add(RUNNING.fairlead(side), [0, -0.015, 0]), AXES, [0.018, 0.022, 0.03], RIGGING.fitting);
     }
-    const vangTop = add(boomAt(0.7), [0, -boom.radius, 0]);
-    const vangFoot = [0, mast.foot + 0.12, mast.z + mast.radius + 0.015];
-    for (const side of [-1, 1]) {
-        rigLine(rope, add(vangTop, [side * 0.01, 0, 0]), add(vangFoot, [side * 0.01, 0, 0]), 0.004, RIGGING.rope);
-    }
-    spars.box(vangFoot, AXES, [0.02, 0.03, 0.02], RIGGING.fitting);
 
-    const clew = sailPoint(jibFrame, SAILS.jib.span, SAILS.jib.clew * SAILS.jib.height);
-    const lead = t => {
+    return { spars, boom: boomGeo, wire, rope };
+};
+
+/**
+ * Where the running rigging is led, in the boat's frame: the traveler, across the cockpit's
+ * after end, its height and how far it runs either side; the vang's foot on the mast; the jib
+ * sheets' fairleads and winches, each side; and where the lazy jib sheet passes the mast's front.
+ */
+export const RUNNING = (() => {
+    const { from, to } = BOAT.cockpit;
+    const { mast } = RIG;
+    const lead = (t, side) => {
         const x = halfBeamAt(t) - 0.13;
-        return [x, deckHeightAt(t, x) + 0.045, (t - 0.5) * BOAT.length];
+        return [side * x, deckHeightAt(t, x) + 0.045, (t - 0.5) * BOAT.length];
     };
     const winchAt = (t, side) => {
         const x = side * (halfBeamAt(t) - BOAT.cockpit.inset + 0.15);
         return [x, deckHeightAt(t, Math.abs(x)) + 0.12, (t - 0.5) * BOAT.length];
     };
-    const fairlead = lead(from - 0.04);
-    const port = [-fairlead[0], fairlead[1], fairlead[2]];
-    rigPath(rope, [clew, fairlead, winchAt(from + 0.05, 1)], 0.0045, RIGGING.sheet, 0.02);
-    const aheadOfMast = [0.05, mast.foot + 0.05, mast.z - 0.25];
-    rigPath(rope, [clew, aheadOfMast, port, winchAt(from + 0.05, -1)], 0.0045, RIGGING.sheet, 0.06);
-    for (const p of [fairlead, port]) {
-        spars.box(add(p, [0, -0.015, 0]), AXES, [0.018, 0.022, 0.03], RIGGING.fitting);
-    }
+    return {
+        traveler: { z: (to - 0.5) * BOAT.length + 0.07, y: deckHeightAt(to, 0.55) + 0.012, reach: 0.55 },
+        vangFoot: [0, mast.foot + 0.12, mast.z + mast.radius + 0.015],
+        fairlead: side => lead(from - 0.04, side),
+        winch: side => winchAt(from + 0.05, side),
+        aheadOfMast: side => [side * 0.05, mast.foot + 0.05, mast.z - 0.25]
+    };
+})();
 
-    return { spars, wire, rope };
+/**
+ * A point on the boom, let out to an angle: so far out along it from the gooseneck, and below it.
+ *
+ * @param {number} angle - How far the boom is let out, in radians from straight aft, to starboard
+ * positive.
+ * @param {number} along - How far out along it.
+ * @param {number} [below] - How far below its middle.
+ * @returns {number[]} The point, in the boat's frame.
+ */
+export const boomPoint = (angle, along, below = 0) => [
+    GOOSENECK[0] + Math.sin(angle) * along,
+    GOOSENECK[1] - below,
+    GOOSENECK[2] + Math.cos(angle) * along
+];
+
+/**
+ * Where the mainsail's clew is with the boom let out to an angle: at the boom's end, as it is cut
+ * (see SAIL_FRAMES), turned about the gooseneck with the boom.
+ *
+ * @param {number} angle - The boom's angle, in radians (see boomPoint).
+ * @returns {number[]} The point, in the boat's frame.
+ */
+export const mainClewAt = (angle) => {
+    const { frame, span } = SAILS.main;
+    const p = sailPoint(frame, span, 0);
+    const turn = angle - RIG.boom.angle * Math.PI / 180;
+    const x = p[0] - GOOSENECK[0];
+    const z = p[2] - GOOSENECK[2];
+    return [GOOSENECK[0] + x * Math.cos(turn) + z * Math.sin(turn), p[1], GOOSENECK[2] - x * Math.sin(turn) + z * Math.cos(turn)];
+};
+
+/**
+ * Where the jib's clew is, turned about the forestay to an angle from the centerline, and drawn in
+ * toward the forestay by a share of its span, as it is while it crosses the foredeck in front of
+ * the mast in a tack.
+ *
+ * @param {number} angle - How far the jib is let out, in radians, to starboard positive.
+ * @param {number} [reach] - The share of its span the clew stands out from the luff.
+ * @returns {number[]} The point, in the boat's frame.
+ */
+export const jibClewAt = (angle, reach = 1) => {
+    const { frame, span, clew, height } = SAILS.jib;
+    const up = frame.up;
+    const across = add(scale([0, -up[2], up[1]], Math.cos(angle)), [Math.sin(angle), 0, 0]);
+    return add(frame.tack, add(scale(across, span * reach), scale(up, clew * height)));
+};
+
+/**
+ * Adds the boat's running rigging, as it is trimmed: the mainsheet's two parts, from the block
+ * under the boom's end down to the traveler's car, which runs out under it to leeward; the vang's
+ * two parts, from the boom down to the mast's foot; and the jib's sheets from its clew, the working
+ * sheet to leeward through its fairlead to its winch, and the lazy sheet slack round the front of
+ * the mast to the other side's. Rebuilt as the boom swings and the jib's clew moves (see
+ * NoonBoat), always with the same number of vertices.
+ *
+ * @param {Geo} geo - The geometry to add it to.
+ * @param {number} boom - The boom's angle, in radians (see boomPoint).
+ * @param {number[]} clew - Where the jib's clew is, in the boat's frame.
+ */
+export const buildRunningRigging = (geo, boom, clew) => {
+    const { boom: { length, radius } } = RIG;
+    const { traveler } = RUNNING;
+    const AXES = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+    const top = boomPoint(boom, length - 0.3, radius + 0.06);
+    const car = math.clamp(Math.sin(boom) * 2, -1, 1) * traveler.reach;
+    const foot = [car, traveler.y + 0.073, traveler.z];
+    geo.box([car, traveler.y + 0.02, traveler.z], AXES, [0.035, 0.012, 0.03], RIGGING.fitting);
+    geo.box(foot, AXES, [0.028, 0.035, 0.022], RIGGING.fitting);
+    const sheetAcross = normalize(cross(sub(foot, top), [0, 1, 0]));
+    for (const side of [-1, 1]) {
+        const off = scale(sheetAcross, side * 0.013);
+        rigLine(geo, add(top, off), add(foot, off), 0.0045, RIGGING.sheet);
+    }
+    const vangTop = boomPoint(boom, 0.7, radius);
+    const vangAcross = [Math.cos(boom) * 0.01, 0, -Math.sin(boom) * 0.01];
+    for (const side of [-1, 1]) {
+        rigLine(geo, add(vangTop, scale(vangAcross, side)), add(RUNNING.vangFoot, scale(vangAcross, side)), 0.004, RIGGING.rope);
+    }
+    const side = clew[0] < 0 ? -1 : 1;
+    rigPath(geo, [clew, RUNNING.fairlead(side), RUNNING.winch(side)], 0.0045, RIGGING.sheet, 0.02);
+    rigPath(geo, [clew, RUNNING.aheadOfMast(side), RUNNING.fairlead(-side), RUNNING.winch(-side)], 0.0045, RIGGING.sheet, 0.06);
 };
 
 /**
@@ -2069,20 +2155,21 @@ export const buildBoat = () => {
     const travelerY = deckHeightAt(to, 0.55) + 0.012;
     paint.box([0, travelerY, travelerZ], AXES, [0.62, 0.012, 0.02], metal);
     for (const side of [-1, 1]) paint.box([side * 0.63, travelerY + 0.005, travelerZ], AXES, [0.02, 0.02, 0.025], RIGGING.fitting);
-    paint.box([0.55, travelerY + 0.02, travelerZ], AXES, [0.035, 0.012, 0.03], RIGGING.fitting);
 
-    // The fenders, hung over the port side against the jetty, each from the toe rail
+    // The fenders, hung over the port side against the jetty, each from the toe rail (taken
+    // aboard when the boat sails)
+    const fenders = new Geo();
     for (const t of [0.25, 0.52]) {
         const b = halfBeamAt(t);
         const top = [-(b + 0.085), 0.52, zAt(t)];
         const bottom = [-(hullHalfWidth(t, 0.18) + 0.085), 0.12, zAt(t)];
-        paint.cylinder(bottom, top, 0.085, 0.085, 14, 3, () => [0.05, 0.09, 0.22, 1], true);
-        paint.sphere(bottom, [0.083, 0.03, 0.083], 12, 6, [0.05, 0.09, 0.22, 1]);
-        rigLine(paint, add(top, [0, 0.02, 0]), [-(b - 0.03), deckHeightAt(t, b - 0.03) + 0.03, zAt(t)], 0.005, RIGGING.rope);
+        fenders.cylinder(bottom, top, 0.085, 0.085, 14, 3, () => [0.05, 0.09, 0.22, 1], true);
+        fenders.sphere(bottom, [0.083, 0.03, 0.083], 12, 6, [0.05, 0.09, 0.22, 1]);
+        rigLine(fenders, add(top, [0, 0.02, 0]), [-(b - 0.03), deckHeightAt(t, b - 0.03) + 0.03, zAt(t)], 0.005, RIGGING.rope);
     }
 
-    const { spars, wire, rope } = buildRig();
-    return { skin, deck, paint, wood, spars, wire, rope };
+    const { spars, boom, wire, rope } = buildRig();
+    return { skin, deck, paint, wood, spars, boom, fenders, wire, rope };
 };
 
 /** How wide a span of the boat, across it, its deck's texture covers. */

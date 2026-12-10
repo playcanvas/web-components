@@ -15,7 +15,7 @@
  * perfectly clear.
  */
 
-import { BOAT, BOAT_PLAN, BVH_DEPTH, RIG, SAILS, SAIL_PRINT, sailPoint } from './tropical-noon-meshes.mjs';
+import { BOAT, BOAT_PLAN, BVH_DEPTH, RIG, SAILS, SAIL_PRINT } from './tropical-noon-meshes.mjs';
 import { BAND_SKIRT, JETTY, MIRROR_KINDS, MIRROR_PALM_PACK, MIRROR_TOP_LEVEL, MOORING, REEF_BAND, REEF_PAST_OFFSET, RIPPLE_WAVES, SHORE_OFFSET, SWASH, breakerGLSL, reefSurfGLSL, swashGLSL, wavesGLSL } from './tropical-noon-world.mjs';
 
 /** A number for GLSL: always with a decimal point. */
@@ -25,10 +25,8 @@ const f = n => n.toFixed(4);
 const SAIL_TRANSMITTANCE = 0.4;
 
 /**
- * What can hide the water from the eye, as boxes in the jetty's frame (along it, up, across it):
- * the walkway's deck and the platform's at its head, each with the joists under it, and the boat
- * moored alongside the head. Beneath the deck the view passes between the piles to the water
- * under the jetty, so the deck's boxes reach down only as far as its joists.
+ * Where the boat lies at its mooring, in the jetty's frame (along it, up, across it): for the
+ * rings its hull sends out there (see ringsGLSL).
  */
 const mooringAlong = (MOORING.x - JETTY.x) * JETTY.dirX + (MOORING.z - JETTY.z) * JETTY.dirZ;
 const mooringAcross = (MOORING.x - JETTY.x) * -JETTY.dirZ + (MOORING.z - JETTY.z) * JETTY.dirX;
@@ -45,14 +43,29 @@ const linearGLSL = rgb => `vec3(${rgb.map((c) => {
 }).join(', ')})`;
 
 /**
- * The boat's plan at a level (see BOAT_PLAN), for islandHullPlan, in the jetty's frame: along it
- * is the boat's -z.
+ * The boat's plan at a level (see BOAT_PLAN), for islandHullPlan, in the boat's frame as the
+ * shaders take it (see islandBoatFrame): along it is the boat's -z.
  *
- * @param {{ middle: number, half: number, beam: number, shoulder: number, stern: number }} plan - The plan.
- * @returns {string} The plan and its stern's share, as islandHullPlan takes them.
+ * @param {{ middle: number, half: number, beam: number, shoulder: number }} plan - The plan.
+ * @returns {string} The plan, as islandHullPlan takes it, less its stern's share.
  */
-const planGLSL = ({ middle, half, beam, shoulder, stern }) => `vec4(${f(-middle)}, ${f(half)}, ${f(beam)}, ${f(middle - shoulder)}), ${f(stern)}`;
+const planGLSL = ({ middle, half, beam, shoulder }) => `vec4(${f(-middle)}, ${f(half)}, ${f(beam)}, ${f(middle - shoulder)})`;
+
+/**
+ * What can hide the water from the eye: the jetty, as boxes in its frame (along it, up, across
+ * it), the walkway's deck and the platform's at its head, each with the joists under it, and the
+ * boat, wherever it is, in its own frame. Beneath the deck the view passes between the piles to
+ * the water under the jetty, so the deck's boxes reach down only as far as its joists.
+ */
 const standingGLSL = /* glsl */ `
+    // The boat, wherever it is (see NoonBoat): the world into its frame, from its middle at the
+    // waterline, along it toward its bow, up its mast, and across it to starboard, as it heels and
+    // pitches; and its sails' corners in that frame, the mainsail's tack, head, clew and the
+    // middle of its leech, then the jib's tack, head and clew, and the box round them and the mast
+    uniform mat4 islandBoatFrame;
+    uniform vec3 islandBoatSails[9];
+    uniform float islandBoatMoored;     // 1 while it lies at its mooring, 0 under sail
+
     // Whether the straight line from p to q passes through the box from lo to hi. A box the line
     // starts inside does not count: from inside the boat, or under the jetty, it hides nothing
     bool islandSegmentHitsBox(vec3 p, vec3 q, vec3 lo, vec3 hi) {
@@ -76,8 +89,7 @@ const standingGLSL = /* glsl */ `
         return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - radii.x;
     }
 
-    // The boat's plan, in the jetty's frame from the boat's middle: how far a point is outside
-    // it, roughly, at a level where it reaches plan.y either side of plan.x along the jetty, is
+    // The boat's plan, in its frame: how far a point is outside it, roughly, at a level where it reaches plan.y either side of plan.x along the jetty, is
     // plan.z either side of its centerline at its widest, plan.w along from plan.x, and narrows
     // from there: toward its bow, toward the jetty's head, as a parabola to a point, and toward
     // its stern, as a parabola, to a share stern of its widest at its transom.
@@ -91,12 +103,21 @@ const standingGLSL = /* glsl */ `
     }
 
     // the boat's plan at its sheer and at its waterline (see BOAT_PLAN)
-    #define HULL_GUNWALE ${planGLSL(BOAT_PLAN.deck)}
-    #define HULL_WATERLINE ${planGLSL(BOAT_PLAN.waterline)}
+    #define HULL_GUNWALE ${planGLSL(BOAT_PLAN.deck)}, ${f(BOAT_PLAN.deck.stern)}
+    #define HULL_WATERLINE ${planGLSL(BOAT_PLAN.waterline)}, ${f(BOAT_PLAN.waterline.stern)}
 
-    // Whether the straight line from p to q passes through the boat's hull, in the jetty's frame
-    // from the boat's middle: through the box around it, and then inside its plan. As for a box,
-    // a line that starts inside the box does not count.
+    // Whether a point is inside the boat's hull, in its frame: inside its plan at that height,
+    // from its waterline's up to its gunwale's, and a little more than that, so the sea's edge
+    // against it is never short of its side
+    bool islandInHull(vec3 b) {
+        if (abs(b.x) > ${f(BOAT_PLAN.deck.half)} || abs(b.z) > ${f(BOAT_PLAN.deck.beam)} || b.y > ${f(BOAT.sheer[0])}) return false;
+        float rise = clamp(b.y * ${f(1 / BOAT.sheer[0])}, 0.0, 1.0);
+        return islandHullPlan(b.xz, mix(${planGLSL(BOAT_PLAN.waterline)}, ${planGLSL(BOAT_PLAN.deck)}, rise), mix(${f(BOAT_PLAN.waterline.stern)}, ${f(BOAT_PLAN.deck.stern)}, rise)) < -0.05;
+    }
+
+    // Whether the straight line from p to q passes through the boat's hull, in its frame: through
+    // the box around it, and then inside its plan. As for a box, a line that starts inside the
+    // box does not count.
     bool islandSegmentHitsHull(vec3 p, vec3 q) {
         vec3 lo = vec3(${f(-BOAT_PLAN.deck.half - 0.1)}, -9.0, ${f(-BOAT_PLAN.deck.beam - 0.1)});
         vec3 hi = vec3(${f(BOAT_PLAN.deck.half + 0.1)}, ${f(BOAT.sheer[0] + BOAT.sheer[2] * BOAT.sheer[1] ** 2 + 0.15)}, ${f(BOAT_PLAN.deck.beam + 0.1)});
@@ -126,38 +147,10 @@ const standingGLSL = /* glsl */ `
         vec3 q = vec3(dot(s, along), point.y, dot(s, across));
         return islandSegmentHitsBox(p, q, vec3(-4.0, ${f(JETTY.deck - 0.23)}, ${f(-JETTY.width * 0.5 - 0.35)}), vec3(${f(JETTY.length)}, ${f(JETTY.deck)}, ${f(JETTY.width * 0.5 + 0.35)})) ||
                islandSegmentHitsBox(p, q, vec3(${f(JETTY.length - 0.2)}, ${f(JETTY.deck - 0.23)}, ${f(-JETTY.headWidth * 0.5 - 0.3)}), vec3(${f(JETTY.length + JETTY.headDepth + 0.3)}, ${f(JETTY.deck)}, ${f(JETTY.headWidth * 0.5 + 0.3)})) ||
-               islandSegmentHitsHull(p - vec3(${f(mooringAlong)}, 0.0, ${f(mooringAcross)}), q - vec3(${f(mooringAlong)}, 0.0, ${f(mooringAcross)}));
+               islandSegmentHitsHull((islandBoatFrame * vec4(from, 1.0)).xyz, (islandBoatFrame * vec4(point, 1.0)).xyz);
     }
 `;
 
-/**
- * The moored boat's mast and sails as the water reflects them, in the jetty's frame from the
- * boat's middle (along it, up, across it; the boat's bow is along it, its starboard across it):
- * the mast, where it stands along the jetty and its top; the mainsail as a flat sheet, its tack,
- * its head, its clew and the middle of its leech, let out to its roach; the way across it from
- * its luff, along the boom; the jib as a flat sheet, its tack, its head and its clew; and the
- * box round them all.
- */
-const RIG_MIRROR = (() => {
-    const { main, jib } = SAILS;
-    const jetty = p => [-p[2], p[1], p[0]];
-    const at = (sail, x, y) => jetty(sailPoint(sail.frame, x, y));
-    const sail = [at(main, 0, 0), at(main, 0, main.height), at(main, main.span, 0), at(main, main.width(0.5), main.height * 0.5)];
-    const foresail = [at(jib, 0, 0), at(jib, 0, jib.height), at(jib, jib.span, jib.clew * jib.height)];
-    const mast = [-RIG.mast.z, RIG.mast.top];
-    const points = [...sail, ...foresail];
-    const alongs = [...points.map(p => p[0]), mast[0]];
-    const acrosses = points.map(p => p[2]);
-    return {
-        mast,
-        sail,
-        jib: foresail,
-        across: jetty(main.frame.across),
-        lo: [Math.min(...alongs) - 0.1, 0, Math.min(...acrosses) - 0.1],
-        hi: [Math.max(...alongs) + 0.1, mast[1], Math.max(...acrosses) + 0.1]
-    };
-})();
-const v3 = p => `vec3(${p.map(f).join(', ')})`;
 
 /** The jetty's piles, where buildJetty drives them: pairs along the walkway, a grid under the head. */
 const PILE_SPANS = Math.round(JETTY.length / 2.9);
@@ -286,8 +279,8 @@ const mirrorGLSL = /* glsl */ `
         return max(enter, 0.0);
     }
 
-    // A ray against the boat's hull above the water, in the jetty's frame from the boat's middle:
-    // how far along it the ray meets the hull's side, or -1. Through the box around the hull, to
+    // A ray against the boat's hull above the water, in its frame: how far along it the ray meets
+    // the hull's side, or -1. Through the box around the hull, to
     // where it first comes inside the hull's plan at the gunwale.
     float islandRayHull(vec3 p, vec3 d, out vec3 n) {
         vec3 inv = 1.0 / mix(d, vec3(1e-6), step(abs(d), vec3(1e-6)));
@@ -355,15 +348,15 @@ const mirrorGLSL = /* glsl */ `
         return decodeRGBP(texture(islandSkyAtlas, uv));
     }
 
-    // A ray against the moored boat's mast and its sails, each a flat sheet, in the jetty's frame
-    // from the boat's middle: how far along it the ray meets them, or -1; the way what it meets
-    // faces, toward the ray; its color, the sails' cloth, or the ink of the mark printed on the
+    // A ray against the boat's mast and its sails, each sail a flat sheet between its corners, in
+    // the boat's frame: how far along it the ray meets them, or -1; the way what it meets faces,
+    // toward the ray; its color, the sails' cloth, or the ink of the mark printed on the
     // mainsail, or the mast's; and how much of the sun on its far side comes through it
     float islandRayRig(vec3 p, vec3 d, out vec3 n, out vec3 albedo, out float through) {
-        const vec3 tack = ${v3(RIG_MIRROR.sail[0])};
-        const vec3 head = ${v3(RIG_MIRROR.sail[1])};
-        const vec3 clew = ${v3(RIG_MIRROR.sail[2])};
-        const vec3 roach = ${v3(RIG_MIRROR.sail[3])};
+        vec3 tack = islandBoatSails[0];
+        vec3 head = islandBoatSails[1];
+        vec3 clew = islandBoatSails[2];
+        vec3 roach = islandBoatSails[3];
         float best = 1e9;
         float lower = islandRayTriangle(p, d, tack, clew, roach);
         float upper = islandRayTriangle(p, d, tack, roach, head);
@@ -372,14 +365,16 @@ const mirrorGLSL = /* glsl */ `
             best = t;
             n = normalize(cross(clew - tack, head - tack));
             n = dot(n, d) > 0.0 ? -n : n;
+            // the mark, where it is printed: across the cloth from its luff, the way its foot
+            // runs, and up it
             vec3 q = p + d * t - tack;
-            vec2 m = (vec2(dot(q, ${v3(RIG_MIRROR.across)}), q.y) - vec2(${f(SAIL_PRINT.mark.x)}, ${f(SAIL_PRINT.mark.y)})) / ${f(SAIL_PRINT.mark.width)};
+            vec2 m = (vec2(dot(q, normalize(clew - tack)), q.y) - vec2(${f(SAIL_PRINT.mark.x)}, ${f(SAIL_PRINT.mark.y)})) / ${f(SAIL_PRINT.mark.width)};
             albedo = m.x >= 0.0 && m.y >= 0.0 && m.x <= 1.0 && m.y <= 1.0 ? ${linearGLSL(SAIL_PRINT.mark.ink)} : ${linearGLSL(SAILS.main.cloth)};
             through = ${f(SAIL_TRANSMITTANCE)};
         }
-        const vec3 jibTack = ${v3(RIG_MIRROR.jib[0])};
-        const vec3 jibHead = ${v3(RIG_MIRROR.jib[1])};
-        const vec3 jibClew = ${v3(RIG_MIRROR.jib[2])};
+        vec3 jibTack = islandBoatSails[4];
+        vec3 jibHead = islandBoatSails[5];
+        vec3 jibClew = islandBoatSails[6];
         t = islandRayTriangle(p, d, jibTack, jibClew, jibHead);
         if (t >= 0.0 && t < best) {
             best = t;
@@ -389,7 +384,7 @@ const mirrorGLSL = /* glsl */ `
             through = ${f(SAIL_TRANSMITTANCE)};
         }
         vec3 side;
-        t = islandRayPile(p, d, vec2(${f(RIG_MIRROR.mast[0])}, 0.0), 0.04, ${f(RIG_MIRROR.mast[1])}, side);
+        t = islandRayPile(p, d, vec2(${f(-RIG.mast.z)}, 0.0), 0.04, ${f(RIG.mast.top)}, side);
         if (t >= 0.0 && t < best) {
             best = t;
             n = side;
@@ -399,76 +394,84 @@ const mirrorGLSL = /* glsl */ `
         return best < 1e9 ? best : -1.0;
     }
 
-    // The jetty's piles and deck and the moored boat, nearer along the ray than far: if the ray
-    // meets one, far becomes how far, and color its color
+    // The jetty's piles and deck and the boat, nearer along the ray than far: if the ray meets
+    // one, far becomes how far, and color its color
     void islandMirrorJetty(vec3 start, vec3 dir, inout float far, inout vec3 color) {
         vec2 along = vec2(${f(JETTY.dirX)}, ${f(JETTY.dirZ)});
         vec2 across = vec2(-along.y, along.x);
         vec2 e = start.xz - vec2(${f(JETTY.x)}, ${f(JETTY.z)});
         vec3 p = vec3(dot(e, along), start.y, dot(e, across));
         vec3 d = vec3(dot(dir.xz, along), dir.y, dot(dir.xz, across));
+        // and in the boat's frame, and back out of it
+        vec3 bp = (islandBoatFrame * vec4(start, 1.0)).xyz;
+        vec3 bd = mat3(islandBoatFrame) * dir;
+        mat3 boatToWorld = transpose(mat3(islandBoatFrame));
         vec3 n;
         // the boat's mast and sails, which stand high over the rest in the open: lit as the
         // sails are, by the sky and by the sun on the side the ray meets, and through the cloth
         // from the other
-        vec3 rig = p - vec3(${f(mooringAlong)}, 0.0, ${f(mooringAcross)});
-        if (islandRayBox(rig, d, ${v3(RIG_MIRROR.lo)}, ${v3(RIG_MIRROR.hi)}, n) >= 0.0) {
+        if (islandRayBox(bp, bd, islandBoatSails[7], islandBoatSails[8], n) >= 0.0) {
             vec3 rigAlbedo;
             float through;
-            float t = islandRayRig(rig, d, n, rigAlbedo, through);
+            float t = islandRayRig(bp, bd, n, rigAlbedo, through);
             if (t >= 0.0 && t < far) {
                 far = t;
-                vec3 world = vec3(along.x * n.x + across.x * n.z, n.y, along.y * n.x + across.y * n.z);
+                vec3 world = boatToWorld * n;
                 float sun = dot(world, islandSunDirection);
                 color = rigAlbedo * (islandSkyAmbient(world) + islandSunColor * (max(sun, 0.0) + max(-sun, 0.0) * through));
             }
         }
-        // all of it, in one box first
-        float near = islandRayBox(p, d,
-            vec3(-4.5, -0.5, ${f(Math.min(-JETTY.headWidth * 0.5, mooringAcross - BOAT_PLAN.deck.beam) - 0.3)}),
-            vec3(${f(Math.max(JETTY.length + JETTY.headDepth, mooringAlong + BOAT_PLAN.deck.half) + 0.3)}, ${f(JETTY.deck + 0.8)}, ${f(Math.max(JETTY.headWidth * 0.5, mooringAcross + BOAT_PLAN.deck.beam) + 0.3)}), n);
-        if (near < 0.0 || near > far) return;
 
         float best = far;
         vec3 normal = vec3(0.0, 1.0, 0.0);
         vec3 albedo = vec3(0.0);
         float t;
         vec3 hitN = vec3(0.0, 1.0, 0.0);
-        // the deck, the walkway's and the head's, with the joists beneath
-        t = islandRayBox(p, d, vec3(-4.0, ${f(JETTY.deck - 0.23)}, ${f(-JETTY.width * 0.5 - 0.35)}), vec3(${f(JETTY.length)}, ${f(JETTY.deck)}, ${f(JETTY.width * 0.5 + 0.35)}), hitN);
-        if (t >= 0.0 && t < best) { best = t; normal = hitN; albedo = vec3(0.24, 0.2, 0.15); }
-        t = islandRayBox(p, d, vec3(${f(JETTY.length - 0.2)}, ${f(JETTY.deck - 0.23)}, ${f(-JETTY.headWidth * 0.5 - 0.3)}), vec3(${f(JETTY.length + JETTY.headDepth + 0.3)}, ${f(JETTY.deck)}, ${f(JETTY.headWidth * 0.5 + 0.3)}), hitN);
-        if (t >= 0.0 && t < best) { best = t; normal = hitN; albedo = vec3(0.24, 0.2, 0.15); }
         // the boat's hull, white, under the navy stripe and the dark rub rail along its sheer
-        t = islandRayHull(p - vec3(${f(mooringAlong)}, 0.0, ${f(mooringAcross)}), d, hitN);
+        t = islandRayHull(bp, bd, hitN);
         if (t >= 0.0 && t < best) {
             best = t;
-            normal = hitN;
-            float share = 0.5 - (p.x + d.x * t - ${f(mooringAlong)}) * ${f(1 / BOAT.length)} - ${f(BOAT.sheer[1])};
+            normal = boatToWorld * hitN;
+            float share = 0.5 - (bp.x + bd.x * t) * ${f(1 / BOAT.length)} - ${f(BOAT.sheer[1])};
             float sheer = ${f(BOAT.sheer[0])} + ${f(BOAT.sheer[2])} * share * share;
-            albedo = p.y + d.y * t > sheer - 0.13 ? vec3(0.03, 0.045, 0.08) : vec3(0.62, 0.62, 0.6);
+            albedo = bp.y + bd.y * t > sheer - 0.13 ? vec3(0.03, 0.045, 0.08) : vec3(0.62, 0.62, 0.6);
         }
-        // the walkway's piles, in two rows: the ones nearest where the ray crosses each row
-        for (int row = 0; row < 2; row++) {
-            float c = row == 0 ? ${f(-PILE_ACROSS)} : ${f(PILE_ACROSS)};
-            if (abs(d.z) < 1e-5) continue;
-            float tc = (c - p.z) / d.z;
-            if (tc < 0.0 || tc > best) continue;
-            float k = clamp(floor((p.x + d.x * tc) / ${f(JETTY.length / PILE_SPANS)} + 0.5), 0.0, ${PILE_SPANS}.0);
-            for (int m = -1; m <= 1; m++) {
-                float a = clamp(k + float(m), 0.0, ${PILE_SPANS}.0) * ${f(JETTY.length / PILE_SPANS)};
-                t = islandRayPile(p, d, vec2(a, c), 0.13, ${f(PILE_TOP)}, hitN);
-                if (t >= 0.0 && t < best) { best = t; normal = hitN; albedo = vec3(0.26, 0.22, 0.16); }
+        // and the jetty, all of it in one box first, its normals turned out of its frame
+        float near = islandRayBox(p, d, vec3(-4.5, -0.5, ${f(-JETTY.headWidth * 0.5 - 0.3)}), vec3(${f(JETTY.length + JETTY.headDepth + 0.3)}, ${f(JETTY.deck + 0.8)}, ${f(JETTY.headWidth * 0.5 + 0.3)}), n);
+        if (near >= 0.0 && near < best) {
+            float jettyBest = best;
+            vec3 jettyNormal = normal;
+            // the deck, the walkway's and the head's, with the joists beneath
+            t = islandRayBox(p, d, vec3(-4.0, ${f(JETTY.deck - 0.23)}, ${f(-JETTY.width * 0.5 - 0.35)}), vec3(${f(JETTY.length)}, ${f(JETTY.deck)}, ${f(JETTY.width * 0.5 + 0.35)}), hitN);
+            if (t >= 0.0 && t < jettyBest) { jettyBest = t; jettyNormal = hitN; albedo = vec3(0.24, 0.2, 0.15); }
+            t = islandRayBox(p, d, vec3(${f(JETTY.length - 0.2)}, ${f(JETTY.deck - 0.23)}, ${f(-JETTY.headWidth * 0.5 - 0.3)}), vec3(${f(JETTY.length + JETTY.headDepth + 0.3)}, ${f(JETTY.deck)}, ${f(JETTY.headWidth * 0.5 + 0.3)}), hitN);
+            if (t >= 0.0 && t < jettyBest) { jettyBest = t; jettyNormal = hitN; albedo = vec3(0.24, 0.2, 0.15); }
+            // the walkway's piles, in two rows: the ones nearest where the ray crosses each row
+            for (int row = 0; row < 2; row++) {
+                float c = row == 0 ? ${f(-PILE_ACROSS)} : ${f(PILE_ACROSS)};
+                if (abs(d.z) < 1e-5) continue;
+                float tc = (c - p.z) / d.z;
+                if (tc < 0.0 || tc > jettyBest) continue;
+                float k = clamp(floor((p.x + d.x * tc) / ${f(JETTY.length / PILE_SPANS)} + 0.5), 0.0, ${PILE_SPANS}.0);
+                for (int m = -1; m <= 1; m++) {
+                    float a = clamp(k + float(m), 0.0, ${PILE_SPANS}.0) * ${f(JETTY.length / PILE_SPANS)};
+                    t = islandRayPile(p, d, vec2(a, c), 0.13, ${f(PILE_TOP)}, hitN);
+                    if (t >= 0.0 && t < jettyBest) { jettyBest = t; jettyNormal = hitN; albedo = vec3(0.26, 0.22, 0.16); }
+                }
             }
-        }
-        // the head's grid of piles, the outer corners standing up as mooring posts
-        for (int i = 0; i < 3; i++) {
-            float a = i == 0 ? ${f(HEAD_ALONGS[0])} : (i == 1 ? ${f(HEAD_ALONGS[1])} : ${f(HEAD_ALONGS[2])});
-            for (int j = 0; j < 4; j++) {
-                float c = j == 0 ? ${f(HEAD_ACROSS[0])} : (j == 1 ? ${f(HEAD_ACROSS[1])} : (j == 2 ? ${f(HEAD_ACROSS[2])} : ${f(HEAD_ACROSS[3])}));
-                bool post = i == 2 && (j == 0 || j == 3);
-                t = islandRayPile(p, d, vec2(a, c), post ? 0.15 : 0.13, post ? ${f(JETTY.deck + 0.75)} : ${f(PILE_TOP)}, hitN);
-                if (t >= 0.0 && t < best) { best = t; normal = hitN; albedo = vec3(0.26, 0.22, 0.16); }
+            // the head's grid of piles, the outer corners standing up as mooring posts
+            for (int i = 0; i < 3; i++) {
+                float a = i == 0 ? ${f(HEAD_ALONGS[0])} : (i == 1 ? ${f(HEAD_ALONGS[1])} : ${f(HEAD_ALONGS[2])});
+                for (int j = 0; j < 4; j++) {
+                    float c = j == 0 ? ${f(HEAD_ACROSS[0])} : (j == 1 ? ${f(HEAD_ACROSS[1])} : (j == 2 ? ${f(HEAD_ACROSS[2])} : ${f(HEAD_ACROSS[3])}));
+                    bool post = i == 2 && (j == 0 || j == 3);
+                    t = islandRayPile(p, d, vec2(a, c), post ? 0.15 : 0.13, post ? ${f(JETTY.deck + 0.75)} : ${f(PILE_TOP)}, hitN);
+                    if (t >= 0.0 && t < jettyBest) { jettyBest = t; jettyNormal = hitN; albedo = vec3(0.26, 0.22, 0.16); }
+                }
+            }
+            if (jettyBest < best) {
+                best = jettyBest;
+                normal = vec3(along.x * jettyNormal.x + across.x * jettyNormal.z, jettyNormal.y, along.y * jettyNormal.x + across.y * jettyNormal.z);
             }
         }
         if (best >= far) return;
@@ -476,8 +479,7 @@ const mirrorGLSL = /* glsl */ `
         vec3 hit = start + dir * best;
         // green and dark where the sea wets the timber
         albedo = mix(albedo, vec3(0.08, 0.1, 0.06), 1.0 - smoothstep(0.1, 0.6, hit.y));
-        vec3 world = vec3(along.x * normal.x + across.x * normal.z, normal.y, along.y * normal.x + across.y * normal.z);
-        color = islandMirrorLight(albedo, world, hit, 1.0);
+        color = islandMirrorLight(albedo, normal, hit, 1.0);
     }
 
     // What stands at a point on the mirror map, lit: the ground, the canopy seen from its side
@@ -832,10 +834,18 @@ export const WAKE_SPEED = RING_SWELL.group;
 export const WAKE_REACH = RING_REACH;
 
 /**
+ * How the water reads the walker's wake map (see wakeGLSL): its slopes as they are, and its
+ * rings' curves, too fine to focus the sunlight as much as they would if they were longer, as a
+ * twentieth of that.
+ */
+export const WAKE_RANGE = [1, 32 * 0.05];
+
+/**
  * Draws the wake map (see WAKE_TEXELS in the world), or the part of it that the rings reach,
- * the rest kept clear: at each of its texels, the slopes of the wake's rings, rg, and how much they
- * curve the surface, b, the Laplacian of its height, which under a crest, curved up, converges the
- * sunlight through it and under a trough spreads it. The rings cross water already rippled, which
+ * the rest kept clear: at each of its texels, the slopes of the wake's rings, rg; how much they
+ * curve the surface, b, the Laplacian of its height, a thirty-second of it, which under a crest
+ * converges the sunlight through it and under a trough spreads it (see WAKE_RANGE); and no white
+ * water, a. The rings cross water already rippled, which
  * bends them, so they are never quite round, and each push's are stronger to some sides than to
  * others; toward the map's edges they fade. Needs islandWakes, islandWakeBounds and
  * islandWakeArea, which NoonWalk sets, and islandWater and islandRippleMap.
@@ -880,28 +890,204 @@ export const wakeMapGLSL = /* glsl */ `
             }
         }
         // faded out toward the map's edges, and kept with none exactly 128 of 255, which the
-        // texture holds exactly
+        // texture holds exactly; and no white water
         vec2 edge = min(uv, 1.0 - uv) * islandWakeArea.z;
         wake *= smoothstep(0.0, 1.0, min(edge.x, edge.y));
-        gl_FragColor = vec4(clamp(wake * vec3(1.0, 1.0, ${f(1 / 32)}), -1.0, 1.0) * ${f(127 / 255)} + ${f(128 / 255)}, 1.0);
+        gl_FragColor = vec4(clamp(wake * vec3(1.0, 1.0, ${f(1 / 32)}), -1.0, 1.0) * ${f(127 / 255)} + ${f(128 / 255)}, 0.0);
     }
 `;
 
 /**
- * The wake as the water and the floor read it, from the wake map (see wakeMapGLSL):
- * islandWakeAt(xz) gives its slopes at a point on the water, xy, and how much it curves the
- * surface there, z; none while there is no wake.
+ * The boat's wake under sail (see NoonBoat), drawn into the wake map around it each frame as the
+ * walker's is (see wakeMapGLSL), the map spread wider and coarser for it: at each texel, the
+ * slopes of the boat's waves, rg, as shares of the steepest the map holds, BOAT_WAKE_SLOPE; and
+ * the white water it leaves, a. Its waves are Kelvin's: a point pushed along the water at a
+ * steady speed U leaves a train of waves that keeps pace with it, filling a wedge 19.47 degrees
+ * either side of its way, in two systems that cross: transverse waves, square to its way and
+ * 2 pi U^2 / g long, and shorter divergent ones slanting out from it, the two meeting along the
+ * wedge's edges in a line of cusps, where they stand highest. The boat's bow is one such point,
+ * and its stern, a length behind, another, weaker. Each texel finds the nearest point of the
+ * track the bow has left and how far it lies aside of it, and has there the waves of a point
+ * that came straight that far at the speed the boat went then: so the wake follows the boat
+ * round its turns. The waves fade the longer ago they were made, and where they are too short for
+ * the map; and the map holds how much they focus the sunlight through them too, b, as shares of
+ * the most it holds, BOAT_WAKE_FOCUS, so that in the shallows they cast bright bands across the
+ * sand. Its white water, in two parts: a curl along each side of the hull from the bow, and
+ * the wash behind the stern, churned white at first and soon gone, which leaves a slick of calmer
+ * water that widens behind the boat and lasts: the slick as up to a quarter of a, the white water
+ * as the rest. How many points of the track the shader keeps, and how far apart in time; how big
+ * the map is drawn around the boat, in meters; the steepest slope it holds, and the most focus;
+ * and how long after the bow passes its wake is gone.
+ */
+export const BOAT_TRACK = 64;
+export const BOAT_TRACK_STEP = 0.4;
+export const BOAT_WAKE_SIZE = 102.4;
+export const BOAT_WAKE_SLOPE = 0.6;
+export const BOAT_WAKE_FOCUS = 0.4;
+export const BOAT_WAKE_LIFE = 26;
+
+/**
+ * How much the boat's hull, no point but some 80 cm across where it pushes the water hardest,
+ * lowers its shorter waves: by exp(-k^2 b^2 / 4), for a push spread b wide.
+ */
+const HULL_SPREAD = 0.8 * 0.8 / 4;
+
+export const boatWakeGLSL = /* glsl */ `
+    uniform vec4 islandTrack[${BOAT_TRACK}];    // the bow's track, from where it is now back: where, xy; how fast it went there, z; how far back along it, w
+    uniform vec4 islandTrackParams;             // x: how many points of it there are; y: the boat's length at its waterline; z: its half beam there; w: how long ago its second point was laid
+    uniform vec4 islandWakeArea;                // xy: the map's corner; z: its size; w: a texel's
+
+    // The Kelvin waves of a point that came straight at a speed (given as k0, g over its square),
+    // at x behind it along its way and y aside of it, for waves a meter high: their slopes, back
+    // along its way and out from it, and the Laplacian of their height; the shorter ones lowered
+    // by the hull's breadth
+    vec3 islandKelvin(float x, float y, float k0, float texel) {
+        if (x < 0.05) return vec3(0.0);
+        // where across the wedge: 1 on the line of cusps, beyond which the waves die away
+        float q = ${f(Math.sqrt(8))} * y / x;
+        float beyond = max(q - 1.0, 0.0);
+        float fade = exp(-beyond * beyond * 160.0);
+        if (fade < 1e-3) return vec3(0.0);
+        float yy = min(y, x * ${f(1 / Math.sqrt(8))});
+        float disc = sqrt(max(x * x - 8.0 * yy * yy, 0.0));
+        // the two systems, each by the tangent of the angle its crests are turned from square to
+        // the way: the transverse waves and the divergent ones
+        vec3 wave = vec3(0.0);
+        for (int i = 0; i < 2; i++) {
+            float tau = i == 0 ? 2.0 * yy / (x + disc) : (x + disc) / max(4.0 * yy, 1e-4);
+            float spread = sqrt(1.0 + tau * tau);
+            float k = k0 * spread * spread;
+            float keep = smoothstep(3.0 * texel, 6.0 * texel, 6.2832 / k) * exp(-k * k * ${f(HULL_SPREAD)});
+            if (keep <= 1e-3) continue;
+            float phase = k0 * (x - y * tau) * spread;
+            wave -= vec3(sin(phase) * k0 * spread * vec2(1.0, -tau), cos(phase) * k * k) * keep;
+        }
+        // highest along the line of cusps, and lower the further behind
+        float cusp = 1.0 + 1.2 * exp(-(q - 1.0) * (q - 1.0) * 40.0);
+        return wave * fade * cusp * smoothstep(0.0, 1.0, x) * inversesqrt(1.0 + x * ${f(1 / 6)});
+    }
+
+    // how long ago the bow passed a point of its track
+    float islandTrackAge(int i) {
+        return i == 0 ? 0.0 : islandTrackParams.w + float(i - 1) * ${f(BOAT_TRACK_STEP)};
+    }
+
+    void main(void) {
+        vec2 xz = islandWakeArea.xy + gl_FragCoord.xy * islandWakeArea.w;
+        vec2 uv = gl_FragCoord.xy * (islandWakeArea.w / islandWakeArea.z);
+        float texel = islandWakeArea.w;
+        float hullLength = islandTrackParams.y;
+        float halfBeam = islandTrackParams.z;
+
+        // the nearest point of the track: found among every fourth point first, then along the
+        // stretches either side of that one; how far back along the track from the bow, how far
+        // aside of it and which way, the way back there, and how fast the boat went there and how
+        // long ago. Water too far from the track for any wake is left at once
+        int count = int(islandTrackParams.x);
+        int near = 0;
+        float nearest = 1e12;
+        for (int i = 0; i < ${BOAT_TRACK}; i += 4) {
+            if (i >= count) break;
+            vec2 o = xz - islandTrack[i].xy;
+            float d2 = dot(o, o);
+            if (d2 < nearest) {
+                nearest = d2;
+                near = i;
+            }
+        }
+        float best = 1e12;
+        float back = 0.0;
+        vec2 way = vec2(0.0, 1.0);
+        vec2 off = vec2(0.0);
+        float speed = 0.0;
+        float age = 0.0;
+        if (nearest < ${f(36 * 36)}) {
+            int first = max(near - 4, 0);
+            for (int j = 0; j < 8; j++) {
+                int i = first + j;
+                if (i + 1 >= count) break;
+                vec4 a = islandTrack[i];
+                vec4 b = islandTrack[i + 1];
+                vec2 ab = b.xy - a.xy;
+                float span = max(length(ab), 1e-4);
+                vec2 dir = ab / span;
+                // (ahead of the bow, its first stretch runs on)
+                float h = clamp(dot(xz - a.xy, dir), i == 0 ? -1e4 : 0.0, span);
+                vec2 o = xz - a.xy - dir * h;
+                float d2 = dot(o, o);
+                if (d2 < best) {
+                    float along = clamp(h / span, 0.0, 1.0);
+                    best = d2;
+                    back = a.w + h;
+                    way = dir;
+                    off = o;
+                    speed = max(mix(a.z, b.z, along), 0.0);
+                    age = mix(islandTrackAge(i), islandTrackAge(i + 1), along);
+                }
+            }
+        }
+        float aside = sqrt(best);
+        vec2 outward = aside > 1e-4 ? off / aside : vec2(-way.y, way.x);
+        float strength = (1.0 - smoothstep(${f(BOAT_WAKE_LIFE * 0.55)}, ${f(BOAT_WAKE_LIFE)}, age)) * smoothstep(0.3, 1.2, speed);
+
+        vec2 slope = vec2(0.0);
+        float focus = 0.0;
+        float wash = 0.0;
+        if (count > 1 && strength > 0.0) {
+            // the waves of the bow, and of the stern a length behind, lower; the faster the boat
+            // goes, the longer and higher they are. Under a crest, curved down, the sunlight
+            // through it converges, by a quarter of its curve, one less one over the water's
+            // index, for each meter it goes down; under a trough it spreads
+            float k0 = 9.81 / max(speed * speed, 0.04);
+            float height = 0.26 * min(speed * speed * ${f(1 / 9)}, 1.6) * strength;
+            vec3 waves = islandKelvin(back, aside, k0, texel) + 0.6 * islandKelvin(back - hullLength, aside, k0, texel);
+            slope = (waves.x * way + waves.y * outward) * height;
+            focus = 0.25 * waves.z * height;
+
+            // the white water: a curl along each side from the bow, hugging the hull as it
+            // widens; and behind the stern, the wash, churned white as the stern passes and soon
+            // gone, and the slick it leaves, widening slowly
+            float pace = min(speed * ${f(1 / 3)}, 1.4);
+            float hull = halfBeam * sqrt(clamp(back * ${f(1 / 2.2)}, 0.0, 1.0));
+            float curl = (1.0 - smoothstep(0.0, 0.18, abs(aside - hull - 0.06))) * smoothstep(-0.3, 0.1, back) * (1.0 - smoothstep(0.6, 2.4, back));
+            float behind = back - hullLength;
+            float sternAge = max(age - hullLength / max(speed, 0.5), 0.0);
+            float strip = smoothstep(-0.5, 0.5, behind) * (1.0 - smoothstep(0.5, 1.0, aside / (halfBeam * 0.8 + 0.05 * max(behind, 0.0))));
+            float white = clamp(curl * pace * pace * 0.7 + strip * exp(-sternAge * 0.6) * pow(pace, 1.5) * 0.7, 0.0, 1.0);
+            float slick = strip * exp(-sternAge * 0.05);
+            wash = (0.25 * slick + 0.75 * white) * strength;
+        }
+
+        // faded out toward the map's edges
+        vec2 edge = min(uv, 1.0 - uv) * islandWakeArea.z;
+        float edges = smoothstep(0.0, 4.0, min(edge.x, edge.y));
+        vec3 shares = vec3(slope * ${f(1 / BOAT_WAKE_SLOPE)}, focus * ${f(1 / BOAT_WAKE_FOCUS)}) * edges;
+        gl_FragColor = vec4(clamp(shares, -1.0, 1.0) * ${f(127 / 255)} + ${f(128 / 255)}, wash * edges);
+    }
+`;
+
+/**
+ * The wake as the water and the floor read it, from the wake map (see wakeMapGLSL and
+ * boatWakeGLSL): islandWakeSample(xz) gives its slopes at a point on the water, xy; how much it
+ * focuses the sunlight through it there, z, for each meter the light goes down, crests focusing
+ * it and troughs spreading it; and the white water it leaves, w. islandWakeAt(xz) gives the
+ * first three. None while there is no wake.
  */
 const wakeGLSL = /* glsl */ `
     uniform sampler2D islandWakeMap;
     uniform vec4 islandWakeParams;          // xy: the map's corner; z: one over its size; w: 1 while there is a wake
+    uniform vec2 islandWakeRange;           // the steepest slope the map holds, and the most it focuses the sunlight
+
+    vec4 islandWakeSample(vec2 xz) {
+        if (islandWakeParams.w == 0.0) {
+            return vec4(0.0);
+        }
+        vec4 wake = texture(islandWakeMap, (xz - islandWakeParams.xy) * islandWakeParams.z);
+        return vec4((wake.xyz - ${f(128 / 255)}) * ${f(255 / 127)} * islandWakeRange.xxy, wake.w);
+    }
 
     vec3 islandWakeAt(vec2 xz) {
-        if (islandWakeParams.w == 0.0) {
-            return vec3(0.0);
-        }
-        vec3 wake = texture(islandWakeMap, (xz - islandWakeParams.xy) * islandWakeParams.z).xyz;
-        return (wake - ${f(128 / 255)}) * vec3(${f(255 / 127)}, ${f(255 / 127)}, ${f(255 / 127 * 32)});
+        return islandWakeSample(xz).xyz;
     }
 `;
 
@@ -918,7 +1104,7 @@ const wakeFloorGLSL = /* glsl */ `
     vec2 islandWakeFloor(vec3 position) {
         float under = islandWater.z < 0.5 ? max(islandWater.x - position.y, 0.0) : 0.0;
         vec3 wake = islandWakeAt(position.xz - islandRefracted.xz * (under / max(-islandRefracted.y, 0.2)));
-        islandWakeLight = 1.0 + clamp(-0.05 * under * wake.z, -0.3, 0.45);
+        islandWakeLight = 1.0 + clamp(-under * wake.z, -0.3, 0.45);
         return wake.xy * (0.25 * under);
     }
 `;
@@ -2363,10 +2549,11 @@ const ringsGLSL = /* glsl */ `
             slope += islandHeadRing(p, line + 1, col + 1, time, keep);
         }
 
-        // the boat's hull, all along its waterline: the flow between its stern, middle and bow
+        // the boat's hull while it lies at its mooring, all along its waterline: the flow between
+        // its stern, middle and bow
         vec2 b = p - vec2(${f(mooringAlong)}, ${f(mooringAcross)});
         float r = islandHullPlan(b, HULL_WATERLINE);
-        if (r > 0.0 && r < ${f(RING_REACH)}) {
+        if (islandBoatMoored > 0.5 && r > 0.0 && r < ${f(RING_REACH)}) {
             vec2 g = normalize(vec2(islandHullPlan(b + vec2(0.01, 0.0), HULL_WATERLINE) - r, islandHullPlan(b + vec2(0.0, 0.01), HULL_WATERLINE) - r));
             float t = clamp((b.x - g.x * r + ${f(BOAT_PLAN.waterline.middle)}) * ${f(1 / BOAT_PLAN.waterline.half)}, -1.0, 1.0);
             int row = t < 0.0 ? ${HULL_ROW} : ${HULL_ROW + 1};
@@ -2455,6 +2642,11 @@ export const waterFragmentGLSL = /* glsl */ `
         }
         #endif
 
+        // none inside the boat, whose cockpit, as the boat heels, dips below the sea
+        if (islandInHull((islandBoatFrame * vec4(vWorldPos, 1.0)).xyz)) {
+            discard;
+        }
+
         #ifdef ISLAND_DEPTH
         gl_FragColor = vec4(0.0);
         return;
@@ -2491,18 +2683,20 @@ export const waterFragmentGLSL = /* glsl */ `
         // Ripples on the waves: the ripple map's two fields, which run downwind on their own (see
         // rippleGLSL), the second finer and laid turned, so they never line up; its slopes are
         // turned back to the world's frame. Where they are too fine for the pixel they fade, and
-        // their slopes roughen the reflection instead.
+        // their slopes roughen the reflection instead. The wash churned up behind the boat
+        // smooths them away.
+        vec4 wake = islandWakeSample(xz);
         float rippleFade = 1.0 - smoothstep(0.08, 0.6, footprint);
         mat2 turn = mat2(0.8, -0.6, 0.6, 0.8);
         vec2 slope1 = texture(islandRippleMap, xz * (1.0 / 9.0)).rg - 0.5;
         vec2 slope2 = (texture(islandRippleMap, turn * xz * (1.0 / 3.7)).ba - 0.5) * turn;
         vec2 ripple = slope1 * 0.55 + slope2 * 0.35;
-        normal.xz -= ripple * islandWind.z * glassy * mix(0.25, 1.0, rippleFade);
+        normal.xz -= ripple * islandWind.z * glassy * mix(0.25, 1.0, rippleFade) * (1.0 - 0.75 * smoothstep(0.0, 0.2, wake.w));
         // and the rings off the jetty's piles and the boat, as the water runs past them
         normal.xz -= islandRings(xz, time, footprint) * glassy;
-        // and those a walker wading sends out (see wakeMapGLSL), which run on in water far too
-        // shallow for the rest
-        normal.xz -= islandWakeAt(xz).xy * smoothstep(0.01, 0.06, depth);
+        // and the wake, a walker's rings (see wakeMapGLSL), which run on in water far too shallow
+        // for the rest, or the boat's waves (see boatWakeGLSL)
+        normal.xz -= wake.xy * smoothstep(0.01, 0.06, depth);
         normal = normalize(normal);
         float roughness = mix(0.12, 0.03, rippleFade);
 
@@ -2663,7 +2857,10 @@ export const waterFragmentGLSL = /* glsl */ `
         }
         // (far off, the swash is too fine to see)
         edgeFoam *= 1.0 - far;
-        float foam = clamp(surf + edgeFoam, 0.0, 1.0);
+        // and the boat's white water, torn into lace (the slick it leaves, up to a quarter of it,
+        // shows none)
+        float wakeFoam = smoothstep(0.45, 0.95, wake.w * (0.3 + 1.4 * laceNoise));
+        float foam = clamp(surf + edgeFoam + wakeFoam, 0.0, 1.0);
         // (lit as the breaker's slopes face the sun and the sky)
         vec3 foamNormal = normalize(vec3(breakerSlope * bearing.x, 1.0, breakerSlope * bearing.y));
         vec3 foamLight = islandSunColor * max(dot(foamNormal, islandSunDirection), 0.0) * 0.9 + islandAmbient * (0.6 + 0.4 * foamNormal.y);

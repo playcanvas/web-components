@@ -16,6 +16,11 @@ import {
     FRONTFACE_CCW,
     FUNC_EQUAL,
     Frustum,
+    KEY_A,
+    KEY_D,
+    KEY_E,
+    KEY_LEFT,
+    KEY_RIGHT,
     Mat4,
     Mesh,
     MeshInstance,
@@ -56,11 +61,17 @@ import {
 
 import {
     BOAT,
+    BOAT_PLAN,
+    GOOSENECK,
     Geo,
+    RIG,
     SAILS,
+    SAIL_BOOM,
+    SAIL_FRAMES,
     SAIL_OBSTACLES,
     SAIL_PRINT,
     PALM_SHAPES,
+    boomPoint,
     buildBird,
     buildBoat,
     buildCoconut,
@@ -74,11 +85,14 @@ import {
     buildFarIsland,
     buildFern,
     buildPalm,
+    buildRunningRigging,
     buildSail,
     buildTuft,
     buildWrack,
     canvasTexture,
     growTree,
+    jibClewAt,
+    mainClewAt,
     occlusionBvh,
     paintBark,
     paintDeck,
@@ -97,14 +111,22 @@ import {
     whiteTexture
 } from './tropical-noon-meshes.mjs';
 import {
+    BOAT_TRACK,
+    BOAT_TRACK_STEP,
+    BOAT_WAKE_FOCUS,
+    BOAT_WAKE_LIFE,
+    BOAT_WAKE_SIZE,
+    BOAT_WAKE_SLOPE,
     CRAB_SHADES,
     barkChunks,
+    boatWakeGLSL,
     birdChunks,
     RING_SAMPLES,
     RING_SOURCES,
     RING_STEP,
     WAKES,
     WAKE_LIFE,
+    WAKE_RANGE,
     WAKE_REACH,
     WAKE_SPEED,
     coralChunks,
@@ -675,6 +697,7 @@ export class NoonLight extends Script {
         // and the wake of a walker wading, none until one does (see NoonWalk)
         scope.resolve('islandWakeMap').setValue(island.wakeMap);
         scope.resolve('islandWakeParams').setValue([0, 0, 0, 0]);
+        scope.resolve('islandWakeRange').setValue(WAKE_RANGE);
 
         // what the batches of plants and corals draw, for where the eye is once everything has
         // moved, before any of it is culled
@@ -3932,37 +3955,451 @@ const SAIL_SETTLE = 3;
 const SAIL_REACH = 150;
 
 /**
- * How hard the trade wind blows at the mooring, in meters a second, at a time on the island's
- * clock: between 4.9 and 8.5, in the gusts that pass over the island as they sway its palms (see
- * the palms' shader), so the sails fill as they lean.
+ * How hard the trade wind blows at a point, in meters a second, at a time on the island's clock:
+ * between 4.9 and 8.5, in the gusts that pass over the island as they sway its palms (see the
+ * palms' shader), so the sails fill as they lean.
  *
  * @param {number} time - The island's clock.
+ * @param {number} [x] - World x: the mooring's, unless given.
+ * @param {number} [z] - World z.
  * @returns {number} The wind's speed.
  */
-const tradeWind = (time) => {
-    const phase = MOORING.x * 0.13 + MOORING.z * 0.07;
+const tradeWind = (time, x = MOORING.x, z = MOORING.z) => {
+    const phase = x * 0.13 + z * 0.07;
     return 4.5 + 4 * (0.55 + 0.3 * Math.sin(time * 0.9 + phase) + 0.15 * Math.sin(time * 2.3 + phase * 2.7));
 };
 
 /**
+ * The trade wind over the water at a point: from the east-northeast (see WIND), the way it blows
+ * wandering a few degrees either side, as hard as tradeWind has it.
+ *
+ * @param {number} time - The island's clock.
+ * @param {number} x - World x.
+ * @param {number} z - World z.
+ * @param {number[]} out - Receives its velocity, world x and z, in meters a second.
+ * @returns {number[]} The output.
+ */
+const trueWind = (time, x, z, out) => {
+    const swing = 0.13 * Math.sin(time * 0.53) + 0.08 * Math.sin(time * 1.37 + 1.1);
+    const speed = tradeWind(time, x, z);
+    const c = Math.cos(swing);
+    const s = Math.sin(swing);
+    out[0] = (WIND[0] * c + WIND[1] * s) * speed;
+    out[1] = (WIND[1] * c - WIND[0] * s) * speed;
+    return out;
+};
+
+const DEG = Math.PI / 180;
+
+/**
+ * The boat as it sails (see Sailing): its mass with two aboard, in kilograms, and how much more it
+ * takes to push it ahead and sideways, for the water it carries with it; how hard it is to turn and
+ * to heel, in kilogram square meters; how far its metacenter stands above its center of gravity,
+ * in meters, which with its weight rights it as it heels; how high its sails' push stands above
+ * its keel's; its sails' area, in square meters; and its length on the waterline.
+ */
+const HULL = {
+    mass: 1100,
+    surge: 1.05,
+    sway: 1.6,
+    yaw: 5000,
+    roll: 2500,
+    metacenter: 1.2,
+    heelArm: 4,
+    area: [SAILS.main, SAILS.jib].reduce((area, sail) => {
+        for (let k = 0; k < 100; k++) area += sail.width((k + 0.5) / 100) * sail.height / 100;
+        return area;
+    }, 0),
+    waterline: BOAT_PLAN.waterline.half * 2
+};
+
+/**
+ * The sails' lift and drag, as their crew trims them, for the wind meeting them at an angle to
+ * their chord, from the mast to the clew: the lift rising to its most at 22 degrees, then falling as
+ * the flow over the cloth breaks away, to none square to the wind; and the drag, some from the
+ * rig and the hull above the water at any angle, more as the sails lift, and most square to the
+ * wind, where they only stop it.
+ */
+const SAIL_FORCE = { lift: 1.35, best: 22 * DEG, drag: 0.12, induced: 0.12, square: 1.3 };
+
+/**
+ * How the crew trims the sails: the angle they keep the wind meeting each at, the mainsail's and
+ * the jib's; how near the centerline each comes, and how far out it goes, the boom to the shrouds,
+ * in radians; and from how far the boat heels they ease the mainsheet, to keep it on its feet.
+ */
+const TRIM = { main: 20 * DEG, jib: 25 * DEG, mainIn: 9 * DEG, mainOut: 85 * DEG, jibIn: 12 * DEG, jibOut: 55 * DEG, ease: 18 * DEG };
+
+/**
+ * The keel's and the rudder's grip on the water: the keel's against the boat going sideways, in
+ * newtons for each meter a second it goes sideways for each it goes ahead, and when it hardly
+ * goes ahead, and as the square of how fast it goes sideways; the rudder's turn of the boat, in
+ * newton meters for each radian it is put over for each meter a second squared the boat goes
+ * ahead, and how far over the helm puts it, in radians; the water's hold on the hull as it turns,
+ * as the boat goes ahead, when it hardly moves, and as the square of how fast it turns; how hard the
+ * wind on the rig turns the bow away from it; and how hard the rudder, sculled, turns the boat
+ * when it is too slow to steer.
+ */
+const KEEL = { side: 1800, sideStill: 300, sideSquare: 1025, rudder: 1776, helm: 0.5, turn: 6340, turnStill: 3000, turnSquare: 2000, windage: 40, scull: 600 };
+
+/**
+ * Where the boat's underwater body reaches deepest, for the bottom it may touch, in its frame (x,
+ * z) and how far below the waterline: the keel's tip, at its leading and its trailing edges; the
+ * rudder's; and the forefoot.
+ */
+const KEEL_POINTS = [[0, -0.05, 1.2], [0, 0.57, 1.2], [0, BOAT.length * 0.5 + 0.25, 0.95], [0, -BOAT.length * 0.5 + 1, 0.25]];
+
+/** The boat's plan, as circles along its centerline (z and radius), for what it bumps into. */
+const HULL_CIRCLES = [[-2.6, 0.35], [-1.6, 0.8], [-0.2, 1.1], [1.4, 1.1], [2.8, 0.95]];
+
+/** How far from the island's middle the boat may sail before the sea turns it back, in meters. */
+const SAIL_RANGE = 540;
+
+/**
+ * The boat under sail: where it is and its heading, its way through the water and its turn, its
+ * heel, and its boom and jib, each swinging where the wind pushes it, held by its sheet, which the
+ * crew trims; in small steps of the forces on it. The wind on its sails, lift and drag, drives it
+ * and heels it; the water holds it back, the more steeply near its hull's speed, and its keel holds
+ * it from going sideways, so the boat goes where it points, but for a little leeway; its rudder
+ * turns it, more the faster it goes; and its weight rights it. Head to the wind the sails only
+ * flog, and the boat stops, and drifts back, until it falls off one way. It touches the bottom
+ * where its keel reaches it, and bumps into the jetty.
+ */
+class Sailing {
+    /** The trade wind where the boat is, world x and z, and the wind its sails meet. */
+    wind = [0, 0];
+
+    apparent = [0, 0];
+
+    /**
+     * @param {object} island - The island.
+     */
+    constructor(island) {
+        this.island = island;
+        this.moor();
+    }
+
+    /** Sets the boat at its mooring, still, its sails set as they are moored (see RIG). */
+    moor() {
+        this.x = MOORING.x;
+        this.z = MOORING.z;
+        this.heading = MOORING.heading;
+        this.vx = 0;
+        this.vz = 0;
+        this.yawRate = 0;
+        this.heel = 0;
+        this.heelRate = 0;
+        this.boom = RIG.boom.angle * DEG;
+        this.boomRate = 0;
+        this.mainSheet = this.boom;
+        this.jib = RIG.jib.angle * DEG;
+        this.jibRate = 0;
+        this.jibSheet = this.jib;
+        this.rudder = 0;
+        // how fast it goes ahead; how much its sails flog, 0 to 1; how hard its boom last struck
+        // the end of its sheet, and it last struck the bottom or the jetty, in meters a second
+        this.speed = 0;
+        this.luff = 0;
+        this.slam = 0;
+        this.knock = 0;
+        this.aground = false;
+    }
+
+    /**
+     * Moves the boat on.
+     *
+     * @param {number} dt - How long to move it on by, in seconds.
+     * @param {number} time - The island's clock, at the end of it.
+     * @param {number} helm - Where the helm is put, from -1, hard to port, to 1, to starboard.
+     */
+    advance(dt, time, helm) {
+        const steps = Math.min(Math.ceil(dt * 120), 8);
+        const h = Math.min(dt, 1 / 15) / steps;
+        for (let i = 1; i <= steps; i++) {
+            this.step(h, time - (steps - i) * h, helm);
+        }
+    }
+
+    /**
+     * One small step.
+     *
+     * @param {number} h - Its length, in seconds.
+     * @param {number} time - The island's clock.
+     * @param {number} helm - Where the helm is put.
+     */
+    step(h, time, helm) {
+        this.rudder += math.clamp(helm - this.rudder, -3 * h, 3 * h);
+        const fx = -Math.sin(this.heading);
+        const fz = -Math.cos(this.heading);
+        const sx = Math.cos(this.heading);
+        const sz = -Math.sin(this.heading);
+        const u = this.vx * fx + this.vz * fz;
+        const v = this.vx * sx + this.vz * sz;
+
+        // The wind the sails meet: the trade wind, slower at their middle than aloft (see
+        // SailCloth's shear), less the boat's own way; the way it comes from, off the bow
+        // (positive from starboard), and the angle the boom would lie at, pointing downwind
+        trueWind(time, this.x, this.z, this.wind);
+        this.apparent[0] = this.wind[0] - this.vx;
+        this.apparent[1] = this.wind[1] - this.vz;
+        const ax = this.wind[0] * 0.89 - this.vx;
+        const az = this.wind[1] * 0.89 - this.vz;
+        const af = ax * fx + az * fz;
+        const as = ax * sx + az * sz;
+        const speed = Math.hypot(af, as) + 1e-6;
+        const from = Math.atan2(-as, -af);
+        const downwind = Math.atan2(as, -af);
+        const q = 0.6125 * speed * speed;
+
+        // The crew trims the sheets to keep the wind meeting the sails at their best, the jib's a
+        // little wider, easing the main as the boat heels hard; and each sail swings, pushed to
+        // leeward, out as far as its sheet lets it (see swing)
+        const ease = Math.max(Math.abs(this.heel) - TRIM.ease, 0) * 1.5;
+        const mainTarget = Math.min(math.clamp(Math.abs(from) - TRIM.main, TRIM.mainIn, TRIM.mainOut) + ease, TRIM.mainOut);
+        const jibTarget = math.clamp(Math.abs(from) - TRIM.jib, TRIM.jibIn, TRIM.jibOut);
+        this.mainSheet += math.clamp(mainTarget - this.mainSheet, -0.45 * h, 0.7 * h);
+        this.jibSheet += math.clamp(jibTarget - this.jibSheet, -0.6 * h, 0.9 * h);
+        const slam = this.swing(h, q, downwind, 'boom', 'boomRate', this.mainSheet, TRIM.mainOut, 33, 0.6);
+        this.swing(h, q, downwind, 'jib', 'jibRate', this.jibSheet, TRIM.jibOut, 60, 2.5);
+        this.slam = Math.max(this.slam, slam);
+
+        // The sails' lift and drag, for the angle the wind meets the mainsail's chord at
+        const cf = -Math.cos(this.boom);
+        const cs = Math.sin(this.boom);
+        const alpha = Math.acos(math.clamp((af * cf + as * cs) / speed, -1, 1));
+        const { lift, best, drag, induced, square } = SAIL_FORCE;
+        let cl;
+        let cd;
+        if (alpha <= best) {
+            cl = lift * Math.sin(alpha / best * Math.PI * 0.5);
+            cd = drag + induced * cl * cl;
+        } else {
+            const past = Math.min((alpha - best) / (Math.PI * 0.5 - best), 1);
+            cl = lift * Math.cos(past * Math.PI * 0.5) * (1 - Math.max(alpha - Math.PI * 0.5, 0) / (Math.PI * 0.5));
+            cd = drag + induced * cl * cl + (square - drag) * Math.sin(past * Math.PI * 0.5) ** 2;
+        }
+        this.luff = 1 - math.smoothstep(4 * DEG, 12 * DEG, alpha);
+        const side = from < 0 ? -1 : 1;
+        const area = HULL.area * Math.cos(this.heel) ** 2 * q / speed;
+        const pushAhead = area * (cl * side * -as + cd * af);
+        const pushSide = area * (cl * side * af + cd * as);
+
+        // The water's hold on the hull, ahead, rising steeply toward its hull speed, and sideways
+        const froude = Math.abs(u) / Math.sqrt(9.81 * HULL.waterline);
+        const resist = HULL.mass * 9.81 * (0.004 * (froude / 0.3) ** 2 + 0.035 * (froude / 0.4) ** 8) * Math.sign(u);
+        const keel = -(KEEL.side * Math.abs(u) + KEEL.sideStill) * v - KEEL.sideSquare * v * Math.abs(v);
+        const du = (pushAhead - resist) / (HULL.mass * HULL.surge);
+        const dv = (pushSide + keel) / (HULL.mass * HULL.sway);
+        this.vx += (du * fx + dv * sx) * h;
+        this.vz += (du * fz + dv * sz) * h;
+
+        // Its turn: the rudder's, for how far over it is, more the faster the boat goes, or
+        // sculled when it is too slow to steer; the wind on the rig, turning the bow off it; and
+        // the water's hold on the hull
+        const rudder = KEEL.helm * this.rudder;
+        const slow = 1 - Math.min(Math.abs(u) / 1.5, 1);
+        const turn = -KEEL.rudder * rudder * u * Math.abs(u) - KEEL.scull * rudder * slow * slow * (3 - 2 * slow) +
+            KEEL.windage * q * Math.sin(from) * Math.cos(from * 0.5) ** 2 -
+            (KEEL.turn * Math.abs(u) + KEEL.turnStill) * this.yawRate - KEEL.turnSquare * this.yawRate * Math.abs(this.yawRate);
+        this.yawRate += turn / HULL.yaw * h;
+
+        // Its heel, as the sails' push sideways leans it over and its weight rights it
+        const heel = pushSide * HULL.heelArm - HULL.mass * 9.81 * HULL.metacenter * Math.sin(this.heel) - 3830 * this.heelRate;
+        this.heelRate += heel / HULL.roll * h;
+        this.heel += this.heelRate * h;
+
+        this.heading += this.yawRate * h;
+        this.x += this.vx * h;
+        this.z += this.vz * h;
+        this.speed = u;
+
+        this.bump(time, h);
+    }
+
+    /**
+     * Swings a sail: pushed by the wind toward lying downwind of its pivot, as far as its sheet
+     * lets it go, by the way aft, never past the shrouds; when the wind gets behind it, coming over
+     * the quarter it is on by 20 degrees, more than the wind wanders, it goes over to the other
+     * side.
+     *
+     * @param {number} h - The step's length.
+     * @param {number} q - The wind's pressure on the sails, in pascals.
+     * @param {number} downwind - The angle the sail would lie at, pointing downwind.
+     * @param {string} angle - The sail's angle, a property of this.
+     * @param {string} rate - How fast it swings, a property of this.
+     * @param {number} sheet - How far its sheet lets it out.
+     * @param {number} out - How far out it can go at all.
+     * @param {number} push - How hard the wind swings it, for its weight, in radians a second
+     * squared for each pascal.
+     * @param {number} damping - How much its swing slows, a share a second.
+     * @returns {number} How fast it struck the end of its sheet, in radians a second, if it did.
+     */
+    swing(h, q, downwind, angle, rate, sheet, out, push, damping) {
+        let side = this[angle] < 0 ? -1 : 1;
+        if ((downwind < 0 ? -1 : 1) !== side && Math.abs(downwind) < Math.PI - 20 * DEG) {
+            side = -side;
+        }
+        const aim = Math.abs(downwind) <= out ? downwind : side * out;
+        const to = (aim < 0 ? -1 : 1) === side || Math.abs(aim) < 20 * DEG ? aim : side * out;
+        const delta = to - this[angle];
+        const towards = Math.abs(delta) > Math.PI * 0.5 ? Math.sign(delta) : Math.sin(delta);
+        this[rate] += (push * q * towards * 0.01 - damping * this[rate] - 0.15 * this[rate] * Math.abs(this[rate])) * h;
+        this[angle] += this[rate] * h;
+        const limit = Math.min(sheet, out);
+        if (Math.abs(this[angle]) > limit) {
+            this[angle] = Math.sign(this[angle]) * limit;
+            if (this[rate] * this[angle] > 0) {
+                const struck = Math.abs(this[rate]);
+                this[rate] *= -0.12;
+                return struck;
+            }
+        }
+        return 0;
+    }
+
+    /**
+     * Keeps the boat off the bottom, out of the jetty, and within its range of the island.
+     *
+     * @param {number} time - The island's clock.
+     * @param {number} h - The step's length.
+     */
+    bump(time, h) {
+        const { island } = this;
+        const fx = -Math.sin(this.heading);
+        const fz = -Math.cos(this.heading);
+        const sx = Math.cos(this.heading);
+        const sz = -Math.sin(this.heading);
+        this.aground = false;
+
+        // where the keel, the rudder or the forefoot reaches the bottom, the boat is pushed back
+        // the way the bottom falls away
+        for (const [px, pz, depth] of KEEL_POINTS) {
+            const wx = this.x + sx * px - fx * pz;
+            const wz = this.z + sz * px - fz * pz;
+            const into = island.heightAt(wx, wz) - (waveHeight(island, wx, wz, time) - depth);
+            if (into <= 0) continue;
+            const e = 0.6;
+            let nx = island.heightAt(wx - e, wz) - island.heightAt(wx + e, wz);
+            let nz = island.heightAt(wx, wz - e) - island.heightAt(wx, wz + e);
+            const slope = Math.hypot(nx, nz) / (2 * e);
+            if (slope < 1e-3) {
+                nx = -this.vx;
+                nz = -this.vz;
+            }
+            const length = Math.hypot(nx, nz);
+            if (length < 1e-9) continue;
+            this.aground = true;
+            this.push(wx - this.x, wz - this.z, nx / length, nz / length, into / Math.max(slope, 0.1), 0.15, 0.15);
+        }
+
+        // the jetty's walkway and its head, a little wider than their decks for the piles
+        const ja = [JETTY.dirX, JETTY.dirZ];
+        const jc = [-JETTY.dirZ, JETTY.dirX];
+        for (const [pz, radius] of HULL_CIRCLES) {
+            const cx = this.x - fx * pz;
+            const cz = this.z - fz * pz;
+            const a = (cx - JETTY.x) * ja[0] + (cz - JETTY.z) * ja[1];
+            const c = (cx - JETTY.x) * jc[0] + (cz - JETTY.z) * jc[1];
+            for (const [a0, a1, half] of [[-9, JETTY.length, JETTY.width * 0.5 + 0.1], [JETTY.length, JETTY.length + JETTY.headDepth, JETTY.headWidth * 0.5 + 0.1]]) {
+                const na = a - math.clamp(a, a0, a1);
+                const nc = c - math.clamp(c, -half, half);
+                let d = Math.hypot(na, nc);
+                if (d >= radius) continue;
+                let ua;
+                let uc;
+                if (d > 1e-6) {
+                    ua = na / d;
+                    uc = nc / d;
+                } else {
+                    // its middle inside: out the nearest side
+                    const sides = [[a - a0, -1, 0], [a1 - a, 1, 0], [c + half, 0, -1], [half - c, 0, 1]].sort((p, q) => p[0] - q[0]);
+                    d = -sides[0][0];
+                    ua = sides[0][1];
+                    uc = sides[0][2];
+                }
+                const nx = ja[0] * ua + jc[0] * uc;
+                const nz = ja[1] * ua + jc[1] * uc;
+                this.push(cx - nx * radius - this.x, cz - nz * radius - this.z, nx, nz, radius - d, 0.2, 0);
+            }
+        }
+
+        // and far out at sea, the swell turns it back
+        const r = Math.hypot(this.x, this.z);
+        if (r > SAIL_RANGE) {
+            const ox = this.x / r;
+            const oz = this.z / r;
+            const out = Math.max(this.vx * ox + this.vz * oz, 0);
+            const back = (r - SAIL_RANGE) * 0.05 + out * 0.5;
+            this.vx -= ox * back * h;
+            this.vz -= oz * back * h;
+        }
+    }
+
+    /**
+     * Pushes the boat out of something it has run into, at a point, the way out: moved out of it,
+     * and if it was still going into it, struck back, the blow turning it about its middle, and
+     * held back along it by the friction.
+     *
+     * @param {number} rx - Where it touches, world x from the boat's middle.
+     * @param {number} rz - World z from its middle.
+     * @param {number} nx - The way out, world x.
+     * @param {number} nz - The way out, world z.
+     * @param {number} into - How far in it is.
+     * @param {number} bounce - How much of its speed into it comes back.
+     * @param {number} friction - How hard it drags along it.
+     */
+    push(rx, rz, nx, nz, into, bounce, friction) {
+        const move = Math.min(into, 0.05);
+        this.x += nx * move;
+        this.z += nz * move;
+        const pvx = this.vx + this.yawRate * rz;
+        const pvz = this.vz - this.yawRate * rx;
+        const vn = pvx * nx + pvz * nz;
+        if (vn >= 0) return;
+        const m = 1 / HULL.mass;
+        const arm = rz * nx - rx * nz;
+        const j = -(1 + bounce) * vn / (m + arm * arm / HULL.yaw);
+        this.vx += j * nx * m;
+        this.vz += j * nz * m;
+        this.yawRate += j * arm / HULL.yaw;
+        const tx = -nz;
+        const tz = nx;
+        const vt = (this.vx + this.yawRate * rz) * tx + (this.vz - this.yawRate * rx) * tz;
+        const tarm = rz * tx - rx * tz;
+        const jt = math.clamp(-vt / (m + tarm * tarm / HULL.yaw), -friction * j, friction * j);
+        this.vx += jt * tx * m;
+        this.vz += jt * tz * m;
+        this.yawRate += jt * tarm / HULL.yaw;
+        this.knock = Math.max(this.knock, -vn);
+    }
+}
+
+/**
  * A sail's cloth (see buildSail), simulated in the boat's frame, in small steps of extended
  * position based dynamics with one pass over its constraints each. Its luff is held, in the
- * mast's track or along the forestay, and its clew, at the boom's end or by its sheet. Each step,
- * every other point of it falls under its own weight and is pushed by the wind, which presses on
- * each triangle of the cloth square to it, as the square of how fast the air meets it there, so
- * the cloth fills, and is held back by the air it moves through; then the cloth keeps the lengths
- * between its points, each as readily as it gives (see SAIL_COMPLIANCE), and its points are kept
- * out of the spars and the rigging it might reach (see SAIL_OBSTACLES).
+ * mast's track or along the forestay, and its clew, at the boom's end or by its sheet, which move
+ * it as the boom swings or the jib is let out (see NoonBoat). Each step, every other point of it
+ * falls under its own weight and is pushed by the wind, which presses on each triangle of the
+ * cloth square to it, as the square of how fast the air meets it there, so the cloth fills, and is
+ * held back by the air it moves through; then the cloth keeps the lengths between its points, each
+ * as readily as it gives (see SAIL_COMPLIANCE), and its points are kept out of the spars and the
+ * rigging it might reach (see SAIL_OBSTACLES).
  */
 class SailCloth {
     /**
      * @param {ReturnType<typeof buildSail>} sail - The cloth, as it is cut.
      * @param {number[][][]} obstacles - What it is kept out of: each a capsule, from one end to the
      * other, and its radius.
+     * @param {{ origin: number[], axis: number[], turns: number[] }} swing - What the sail turns
+     * about as it is let out, through a point and along a unit axis, and the turns from its cut
+     * that it may come to, in radians: whatever the cloth may reach in any of them it is kept out of.
      */
-    constructor(sail, obstacles) {
+    constructor(sail, obstacles, swing) {
         const { count, flat, shape, triangles, links, rest, kinds, luff, clew, width, height, frame } = sail;
         this.count = count;
+        this.clew = clew;
+        // its corners, as the water reflects it (see NoonBoat): its tack, its head, its clew, and
+        // the middle of its leech
+        this.corners = [luff[0], luff[luff.length - 1], clew, luff[Math.round((luff.length - 1) / 2) + 1] - 1];
         this.triangles = triangles;
         this.position = new Float32Array(count * 3);
         this.previous = new Float32Array(count * 3);
@@ -4014,6 +4451,11 @@ class SailCloth {
         this.inverseMass = Float32Array.from(mass, m => 1 / m);
         for (const i of luff) this.inverseMass[i] = 0;
         this.inverseMass[clew] = 0;
+        // the cloth as it is cut, to set it again; and where its clew is held, from the frame's
+        // start to its end (see update)
+        this.cut = x.slice();
+        this.clewFrom = Array.from(x.subarray(clew * 3, clew * 3 + 3));
+        this.clewTo = this.clewFrom.slice();
 
         // the lengths kept, but between points both held: each pair as where its points are in
         // the positions and how readily each moves, its length, and how readily it gives
@@ -4028,18 +4470,73 @@ class SailCloth {
         this.compliance = Float32Array.from(kept, l => SAIL_COMPLIANCE[kinds[l]]);
 
         // what the cloth is kept out of, each capsule as where it starts, the way to where it
-        // ends, one over that length squared, and its radius; and the points of the cloth that
-        // might reach it, those within a meter of it as cut
+        // ends, one over that length squared, and its radius, and where it was at the frame's
+        // start, as it may move (see moveCapsule); and the points of the cloth that might reach
+        // it, those within a meter of it as cut, turned any way the sail is let out
+        const turned = swing.turns.map(turn => this.turnedCut(swing, turn));
         this.capsules = obstacles.map(([a, b, radius]) => {
             const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
             const shape = new Float32Array([...a, ...ab, 1 / (ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2]), radius]);
             const near = [];
             for (let i = 0; i < count; i++) {
-                if (this.inverseMass[i] > 0 && this.capsuleDistance(shape, i) < 1) near.push(i * 3);
+                if (this.inverseMass[i] > 0 && turned.some(points => this.capsuleDistance(shape, i, points) < 1)) near.push(i * 3);
             }
-            return { shape, near: new Uint16Array(near) };
+            return { shape, from: shape.slice(0, 6), to: shape.slice(0, 6), near: new Uint16Array(near) };
         });
         this.updateNormals();
+    }
+
+    /**
+     * The cloth as cut, turned about the axis it swings on.
+     *
+     * @param {{ origin: number[], axis: number[] }} swing - The axis (see the constructor).
+     * @param {number} turn - How far to turn it, in radians.
+     * @returns {Float32Array} The points.
+     */
+    turnedCut({ origin, axis }, turn) {
+        const out = new Float32Array(this.position.length);
+        const c = Math.cos(turn);
+        const s = Math.sin(turn);
+        const [kx, ky, kz] = axis;
+        for (let i = 0; i < out.length; i += 3) {
+            const vx = this.position[i] - origin[0];
+            const vy = this.position[i + 1] - origin[1];
+            const vz = this.position[i + 2] - origin[2];
+            const dot = (kx * vx + ky * vy + kz * vz) * (1 - c);
+            out[i] = origin[0] + vx * c + (ky * vz - kz * vy) * s + kx * dot;
+            out[i + 1] = origin[1] + vy * c + (kz * vx - kx * vz) * s + ky * dot;
+            out[i + 2] = origin[2] + vz * c + (kx * vy - ky * vx) * s + kz * dot;
+        }
+        return out;
+    }
+
+    /** Sets the cloth as it is cut again, still, its clew where it was cut. */
+    reset() {
+        this.position.set(this.cut);
+        this.previous.set(this.cut);
+        this.velocity.fill(0);
+        for (const { shape, from, to } of this.capsules) {
+            from.set(to);
+            shape.set(to);
+            shape[6] = 1 / (to[3] * to[3] + to[4] * to[4] + to[5] * to[5]);
+        }
+        const i = this.clew * 3;
+        for (let k = 0; k < 3; k++) {
+            this.clewFrom[k] = this.clewTo[k] = this.cut[i + k];
+        }
+        this.updateNormals();
+    }
+
+    /**
+     * Moves one of the capsules the cloth is kept out of, over the next update, as the boom
+     * swings.
+     *
+     * @param {number} index - The capsule (see SAIL_OBSTACLES).
+     * @param {number[]} a - Where it starts now.
+     * @param {number[]} b - Where it ends.
+     */
+    moveCapsule(index, a, b) {
+        this.capsules[index].to.set([a[0], a[1], a[2], b[0] - a[0], b[1] - a[1], b[2] - a[2]]);
     }
 
     /**
@@ -4047,10 +4544,10 @@ class SailCloth {
      *
      * @param {Float32Array} shape - The capsule (see the constructor).
      * @param {number} i - The point.
+     * @param {Float32Array} [x] - The cloth's points, if not where they are now.
      * @returns {number} The distance.
      */
-    capsuleDistance(shape, i) {
-        const x = this.position;
+    capsuleDistance(shape, i, x = this.position) {
         const px = x[i * 3] - shape[0];
         const py = x[i * 3 + 1] - shape[1];
         const pz = x[i * 3 + 2] - shape[2];
@@ -4063,24 +4560,27 @@ class SailCloth {
      *
      * @param {number} dt - How long to move it on by, in seconds.
      * @param {number} time - The island's clock.
-     * @param {Vec3} wind - The way the trade wind blows, in the boat's frame.
+     * @param {Vec3} wind - The wind the sail meets, in the boat's frame: the trade wind, less the
+     * boat's own way through the air.
      * @param {Vec3} gravity - Gravity, in the boat's frame.
+     * @param {number[]} [clew] - Where its clew is held at the end of it, if it is moved.
      * @returns {boolean} Whether it moved.
      */
-    update(dt, time, wind, gravity) {
+    update(dt, time, wind, gravity, clew) {
         if (!(dt > 0)) return false;
         dt = Math.min(dt, 1 / 30);
+        this.clewFrom.splice(0, 3, ...this.clewTo);
+        if (clew) {
+            this.clewTo.splice(0, 3, ...clew);
+        }
 
-        // The wind over each triangle: the trade wind in its gusts (see tradeWind), the way it
-        // blows wandering, in eddies it carries along with it at its own speed, and near the
-        // cloth's free edges, beating with the air shed off them, in waves running up the leech
-        const speed = tradeWind(time);
-        const swing = 0.13 * Math.sin(time * 0.53) + 0.08 * Math.sin(time * 1.37 + 1.1);
-        const cos = Math.cos(swing);
-        const sin = Math.sin(swing);
-        const wx = wind.x * cos + wind.z * sin;
-        const wy = wind.y;
-        const wz = wind.z * cos - wind.x * sin;
+        // The wind over each triangle: as fast as it blows on the sail, in eddies it carries along
+        // with it at its own speed, and near the cloth's free edges, beating with the air shed off
+        // them, in waves running up the leech
+        const speed = Math.max(wind.length(), 1e-6);
+        const wx = wind.x / speed;
+        const wy = wind.y / speed;
+        const wz = wind.z / speed;
         const { position: x, triangles, shear, edge } = this;
         const air = this.wind;
         for (let t = 0; t < triangles.length; t += 3) {
@@ -4102,9 +4602,25 @@ class SailCloth {
             air[t + 2] = wz * m;
         }
 
+        // and in small steps, the clew and the capsules moving through each, from where they were
+        // to where they are now
         const steps = Math.min(Math.ceil(dt * SAIL_RATE), 16);
+        const c = this.clew * 3;
         for (let s = 0; s < steps; s++) {
+            const f = (s + 1) / steps;
+            for (let k = 0; k < 3; k++) {
+                x[c + k] = this.clewFrom[k] + (this.clewTo[k] - this.clewFrom[k]) * f;
+            }
+            for (const { shape, from, to } of this.capsules) {
+                for (let k = 0; k < 6; k++) {
+                    shape[k] = from[k] + (to[k] - from[k]) * f;
+                }
+                shape[6] = 1 / (shape[3] * shape[3] + shape[4] * shape[4] + shape[5] * shape[5]);
+            }
             this.step(dt / steps, gravity);
+        }
+        for (const { from, to } of this.capsules) {
+            from.set(to);
         }
         this.updateNormals();
         return true;
@@ -4262,31 +4778,81 @@ class SailCloth {
 }
 
 /**
- * The boat, a day-sailing keelboat moored alongside the jetty's head, riding the lagoon's gentle
- * swell, its sails set and filling in the trade wind, which blows from astern: its mainsail
- * printed with the PlayCanvas mark and name, and both sails simulated as cloth (see SailCloth).
+ * The boat, a day-sailing keelboat: moored alongside the jetty's head, riding the lagoon's gentle
+ * swell, its sails set and filling in the trade wind, which blows from astern; or under way, its
+ * helm put over by NoonHelm (see Sailing), its fenders brought aboard, its boom and jib swinging
+ * where the wind and their sheets put them, and heeling to the wind. Its mainsail is printed with
+ * the PlayCanvas mark and name, and both sails are simulated as cloth (see SailCloth).
  */
 export class NoonBoat extends Script {
     static scriptName = 'noonBoat';
 
+    /**
+     * Where the helm is put while the boat sails: from -1, hard over to turn to port, to 1, to
+     * starboard.
+     */
+    helm = 0;
+
+    /** Whether the boat is under way. */
+    _sailing = false;
+
+    /**
+     * Its wake (see boatWakeGLSL): its bow's track, newest first, the first point where the bow
+     * is now and each of the rest laid BOAT_TRACK_STEP seconds before the one ahead of it, each
+     * where it was, how fast the boat went, and how far back along the track it is; how many
+     * points there are, and when the last was laid.
+     */
+    _track = new Float32Array(BOAT_TRACK * 4);
+
+    _tracked = 0;
+
+    _trackLaid = 0;
+
+    _trackParams = [0, BOAT_PLAN.waterline.half * 2, BOAT_PLAN.waterline.beam, 0];
+
+    _wakeRange = [BOAT_WAKE_SLOPE, BOAT_WAKE_FOCUS];
+
+    _wakeArea = [0, 0, BOAT_WAKE_SIZE, BOAT_WAKE_SIZE / WAKE_TEXELS];
+
+    _wakeParams = [0, 0, 1 / BOAT_WAKE_SIZE, 0];
+
+    /** What draws the wake map, made the first time the boat sails, and the part it draws. */
+    _wakePass = null;
+
+    _wakeDrawn = new Vec4();
+
     initialize() {
         this.island = getIsland(this.app);
         const device = this.app.graphicsDevice;
-        const { skin, deck, paint, wood, spars, wire, rope } = buildBoat();
+        const { skin, deck, paint, wood, spars, boom, fenders, wire, rope } = buildBoat();
+        // the running rigging, rebuilt as the sails swing: as they are moored, to start with
+        const running = new Geo();
+        buildRunningRigging(running, RIG.boom.angle * DEG, jibClewAt(RIG.jib.angle * DEG));
         // the shade the hull, its deck and cockpit, its fittings, its woodwork and its spars throw
-        // on each other, baked once into a map of their own, a texel every 1.6 cm; the wire and
+        // on each other, baked once into a map of their own, a texel every 1.6 cm; the boom,
+        // which swings, and the fenders, which come aboard, take it but throw none; the wire and
         // the rope take none, all of it on the one texel of an unshaded map
-        const baked = [skin, deck, paint, wood, spars];
+        const baked = [skin, deck, paint, wood, spars, boom, fenders];
         const size = unwrap(baked, { density: 64 });
-        for (const geo of [wire, rope]) {
+        for (const geo of [wire, rope, running]) {
             geo.uvs1 = new Array(geo.count * 2).fill(0);
         }
         const meshes = new Map([...baked, wire, rope].map(geo => [geo, buildMesh(device, geo)]));
+        const runningMesh = new Mesh(device);
+        runningMesh.clear(true, false);
+        runningMesh.setPositions(running.positions);
+        runningMesh.setNormals(running.normals);
+        runningMesh.setUvs(0, running.uvs);
+        runningMesh.setUvs(1, running.uvs1);
+        runningMesh.setColors(running.colors);
+        runningMesh.setIndices(running.indices);
+        runningMesh.update();
+        this._runningMesh = runningMesh;
         const occlusion = bakeOcclusionMap(device, {
             name: 'boat-occlusion',
             size,
             parts: baked.map(geo => ({ mesh: meshes.get(geo), reach: 1.1 })),
-            occluders: baked,
+            occluders: [skin, deck, paint, wood, spars],
             rays: 24
         });
         const unshaded = unshadedOcclusion(device);
@@ -4300,33 +4866,50 @@ export class NoonBoat extends Script {
         const sparMaterial = propMaterial(device, occlusion, { name: 'boat-spars', metalness: 0.8, gloss: 0.62 });
         const wireMaterial = propMaterial(device, unshaded, { name: 'boat-wire', metalness: 0.9, gloss: 0.75 });
         const ropeMaterial = propMaterial(device, unshaded, { name: 'boat-rope', gloss: 0.3 });
-        const make = (geo, material, shadows = true) => {
-            const mi = new MeshInstance(meshes.get(geo), material);
+        const make = (mesh, material, shadows = true) => {
+            const mi = new MeshInstance(mesh, material);
             mi.castShadow = shadows;
             return mi;
         };
+        this._fenders = make(meshes.get(fenders), paintMaterial);
 
         this.hull = new Entity('hull');
         this.hull.addComponent('render', {
             meshInstances: [
-                make(skin, skinMaterial), make(deck, deckMaterial), make(paint, paintMaterial), make(wood, woodMaterial),
+                make(meshes.get(skin), skinMaterial), make(meshes.get(deck), deckMaterial), make(meshes.get(paint), paintMaterial),
+                make(meshes.get(wood), woodMaterial), make(meshes.get(spars), sparMaterial),
                 // (the wire is too fine to cast a shadow the shadow map could hold)
-                make(spars, sparMaterial), make(wire, wireMaterial, false), make(rope, ropeMaterial)
+                make(meshes.get(wire), wireMaterial, false), make(meshes.get(rope), ropeMaterial), make(runningMesh, ropeMaterial),
+                this._fenders
             ],
             castShadows: true,
             receiveShadows: true
         });
         this.entity.addChild(this.hull);
 
+        // The boom, swinging about its gooseneck
+        this._boomPivot = new Entity('boom-pivot');
+        this._boomPivot.setLocalPosition(GOOSENECK[0], GOOSENECK[1], GOOSENECK[2]);
+        const boomEntity = new Entity('boom');
+        boomEntity.setLocalPosition(-GOOSENECK[0], -GOOSENECK[1], -GOOSENECK[2]);
+        boomEntity.addComponent('render', { meshInstances: [make(meshes.get(boom), sparMaterial)], castShadows: true, receiveShadows: true });
+        this._boomPivot.addChild(boomEntity);
+        this.hull.addChild(this._boomPivot);
+
         // The sails: each a cloth, simulated, in a mesh rewritten each frame, two sided; the
-        // mainsail printed with the PlayCanvas mark and name, the jib plain (see sailChunks)
+        // mainsail printed with the PlayCanvas mark and name, the jib plain (see sailChunks). The
+        // mainsail swings with the boom about its gooseneck, and the jib about its forestay
         const markMap = canvasTexture(device, paintSailMark(), 'boat-sail-mark', false, false);
         const wordMap = canvasTexture(device, paintSailWord(), 'boat-sail-word', false, false);
         const offCloth = [-4, -4, 1, 1];
+        const swings = {
+            main: { origin: GOOSENECK, axis: [0, 1, 0], turns: [-85, -60, -30, -10, 0, 10, 30, 60, 85].map(a => (a - RIG.boom.angle) * DEG) },
+            jib: { origin: SAIL_FRAMES.jib.tack, axis: SAIL_FRAMES.jib.up, turns: [-55, -35, -12, 0, 12, 35, 55].map(a => (a - RIG.jib.angle) * DEG) }
+        };
         this.sails = ['main', 'jib'].map((name) => {
             const cut = SAILS[name];
             const sail = buildSail(cut);
-            const cloth = new SailCloth(sail, SAIL_OBSTACLES[name]);
+            const cloth = new SailCloth(sail, SAIL_OBSTACLES[name], swings[name]);
             const mesh = new Mesh(device);
             mesh.clear(true, false);
             mesh.setPositions(cloth.position);
@@ -4351,18 +4934,65 @@ export class NoonBoat extends Script {
         sailEntity.addComponent('render', { meshInstances: this.sails.map(sail => sail.instance), castShadows: true, receiveShadows: true });
         this.hull.addChild(sailEntity);
 
-        this.entity.setPosition(MOORING.x, SEA_LEVEL, MOORING.z);
-        this.entity.setEulerAngles(0, MOORING.heading * math.RAD_TO_DEG, 0);
+        // the boat as the water's shaders see it (see update)
+        const scope = device.scope;
+        this._frameUniform = scope.resolve('islandBoatFrame');
+        this._sailsUniform = scope.resolve('islandBoatSails[0]');
+        this._mooredUniform = scope.resolve('islandBoatMoored');
+        this._frame = new Float32Array(16);
+        this._corners = new Float32Array(9 * 3);
+
+        this.motion = new Sailing(this.island);
         this.camera = this.app.root.findByName('camera');
+        this.moor();
+    }
+
+    /** Whether the boat is under way. */
+    get sailing() {
+        return this._sailing;
+    }
+
+    /** Casts off: the fenders come aboard, and the boat sails, its helm put over by NoonHelm. */
+    sail() {
+        this._sailing = true;
+        this.helm = 0;
+        this._fenders.visible = false;
+        this._tracked = 0;
+    }
+
+    /**
+     * Moors the boat at the jetty again, as it was, its sails set as they are moored (see RIG),
+     * its fenders out, and its cloth filling afresh.
+     */
+    moor() {
+        this._sailing = false;
+        this.helm = 0;
+        this.motion.moor();
+        this._fenders.visible = true;
+        // its wake goes with it
+        this._tracked = 0;
+        this._wakeParams[3] = 0;
+        this.app.graphicsDevice.scope.resolve('islandWakeParams').setValue(this._wakeParams);
+        this.sails[0].cloth.moveCapsule(SAIL_BOOM, GOOSENECK, boomPoint(this.motion.boom, RIG.boom.length));
+        for (const { cloth } of this.sails) {
+            cloth.reset();
+        }
+        this._rigged = null;
         this.settle = SAIL_SETTLE;
         this.update();
     }
 
     update(dt = 0) {
-        // the hull rides the water under it: heave with its middle, pitch bow to stern, roll
-        // beam to beam, all slowed a little by its weight
-        const { island } = this;
+        const { island, motion } = this;
         const t = island.state.time;
+        if (this._sailing && dt > 0) {
+            motion.advance(dt, t, this.helm);
+        }
+        this.entity.setPosition(motion.x, SEA_LEVEL, motion.z);
+        this.entity.setEulerAngles(0, motion.heading * math.RAD_TO_DEG, 0);
+
+        // the hull rides the water under it: heave with its middle, pitch bow to stern, roll
+        // beam to beam, all slowed a little by its weight; and heels to the wind
         const wtm = this.entity.getWorldTransform();
         const sample = (x, z) => {
             wtm.transformPoint(_boatPoint.set(x, 0, z), _boatPoint);
@@ -4378,31 +5008,188 @@ export class NoonBoat extends Script {
         this.hull.setLocalEulerAngles(
             Math.atan2(bow - stern, half * 2) * math.RAD_TO_DEG * 0.7,
             0,
-            Math.atan2(port - starboard, BOAT.beam * 0.9) * math.RAD_TO_DEG * 0.7
+            Math.atan2(starboard - port, BOAT.beam * 0.9) * math.RAD_TO_DEG * 0.7 - motion.heel * math.RAD_TO_DEG
         );
 
-        // the sails fill in the wind, as it blows in the boat's frame; once they have filled, a
+        // the boom and the jib, swung, the jib's clew drawn in as it crosses the foredeck, and
+        // the sheets and the vang led to them
+        this._boomPivot.setLocalEulerAngles(0, (motion.boom - RIG.boom.angle * DEG) * math.RAD_TO_DEG, 0);
+        const mainClew = mainClewAt(motion.boom);
+        const jibClew = jibClewAt(motion.jib, 1 - 0.3 * Math.exp(-((motion.jib / 0.15) ** 2)));
+        this.sails[0].cloth.moveCapsule(SAIL_BOOM, GOOSENECK, boomPoint(motion.boom, RIG.boom.length));
+        if (!this._rigged || Math.abs(this._rigged[0] - motion.boom) > 1e-4 || Math.abs(this._rigged[1] - motion.jib) > 1e-4) {
+            const running = new Geo();
+            buildRunningRigging(running, motion.boom, jibClew);
+            this._runningMesh.setPositions(running.positions);
+            this._runningMesh.setNormals(running.normals);
+            this._runningMesh.update();
+            this._rigged = [motion.boom, motion.jib];
+        }
+
+        // the sails fill in the wind they meet, in the boat's frame; once they have filled, a
         // sail out of the camera's view, or too far from it to tell it moving, is left as it
         // is, to move on again when it is seen
         _boatInverse.copy(this.hull.getWorldTransform()).invert();
-        _boatInverse.transformVector(_sailWind.set(WIND[0], 0, WIND[1]), _sailWind).normalize();
+        _boatInverse.transformVector(_sailWind.set(motion.apparent[0], 0, motion.apparent[1]), _sailWind);
         _boatInverse.transformVector(_sailGravity.set(0, -9.81, 0), _sailGravity);
         this.settle -= dt;
         const eye = this.camera.getPosition();
-        const far = Math.hypot(eye.x - MOORING.x, eye.y - SEA_LEVEL, eye.z - MOORING.z) > SAIL_REACH;
-        for (const { cloth, mesh, instance } of this.sails) {
+        const far = Math.hypot(eye.x - motion.x, eye.y - SEA_LEVEL, eye.z - motion.z) > SAIL_REACH;
+        for (let i = 0; i < this.sails.length; i++) {
+            const { cloth, mesh, instance } = this.sails[i];
             if (this.settle < 0) {
                 const box = instance.aabb;
                 _sailSphere.center.copy(box.center);
                 _sailSphere.radius = box.halfExtents.length();
                 if (far || this.camera.camera.frustum.containsSphere(_sailSphere) === 0) continue;
             }
-            if (cloth.update(dt, t, _sailWind, _sailGravity)) {
+            if (cloth.update(dt, t, _sailWind, _sailGravity, i === 0 ? mainClew : jibClew)) {
                 mesh.setPositions(cloth.position);
                 mesh.setNormals(cloth.normal);
                 mesh.update();
             }
         }
+        this._showToWater();
+        if (this._sailing) {
+            this._showWake(t);
+        }
+    }
+
+    /**
+     * Lays the bow's track and draws the boat's wake from it into the wake map (see
+     * boatWakeGLSL), for the water and the floor to read, the map spread round the part of the
+     * track whose wake is not yet gone, as far as it keeps the boat, and only that part drawn;
+     * its texels lie still in the world as the boat moves. With no wake left, the shaders read
+     * none.
+     *
+     * @param {number} time - The island's time.
+     * @private
+     */
+    _showWake(time) {
+        const { motion } = this;
+        const track = this._track;
+        const bow = BOAT_PLAN.waterline.half - BOAT_PLAN.waterline.middle;
+        const bx = motion.x - Math.sin(motion.heading) * bow;
+        const bz = motion.z - Math.cos(motion.heading) * bow;
+        // (laid on the beat, unless the beat was lost, as it is while the page is hidden)
+        if (this._tracked === 0 || time - this._trackLaid >= BOAT_TRACK_STEP) {
+            track.copyWithin(4, 0, (BOAT_TRACK - 1) * 4);
+            this._tracked = Math.min(this._tracked + 1, BOAT_TRACK);
+            this._trackLaid = this._tracked === 1 || time - this._trackLaid > BOAT_TRACK_STEP * 2 ? time : this._trackLaid + BOAT_TRACK_STEP;
+        }
+        track[0] = bx;
+        track[1] = bz;
+        track[2] = Math.max(motion.speed, 0);
+
+        // the box round the wake: each point of the track that still has one, as far round it as
+        // its waves have spread since, and its white water
+        const box = [bx - 4, bz - 4, bx + 4, bz + 4];
+        const since = time - this._trackLaid;
+        let any = false;
+        let run = 0;
+        for (let i = 0; i < this._tracked; i++) {
+            const j = i * 4;
+            if (i > 0) {
+                run += Math.hypot(track[j] - track[j - 4], track[j + 1] - track[j - 3]);
+            }
+            track[j + 3] = run;
+            const age = i === 0 ? 0 : since + (i - 1) * BOAT_TRACK_STEP;
+            if (age < BOAT_WAKE_LIFE && track[j + 2] > 0.3) {
+                any = true;
+                const spread = run * 0.36 + 3;
+                box[0] = Math.min(box[0], track[j] - spread);
+                box[1] = Math.min(box[1], track[j + 1] - spread);
+                box[2] = Math.max(box[2], track[j] + spread);
+                box[3] = Math.max(box[3], track[j + 1] + spread);
+            }
+        }
+        const scope = this.app.graphicsDevice.scope;
+        const params = this._wakeParams;
+        params[3] = any ? 1 : 0;
+        if (any) {
+            const size = BOAT_WAKE_SIZE;
+            const texel = size / WAKE_TEXELS;
+            const keep = size * 0.5 - 14;
+            const x = math.clamp((box[0] + box[2]) * 0.5, bx - keep, bx + keep);
+            const z = math.clamp((box[1] + box[3]) * 0.5, bz - keep, bz + keep);
+            params[0] = this._wakeArea[0] = Math.round(x / texel) * texel - size * 0.5;
+            params[1] = this._wakeArea[1] = Math.round(z / texel) * texel - size * 0.5;
+            const from = (v, at) => math.clamp(Math.floor((v - at) / texel), 0, WAKE_TEXELS - 1);
+            const to = (v, at) => math.clamp(Math.ceil((v - at) / texel), 1, WAKE_TEXELS);
+            const x0 = from(box[0], params[0]);
+            const z0 = from(box[1], params[1]);
+            this._wakeDrawn.set(x0, z0, Math.max(to(box[2], params[0]) - x0, 1), Math.max(to(box[3], params[1]) - z0, 1));
+            this._trackParams[0] = this._tracked;
+            this._trackParams[3] = since;
+            scope.resolve('islandTrack[0]').setValue(track);
+            scope.resolve('islandTrackParams').setValue(this._trackParams);
+            scope.resolve('islandWakeArea').setValue(this._wakeArea);
+            scope.resolve('islandWakeRange').setValue(this._wakeRange);
+            if (!this._wakePass) {
+                const device = this.app.graphicsDevice;
+                const target = new RenderTarget({ name: 'island-boat-wake', colorBuffer: this.island.wakeMap, depth: false });
+                const pass = new RenderPassShaderQuad(device);
+                pass.name = 'IslandBoatWake';
+                pass.shader = ShaderUtils.createShader(device, {
+                    uniqueName: 'IslandBoatWake',
+                    attributes: { aPosition: SEMANTIC_POSITION },
+                    vertexChunk: 'quadVS',
+                    fragmentGLSL: boatWakeGLSL
+                });
+                pass.init(target);
+                pass.setClearColor(new Color(128 / 255, 128 / 255, 128 / 255, 0));
+                pass.viewport = this._wakeDrawn;
+                this._wakePass = pass;
+                this.on('destroy', () => {
+                    pass.destroy();
+                    target.destroy();
+                });
+            }
+            this._wakePass.render();
+        }
+        scope.resolve('islandWakeParams').setValue(params);
+    }
+
+    /**
+     * Shows the boat to the water's shaders, for its reflection, its shade on the sun's glitter
+     * and the sea kept out of its hull (see standingGLSL): the world into its frame, along it to
+     * its bow, up and across it to starboard; its sails' corners in that frame, the mainsail's
+     * four and the jib's three, as the cloth has them now, and the box round them and the mast;
+     * and whether it lies at its mooring, where its hull sends out rings (see ringsGLSL).
+     *
+     * @private
+     */
+    _showToWater() {
+        const inverse = _boatInverse.data;
+        const frame = this._frame;
+        for (let c = 0; c < 16; c += 4) {
+            frame[c] = -inverse[c + 2];
+            frame[c + 1] = inverse[c + 1];
+            frame[c + 2] = inverse[c];
+            frame[c + 3] = inverse[c + 3];
+        }
+        const corners = this._corners;
+        const lo = [-RIG.mast.z - 0.1, 0, -0.1];
+        const hi = [-RIG.mast.z + 0.1, RIG.mast.top, 0.1];
+        let k = 0;
+        for (let s = 0; s < 2; s++) {
+            const { cloth } = this.sails[s];
+            const x = cloth.position;
+            for (let c = 0; c < (s === 0 ? 4 : 3); c++) {
+                const i = cloth.corners[c] * 3;
+                const point = [-x[i + 2], x[i + 1], x[i]];
+                for (let a = 0; a < 3; a++) {
+                    corners[k++] = point[a];
+                    lo[a] = Math.min(lo[a], point[a] - 0.1);
+                    hi[a] = Math.max(hi[a], point[a] + 0.1);
+                }
+            }
+        }
+        corners.set(lo, 21);
+        corners.set(hi, 24);
+        this._frameUniform.setValue(frame);
+        this._sailsUniform.setValue(corners);
+        this._mooredUniform.setValue(this._sailing ? 0 : 1);
     }
 }
 
@@ -4575,13 +5362,29 @@ const demoShots = (island) => {
 const MODES = ['demo', 'walk'];
 
 /**
+ * Where the walk can take the boat out: the middle of the jetty's head, where the boat is moored,
+ * and how near it the walker comes, in meters: anywhere on the head, or on the last few meters of
+ * the jetty before it.
+ */
+const BOARDING = { at: onJetty(JETTY.length + JETTY.headDepth * 0.5), reach: 5 };
+
+/**
+ * Where the walker is set down when the walk brings the boat back: at the outer end of the jetty's
+ * head, from where, facing the moored boat, it looks past the boat to the beach.
+ */
+const ASHORE = onJetty(JETTY.length + JETTY.headDepth - 0.7, -0.5);
+
+/**
  * The camera's ways round the island, and the switch between them, its `mode`. In the demo, as
  * the page opens, the camera films the island shot by shot (see demoShots), round and round, until
  * the mode is set to walk: a click on the view, as wakes the page's sound, leaves it filming.
  * The page's `shot` query parameter, a shot's name or number, holds it on that one shot, for a
  * closer look or a recording. The app fires `noon:cut` with the shot at each cut, so what follows
- * the camera by easing can jump with it. Walking, the walker carries it (see NoonWalk). The app
- * fires `noon:mode` with the mode whenever it changes.
+ * the camera by easing can jump with it. Walking, the walker carries it (see NoonWalk), and from
+ * the jetty's head the walk can take the boat out (see `aboard`), when the camera follows the boat
+ * instead (see NoonHelm). The app fires `noon:mode` with the mode whenever it changes, and
+ * `noon:boat` with where the walk stands with the boat whenever that changes: 'near' enough to
+ * take it out, 'aboard', or 'away'.
  */
 export class NoonView extends Script {
     static scriptName = 'noonView';
@@ -4594,8 +5397,26 @@ export class NoonView extends Script {
      */
     walker = null;
 
+    /**
+     * The boat, with NoonHelm, which takes the camera while the walk has the boat out.
+     *
+     * @attribute
+     * @type {EntityType}
+     */
+    boat = null;
+
     /** @private */
     _mode = 'demo';
+
+    /** @private */
+    _aboard = false;
+
+    /**
+     * Where the walk stood with the boat when the app last fired `noon:boat`.
+     *
+     * @private
+     */
+    _told = 'away';
 
     /**
      * Whether the mode is in force: it is only set going once every script has started, the
@@ -4645,6 +5466,28 @@ export class NoonView extends Script {
         return this._mode;
     }
 
+    /**
+     * Whether the walk has the boat out. Set, the walker steps aboard, the boat casts off, and the
+     * camera comes round behind it (see NoonHelm); cleared, the boat is moored again, and the
+     * walker set down on the jetty's head, facing it. On the jetty's head, or aboard, the E key
+     * sets it or clears it, as the page's button does. The walk starts on foot unless it is set,
+     * and leaving the walk clears it.
+     *
+     * @attribute
+     * @type {boolean}
+     */
+    set aboard(value) {
+        if (!!value === this._aboard) return;
+        this._aboard = !!value;
+        if (this._started && this._mode === 'walk') {
+            this._board();
+        }
+    }
+
+    get aboard() {
+        return this._aboard;
+    }
+
     initialize() {
         this.island = getIsland(this.app);
         this.shots = demoShots(this.island);
@@ -4652,6 +5495,15 @@ export class NoonView extends Script {
         this._point = [];
         // the page's lens, for the walk: the demo changes it shot by shot
         this._fov = this.entity.camera.fov;
+        // On the jetty's head, E takes the boat out, and aboard, brings it back. It is heard as the
+        // key goes down, as a tap quicker than a frame never shows in the keyboard's state.
+        const keydown = (event) => {
+            if (event.key === KEY_E && !event.event.repeat && this._mode === 'walk' && this._tell() !== 'away') {
+                this.aboard = !this._aboard;
+            }
+        };
+        this.app.keyboard.on('keydown', keydown);
+        this.on('destroy', () => this.app.keyboard.off('keydown', keydown));
     }
 
     postInitialize() {
@@ -4677,17 +5529,80 @@ export class NoonView extends Script {
     _switch(from) {
         const mode = this._mode;
         const walk = this.walker.script.noonWalk;
+        const helm = this.boat.script.noonHelm;
         if (from === 'walk') {
-            walk.stop();
+            // a walk that has the boat out brings it back
+            if (this._aboard) {
+                this._aboard = false;
+                helm.stop();
+            } else {
+                walk.stop();
+            }
         }
         if (mode === 'demo') {
             this._cut(Math.max(this._hold, 0));
             this._film();
         } else {
             this.entity.camera.fov = this._fov;
-            walk.start();
+            if (this._aboard) {
+                helm.start();
+            } else {
+                walk.start();
+            }
         }
         this.app.fire('noon:mode', mode);
+        this._tell();
+    }
+
+    /**
+     * Takes the boat out, or brings it back, as `aboard` now has it: the walk stops and the helm
+     * casts off, its camera coming round from the walker's eyes to behind the boat; or the helm
+     * moors the boat again, and the walk starts on the jetty's head, from where the camera is put,
+     * facing the boat.
+     *
+     * @private
+     */
+    _board() {
+        const walk = this.walker.script.noonWalk;
+        const helm = this.boat.script.noonHelm;
+        if (this._aboard) {
+            walk.stop();
+            helm.start();
+        } else {
+            helm.stop();
+            const eyes = JETTY.deck + 1.6;
+            this.entity.setPosition(ASHORE[0], eyes, ASHORE[1]);
+            this.entity.lookAt(this._target.set(MOORING.x, eyes, MOORING.z));
+            walk.start();
+        }
+        this._tell();
+    }
+
+    /**
+     * Fires `noon:boat` if where the walk stands with the boat has changed: 'aboard' while it has
+     * the boat out, 'near' while the walker is on the jetty's head, or nearly, where it can take
+     * the boat out, and otherwise 'away'.
+     *
+     * @returns {string} Where the walk stands with the boat.
+     * @private
+     */
+    _tell() {
+        let boat = 'away';
+        if (this._mode === 'walk') {
+            if (this._aboard) {
+                boat = 'aboard';
+            } else {
+                const at = this.walker.getPosition();
+                if (Math.hypot(at.x - BOARDING.at[0], at.z - BOARDING.at[1]) < BOARDING.reach) {
+                    boat = 'near';
+                }
+            }
+        }
+        if (boat !== this._told) {
+            this._told = boat;
+            this.app.fire('noon:boat', boat);
+        }
+        return boat;
     }
 
     /**
@@ -4729,6 +5644,252 @@ export class NoonView extends Script {
                 this._cut(this._hold >= 0 ? this._hold : (this._shot + 1) % this.shots.length);
             }
             this._film();
+        } else {
+            this._tell();
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The helm
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * The camera behind the boat as it sails: how far back from the boat's middle it stands, in
+ * meters, and how near and how far the wheel may bring it; how high above the water the point it
+ * looks at is; how far down it looks, in degrees, and how far a drag may tilt it, from just above
+ * the water to nearly overhead; and how fast it swings round after the boat as it turns, a share a
+ * second.
+ */
+const CHASE = { distance: 14, near: 6, far: 40, above: 2.6, pitch: 12, low: 2, high: 70, follow: 1.2 };
+
+/** How far a mouse drag turns the camera round the boat, in degrees for each CSS pixel. */
+const MOUSE_LOOK = 0.25;
+
+/**
+ * How far a thumb goes from where it came down to put the helm hard over, in CSS pixels: as far as
+ * the joystick's ring reaches (see the page).
+ */
+const HELM_REACH = 70;
+
+/**
+ * How long the camera takes to come round behind the boat as the sail starts, in seconds; from
+ * further than this, in meters, it cuts there instead.
+ */
+const HELM_EASE = { seconds: 1.4, reach: 80 };
+
+/**
+ * Sailing the boat (see NoonBoat), which its crew trims: this steers it, and follows it with the
+ * camera. A D or the left and right arrow keys put the helm over, to turn to port or to starboard,
+ * and it comes back amidships when they are let go; a drag turns the camera round the boat and
+ * tilts it, and the wheel brings it nearer or further. On a touch screen, a drag on the left of
+ * the view puts the helm over, as far as the thumb goes either way from where it came down (the
+ * page draws the joystick, as for the walk), and one on the right looks. NoonView starts and
+ * stops it: the boat casts off as it starts, and is moored again as it stops.
+ */
+export class NoonHelm extends Script {
+    static scriptName = 'noonHelm';
+
+    /**
+     * The camera, which follows the boat.
+     *
+     * @attribute
+     * @type {EntityType}
+     */
+    camera = null;
+
+    /** Whether the boat is being sailed. */
+    _active = false;
+
+    /** The camera's heading round the boat, following the boat's, and the turn a drag adds to it. */
+    _yaw = 0;
+
+    _orbit = 0;
+
+    /** How far down the camera looks, and how far back it stands. */
+    _pitch = CHASE.pitch * DEG;
+
+    _distance = CHASE.distance;
+
+    /** How far it has come from where it was as the sail started, 0 to 1, and from where. */
+    _ease = 1;
+
+    _fromPosition = new Vec3();
+
+    _fromRotation = new Quat();
+
+    /** The drags on the view, by pointer: where each was last, and for a thumb at the helm, where it came down. */
+    _drags = new Map();
+
+    /** Where a thumb puts the helm, while one is down on it. */
+    _thumb = null;
+
+    initialize() {
+        this.island = getIsland(this.app);
+        this.boat = this.entity.script.noonBoat;
+        this._target = new Vec3();
+        this._rotation = new Quat();
+        const canvas = this.app.graphicsDevice.canvas;
+        const down = event => this._down(event);
+        const move = event => this._move(event);
+        const up = event => this._up(event);
+        const wheel = event => this._wheel(event);
+        canvas.addEventListener('pointerdown', down);
+        window.addEventListener('pointermove', move);
+        window.addEventListener('pointerup', up);
+        window.addEventListener('pointercancel', up);
+        canvas.addEventListener('wheel', wheel, { passive: false });
+        this.on('destroy', () => {
+            canvas.removeEventListener('pointerdown', down);
+            window.removeEventListener('pointermove', move);
+            window.removeEventListener('pointerup', up);
+            window.removeEventListener('pointercancel', up);
+            canvas.removeEventListener('wheel', wheel);
+        });
+    }
+
+    /**
+     * Casts off, and takes the camera round behind the boat: easing there from where it is, if it
+     * is near.
+     */
+    start() {
+        this._active = true;
+        this.boat.sail();
+        const { motion } = this.boat;
+        this._yaw = motion.heading;
+        this._orbit = 0;
+        this._pitch = CHASE.pitch * DEG;
+        this._distance = CHASE.distance;
+        this._fromPosition.copy(this.camera.getPosition());
+        this._fromRotation.copy(this.camera.getRotation());
+        const near = Math.hypot(this._fromPosition.x - motion.x, this._fromPosition.z - motion.z) < HELM_EASE.reach;
+        this._ease = near ? 0 : 1;
+        this.postUpdate(0);
+    }
+
+    /** Lets go of the helm and the camera, and moors the boat again. */
+    stop() {
+        this._active = false;
+        this._drags.clear();
+        this._letGo();
+        this.boat.moor();
+    }
+
+    /**
+     * A finger, a pen or the mouse comes down on the view: a thumb on the left of a touch screen
+     * takes the helm, if no other has it; anything else looks.
+     *
+     * @param {PointerEvent} event - The event.
+     * @private
+     */
+    _down(event) {
+        if (!this._active) return;
+        const helm = event.pointerType !== 'mouse' && !this._thumb && event.clientX < window.innerWidth * 0.5;
+        this._drags.set(event.pointerId, { x: event.clientX, y: event.clientY, helm });
+        if (helm) {
+            this._thumb = { x: event.clientX, y: event.clientY, helm: 0 };
+            this.app.fire('joystick:left', event.clientX, event.clientY, event.clientX, event.clientY);
+        }
+    }
+
+    /**
+     * A drag on the view: the thumb at the helm puts it over, as far as it goes from where it came
+     * down, and any other turns the camera round the boat and tilts it.
+     *
+     * @param {PointerEvent} event - The event.
+     * @private
+     */
+    _move(event) {
+        const drag = this._drags.get(event.pointerId);
+        if (!drag) return;
+        if (drag.helm) {
+            const reach = math.clamp(event.clientX - this._thumb.x, -HELM_REACH, HELM_REACH);
+            this._thumb.helm = reach / HELM_REACH;
+            this.app.fire('joystick:left', this._thumb.x, this._thumb.y, this._thumb.x + reach, this._thumb.y);
+            return;
+        }
+        const turn = (event.pointerType === 'mouse' ? MOUSE_LOOK : TOUCH_LOOK) * DEG;
+        this._orbit -= (event.clientX - drag.x) * turn;
+        this._pitch = math.clamp(this._pitch + (event.clientY - drag.y) * turn, CHASE.low * DEG, CHASE.high * DEG);
+        drag.x = event.clientX;
+        drag.y = event.clientY;
+    }
+
+    /**
+     * A drag ends: a thumb lifted from the helm lets it go amidships.
+     *
+     * @param {PointerEvent} event - The event.
+     * @private
+     */
+    _up(event) {
+        const drag = this._drags.get(event.pointerId);
+        if (!drag) return;
+        this._drags.delete(event.pointerId);
+        if (drag.helm) {
+            this._letGo();
+        }
+    }
+
+    /**
+     * Lets the thumb's hold of the helm go, and hides the joystick.
+     *
+     * @private
+     */
+    _letGo() {
+        this._thumb = null;
+        this.app.fire('joystick:left', -1, -1, -1, -1);
+    }
+
+    /**
+     * The wheel brings the camera nearer the boat, or takes it further off.
+     *
+     * @param {WheelEvent} event - The event.
+     * @private
+     */
+    _wheel(event) {
+        if (!this._active) return;
+        event.preventDefault();
+        const lines = event.deltaMode === 1 ? 40 : 1;
+        this._distance = math.clamp(this._distance * Math.exp(event.deltaY * lines * 0.001), CHASE.near, CHASE.far);
+    }
+
+    update() {
+        if (!this._active) return;
+        // the keys put the helm hard over, or a thumb as far as it goes
+        const keys = this.app.keyboard;
+        const port = keys.isPressed(KEY_A) || keys.isPressed(KEY_LEFT);
+        const starboard = keys.isPressed(KEY_D) || keys.isPressed(KEY_RIGHT);
+        this.boat.helm = this._thumb ? this._thumb.helm : (starboard ? 1 : 0) - (port ? 1 : 0);
+    }
+
+    postUpdate(dt) {
+        if (!this._active) return;
+        const { motion } = this.boat;
+        // the camera's heading swings round after the boat's, the shorter way
+        const turn = motion.heading - this._yaw;
+        this._yaw += Math.atan2(Math.sin(turn), Math.cos(turn)) * (1 - Math.exp(-CHASE.follow * dt));
+        const yaw = this._yaw + this._orbit;
+        const out = Math.cos(this._pitch) * this._distance;
+        const target = this._target.set(motion.x, SEA_LEVEL + CHASE.above, motion.z);
+        const x = target.x + Math.sin(yaw) * out;
+        const z = target.z + Math.cos(yaw) * out;
+        // above the sea and the land, however it is tilted
+        const floor = Math.max(this.island.heightAt(x, z), waveHeight(this.island, x, z, this.island.state.time)) + 0.6;
+        const y = Math.max(target.y + Math.sin(this._pitch) * this._distance, floor);
+        this.camera.setPosition(x, y, z);
+        this.camera.lookAt(target);
+        // and as the sail starts, it comes round to there from where it was
+        if (this._ease < 1) {
+            this._ease = Math.min(this._ease + dt / HELM_EASE.seconds, 1);
+            const e = math.smoothstep(0, 1, this._ease);
+            const p = this.camera.getPosition();
+            this._rotation.slerp(this._fromRotation, this.camera.getRotation(), e);
+            this.camera.setPosition(
+                this._fromPosition.x + (p.x - this._fromPosition.x) * e,
+                this._fromPosition.y + (p.y - this._fromPosition.y) * e,
+                this._fromPosition.z + (p.z - this._fromPosition.z) * e
+            );
+            this.camera.setRotation(this._rotation);
         }
     }
 }
@@ -5392,6 +6553,7 @@ export class NoonWalk extends Script {
             scope.resolve('islandWakes[0]').setValue(wakes);
             scope.resolve('islandWakeBounds').setValue(this._wakeBounds);
             scope.resolve('islandWakeArea').setValue(this._wakeArea);
+            scope.resolve('islandWakeRange').setValue(WAKE_RANGE);
             if (!this._wakePass) {
                 const device = this.app.graphicsDevice;
                 const target = new RenderTarget({ name: 'island-wake', colorBuffer: this.island.wakeMap, depth: false });
@@ -5404,7 +6566,7 @@ export class NoonWalk extends Script {
                     fragmentGLSL: wakeMapGLSL
                 });
                 pass.init(target);
-                pass.setClearColor(new Color(128 / 255, 128 / 255, 128 / 255, 1));
+                pass.setClearColor(new Color(128 / 255, 128 / 255, 128 / 255, 0));
                 pass.viewport = this._wakeDrawn;
                 this._wakePass = pass;
                 this.on('destroy', () => {
