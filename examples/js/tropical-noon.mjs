@@ -1,18 +1,23 @@
 /**
- * Page glue for tropical-noon.html: the panel's switch between the demo and walking, and its
- * sound switch, which mutes the island's sound (see NoonAudio).
+ * Page glue for tropical-noon.html: the panel's switch between the demo and walking, its sound
+ * switch, which mutes the island's sound (see NoonAudio), and its button that takes the boat out
+ * from a walk, or brings it back.
  *
  * The switch sets the view's mode attribute, as the page's own markup does, and is the only way
  * out of the demo. The app fires noon:mode whenever the mode changes, and the panel and the
  * attribute follow it. The walk's hint follows the mouse as well: captured, free, or refused by
- * the browser, as embedded browsers do, and as iOS Safari always does, having no pointer lock. On
- * a touch screen, where the hints are for touch, the walk's joystick is drawn under the thumb.
+ * the browser, as embedded browsers do, and as iOS Safari always does, having no pointer lock. And
+ * it follows the boat, as the app fires noon:boat: near the moored boat, or aboard it, the hint is
+ * the boat's, and on a touch screen holds the button, which sets or clears the view's aboard
+ * attribute as the E key does. On a touch screen, where the hints are for touch, the joystick that
+ * walks, or steers the boat, is drawn under the thumb.
  */
 import { whenReady } from '@playcanvas/web-components';
 
 const panel = document.querySelector('.noon-panel');
 const view = document.querySelector('pc-script-instance[name="noonView"]');
 const buttons = panel.querySelectorAll('.noon-mode');
+const boardButtons = panel.querySelectorAll('.noon-board');
 const audio = document.querySelector('pc-script-instance[name="noonAudio"]');
 const soundToggle = document.getElementById('sound-toggle');
 const joystick = document.querySelector('.noon-joystick');
@@ -34,6 +39,12 @@ for (const button of buttons) {
     button.addEventListener('click', () => view.setAttribute('mode', button.dataset.mode));
 }
 
+// the boat's button shows only near the moored boat, which it takes out, and aboard, where it
+// brings the boat back
+for (const button of boardButtons) {
+    button.addEventListener('click', () => view.setAttribute('aboard', String(panel.dataset.boat === 'near')));
+}
+
 soundToggle.addEventListener('click', () => {
     const on = soundToggle.getAttribute('aria-pressed') !== 'true';
     soundToggle.setAttribute('aria-pressed', String(on));
@@ -51,8 +62,9 @@ if (!('requestPointerLock' in Element.prototype)) {
 }
 
 /**
- * Draws the walk's joystick, as the first person controller reports it: where the thumb came down
- * on the left of the view, and where it is now; or hides it once the thumb lifts (all -1).
+ * Draws the joystick, as the first person controller or the boat's helm reports it: where the
+ * thumb came down on the left of the view, and where it is now; or hides it once the thumb lifts
+ * (all -1).
  *
  * @param {number} bx - Where the thumb came down, across the view in CSS pixels.
  * @param {number} by - Where the thumb came down, down the view.
@@ -71,6 +83,14 @@ app.on('noon:mode', (mode) => {
     view.setAttribute('mode', mode);
     // (a walk ended with the thumb still down leaves no joystick behind)
     joystick.hidden = true;
+});
+app.on('noon:boat', (boat) => {
+    panel.dataset.boat = boat;
+    view.setAttribute('aboard', String(boat === 'aboard'));
+    // (nor does one that took the boat out)
+    if (boat === 'aboard') {
+        joystick.hidden = true;
+    }
 });
 app.on('joystick:left', drawJoystick);
 show(view.script?.mode ?? view.getAttribute('mode'));
