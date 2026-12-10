@@ -1,43 +1,31 @@
 /**
- * Page glue for tropical-noon.html: the panel's switch between the demo and exploring, its sound
+ * Page glue for tropical-noon.html: the panel's Explore button, which leaves the demo, its sound
  * switch, which mutes the island's sound (see NoonAudio), and the buttons that take the boat out
  * from the jetty, and bring it back.
  *
- * The switch sets the view's mode attribute, as the page's own markup does, and is the only way
- * out of the demo. The app fires noon:mode whenever the mode changes, and the panel and the
- * attribute follow it. The walk's hint follows the mouse as well: captured, free, or refused by
- * the browser, as embedded browsers do, and as iOS Safari always does, having no pointer lock. And
- * the page follows the boat, as the app fires noon:boat: near the moored boat, a button comes up
- * that takes it out, and aboard, one that brings it back, each setting or clearing the view's
- * aboard attribute as the E key does; and aboard, the hint is the boat's. On a touch screen, where
- * the hints are for touch, the joystick that walks, or steers the boat, is drawn under the thumb.
+ * The demo plays as the page opens, and Explore sets the view's mode attribute to explore, for
+ * good: it is the only way out of the demo, and there is none back. The app fires noon:mode
+ * whenever the mode changes, and the panel and the attribute follow it: in the demo the panel shows
+ * the title and the button, and exploring, only the hint. The walk's hint follows the mouse as
+ * well: captured, free, or refused by the browser, as embedded browsers do, and as iOS Safari
+ * always does, having no pointer lock. And the page follows the boat, as the app fires noon:boat:
+ * near the moored boat, a button comes up that takes it out, and aboard, one that brings it back,
+ * each setting or clearing the view's aboard attribute as the E key does; and aboard, the hint is
+ * the boat's. On a touch screen, where the hints are for touch, the joystick that walks, or steers
+ * the boat, is drawn under the thumb.
  */
 import { whenReady } from '@playcanvas/web-components';
 
 const panel = document.querySelector('.noon-panel');
 const view = document.querySelector('pc-script-instance[name="noonView"]');
-const buttons = panel.querySelectorAll('.noon-mode');
+const explore = panel.querySelector('.noon-explore');
 const actions = document.querySelectorAll('.noon-action');
 const audio = document.querySelector('pc-script-instance[name="noonAudio"]');
 const soundToggle = document.getElementById('sound-toggle');
 const joystick = document.querySelector('.noon-joystick');
 const stick = joystick.querySelector('.noon-stick');
 
-/**
- * Shows a mode as the one in force: its button pressed and its hint.
- *
- * @param {string} mode - The mode.
- */
-const show = (mode) => {
-    panel.dataset.mode = mode;
-    for (const button of buttons) {
-        button.setAttribute('aria-pressed', String(button.dataset.mode === mode));
-    }
-};
-
-for (const button of buttons) {
-    button.addEventListener('click', () => view.setAttribute('mode', button.dataset.mode));
-}
+explore.addEventListener('click', () => view.setAttribute('mode', 'explore'));
 
 // The boat's buttons: one near the moored boat, which takes it out, and one aboard, which brings
 // it back. Each lets go of the focus once pressed, or Space, which jumps, would press it again.
@@ -90,7 +78,7 @@ const drawJoystick = (bx, by, sx, sy) => {
 
 const { app } = await whenReady('pc-app');
 app.on('noon:mode', (mode) => {
-    show(mode);
+    panel.dataset.mode = mode;
     view.setAttribute('mode', mode);
     // (a walk ended with the thumb still down leaves no joystick behind)
     joystick.hidden = true;
@@ -107,4 +95,4 @@ app.on('noon:boat', (boat) => {
     }
 });
 app.on('joystick:left', drawJoystick);
-show(view.script?.mode ?? view.getAttribute('mode'));
+panel.dataset.mode = view.script?.mode ?? view.getAttribute('mode');
