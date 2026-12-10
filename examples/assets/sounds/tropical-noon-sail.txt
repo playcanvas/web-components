@@ -1,0 +1,31 @@
+Tropical Noon's boat sounds, generated for this example with ElevenLabs Sound Effects
+(eleven_text_to_sound_v3, https://elevenlabs.io): takes of each sound; of the four loops, which
+were generated to loop smoothly, the most typical take of each, filtered below 40 Hz; of the
+rest, a few single sounds cut from the takes. Each was made as loud as it goes and packed one
+after another, 80 ms apart, into tropical-noon-sail.mp3 (mono, 44.1 kHz, LAME VBR quality 5); a
+loop has a quarter second of its own end before it and of its start after it, so that it turns
+without a seam, however late a browser decodes the file. SAIL_SOUNDS in
+examples/assets/scripts/tropical-noon.mjs gives where each sound is and how loud it plays.
+
+The prompts, with a prompt influence of 0.6 for the loops and 0.7 for the rest:
+
+- lap (10 seconds, looped): Small waves gently lapping and clucking against the hull of a small
+  sailboat drifting on calm water, soft hollow slaps, close, continuous, no wind, no music, no
+  voices, no seagulls.
+- rush (10 seconds, looped): Water rushing and gurgling along the hull of a small sailboat
+  moving briskly through calm water, a steady swish at the bow and bubbling at the stern, heard
+  on deck, continuous, no wind noise, no music, no voices, no seagulls.
+- rigging (10 seconds, looped): Steady wind over a small sailboat at sea, a soft rush of air past
+  the mast and rigging, a faint whistle in the wire stays, continuous, no water, no music, no
+  voices, no seagulls.
+- flog (6 seconds, looped): A sail luffing in a fresh breeze, the sailcloth flapping and
+  fluttering rapidly and snapping, close perspective, continuous, no water, no music, no voices.
+- slam (3 seconds): The boom of a small sailboat swinging across in a gybe and slamming to a
+  stop on the mainsheet, a heavy thump, blocks rattling and the mainsail snapping full, close
+  perspective, isolated, no music.
+- knock (4 seconds): A small fiberglass sailboat bumping against the wooden piles of a jetty,
+  three separate hollow knocks with a rubbery fender squeak, close, isolated, no music.
+- scrape (3 seconds): The keel of a small sailboat running aground on sand and coral, a deep
+  grinding scrape and a jolt, close, isolated, no music.
+- creak (5 seconds): Rope and wood creaking under load on a small sailboat, four separate creaks
+  of the sheets straining in their blocks, close, isolated, no water, no music.
