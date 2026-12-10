@@ -1,0 +1,28 @@
+Tropical Noon's footsteps, generated for this example with ElevenLabs Sound Effects
+(eleven_text_to_sound_v2, https://elevenlabs.io): two takes of bare feet on each kind of ground,
+cut into single steps, cleaned of the steady hiss and hum behind them and made as loud as each
+other; then the six to eight most typical steps of each kind were packed one after another, 80 ms
+apart, into tropical-noon-steps.mp3 (mono, 44.1 kHz, LAME VBR quality 5). STEP_SOUNDS in
+examples/assets/scripts/tropical-noon.mjs gives where each step starts and how long it is.
+
+The prompts, for five seconds each, with a prompt influence of 0.7:
+
+- sand: Footsteps, barefoot, walking on dry beach sand, slow steady pace, close perspective,
+  isolated.
+- leaves: Footsteps, barefoot, walking on dry sand with a few dry leaves crunching underfoot,
+  slow steady pace, close perspective, isolated.
+- wet: Footsteps, barefoot, walking on wet packed sand, soft slaps, slow steady pace, close
+  perspective, isolated.
+- grass: Footsteps, barefoot, walking on grass, slow steady pace, close perspective, isolated.
+- litter: Footsteps, barefoot, walking on dry leaves on a forest floor, crunching, slow steady
+  pace, close perspective, isolated.
+- rock: Footsteps, barefoot, walking on stone, soft, slow steady pace, close perspective,
+  isolated.
+- boards: Footsteps, barefoot, walking on a wooden dock, hollow wood, slow steady pace, close
+  perspective, isolated.
+- film: Footsteps, barefoot, walking in very shallow water on sand, light splashes, slow steady
+  pace, close perspective, isolated.
+- ankle: Footsteps walking through ankle-deep water, splashing, slow steady pace, close
+  perspective, isolated.
+- knee: Wading through knee-deep water, slow steady steps, sloshing, close perspective, isolated.
+- waist: Wading through waist-deep water, slow, heavy sloshing, close perspective, isolated.

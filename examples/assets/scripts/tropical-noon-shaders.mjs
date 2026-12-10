@@ -792,6 +792,138 @@ export const rippleGLSL = /* glsl */ `
 `;
 
 // ---------------------------------------------------------------------------------------------
+// The rings: ripples spreading from what stands or wades in the water
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * A ring wave's numbers, for its length in meters: its wavenumber, its frequency, and the speed its
+ * groups spread at, by gravity and the water's surface tension. Ripples this short run faster
+ * than their groups, so each crest rises at the back of a group and dies at its front.
+ *
+ * @param {number} length - The wavelength.
+ * @returns {{ k: number, omega: number, group: number }} The numbers.
+ */
+const ringWave = (length) => {
+    const k = Math.PI * 2 / length;
+    const omega = Math.sqrt(9.81 * k + 7.28e-5 * k * k * k);
+    return { k, omega, group: (9.81 + 3 * 7.28e-5 * k * k) / (2 * omega) };
+};
+const RING_SHORT = { length: 0.08, slope: 0.45, ...ringWave(0.08) };
+const RING_LONG = { length: 0.14, slope: 0.34, ...ringWave(0.14) };
+const RING_GROUP = (RING_SHORT.group + RING_LONG.group) * 0.5;
+
+/** How far the rings spread from what makes them before they are lost among the ripples. */
+const RING_REACH = 2;
+
+/**
+ * The wake a walker wading in the sea leaves (see NoonWalk). Each push of its legs through the
+ * water, a step planted, a stride, or the water running past a leg that stands still, sends out a
+ * train of waves for a moment from where the leg was: the piles' ripples, 8 and 14 cm long, and a
+ * swell 28 cm long, whose groups run ahead of theirs, so each push's rings spread apart as they go.
+ * As the walker wades on, the trains it leaves spread in rings behind it, each from its own place,
+ * and cross. How many pushes the shaders keep, the newest; how long each one's train lasts, in
+ * seconds; how long after a push its rings are gone; and how fast they spread, and how far.
+ */
+const RING_SWELL = { length: 0.28, slope: 0.2, ...ringWave(0.28) };
+export const WAKES = 40;
+const WAKE_TRAIN = 1.2;
+export const WAKE_LIFE = 6;
+export const WAKE_SPEED = RING_SWELL.group;
+export const WAKE_REACH = RING_REACH;
+
+/**
+ * Draws the wake map (see WAKE_TEXELS in the world), or the part of it that the rings reach,
+ * the rest kept clear: at each of its texels, the slopes of the wake's rings, rg, and how much they
+ * curve the surface, b, the Laplacian of its height, which under a crest, curved up, converges the
+ * sunlight through it and under a trough spreads it. The rings cross water already rippled, which
+ * bends them, so they are never quite round, and each push's are stronger to some sides than to
+ * others; toward the map's edges they fade. Needs islandWakes, islandWakeBounds and
+ * islandWakeArea, which NoonWalk sets, and islandWater and islandRippleMap.
+ */
+export const wakeMapGLSL = /* glsl */ `
+    uniform vec4 islandWater;
+    uniform sampler2D islandRippleMap;
+    uniform vec4 islandWakes[${WAKES}];     // each push: where, xy; when, z; and how hard, w
+    uniform vec4 islandWakeBounds;          // xy, z: a circle that all their rings stay inside
+    uniform vec4 islandWakeArea;            // xy: the map's corner; z: its size; w: a texel's
+
+    void main(void) {
+        vec2 xz = islandWakeArea.xy + gl_FragCoord.xy * islandWakeArea.w;
+        vec2 uv = gl_FragCoord.xy * (islandWakeArea.w / islandWakeArea.z);
+        float time = islandWater.y;
+        vec3 wake = vec3(0.0);
+        if (distance(xz, islandWakeBounds.xy) < islandWakeBounds.z) {
+            const vec3 k = vec3(${f(RING_SHORT.k)}, ${f(RING_LONG.k)}, ${f(RING_SWELL.k)});
+            const vec3 omega = vec3(${f(RING_SHORT.omega)}, ${f(RING_LONG.omega)}, ${f(RING_SWELL.omega)});
+            const vec3 lag = vec3(${f(1 / RING_SHORT.group)}, ${f(1 / RING_LONG.group)}, ${f(1 / RING_SWELL.group)});
+            const vec3 slope = vec3(${f(RING_SHORT.slope)}, ${f(RING_LONG.slope)}, ${f(RING_SWELL.slope)});
+            xz += (textureLod(islandRippleMap, xz * (1.0 / 7.0), 0.0).rg - 0.5) * 0.2;
+            for (int i = 0; i < ${WAKES}; i++) {
+                vec4 push = islandWakes[i];
+                float age = time - push.z;
+                vec2 off = xz - push.xy;
+                float r = length(off);
+                // what reaches r now left the leg r over its group's speed before: none if the
+                // push had not begun then, or was over
+                vec3 then = age - r * lag;
+                if (push.w <= 0.0 || r < 0.03 || then.z <= 0.0 || then.x >= ${f(WAKE_TRAIN)}) {
+                    continue;
+                }
+                vec3 swell = sin(clamp(then, 0.0, ${f(WAKE_TRAIN)}) * ${f(Math.PI / WAKE_TRAIN)});
+                vec2 dir = off / r;
+                float phase = fract(push.z * 0.618) * 6.2832;
+                float lop = 0.6 + 0.4 * ((dir.x * dir.x - dir.y * dir.y) * cos(phase) + 2.0 * dir.x * dir.y * sin(phase));
+                float drive = push.w * lop * inversesqrt(1.0 + r * ${f(1 / 0.135)}) * (1.0 - smoothstep(${f(WAKE_LIFE * 0.6)}, ${f(WAKE_LIFE)}, age));
+                vec3 waves = k * r - omega * age + phase * vec3(1.0, 1.7, 2.3);
+                vec3 slopes = slope * swell * swell * drive;
+                wake += vec3(dir * dot(slopes, sin(waves)), dot(slopes * k, cos(waves)));
+            }
+        }
+        // faded out toward the map's edges, and kept with none exactly 128 of 255, which the
+        // texture holds exactly
+        vec2 edge = min(uv, 1.0 - uv) * islandWakeArea.z;
+        wake *= smoothstep(0.0, 1.0, min(edge.x, edge.y));
+        gl_FragColor = vec4(clamp(wake * vec3(1.0, 1.0, ${f(1 / 32)}), -1.0, 1.0) * ${f(127 / 255)} + ${f(128 / 255)}, 1.0);
+    }
+`;
+
+/**
+ * The wake as the water and the floor read it, from the wake map (see wakeMapGLSL):
+ * islandWakeAt(xz) gives its slopes at a point on the water, xy, and how much it curves the
+ * surface there, z; none while there is no wake.
+ */
+const wakeGLSL = /* glsl */ `
+    uniform sampler2D islandWakeMap;
+    uniform vec4 islandWakeParams;          // xy: the map's corner; z: one over its size; w: 1 while there is a wake
+
+    vec3 islandWakeAt(vec2 xz) {
+        if (islandWakeParams.w == 0.0) {
+            return vec3(0.0);
+        }
+        vec3 wake = texture(islandWakeMap, (xz - islandWakeParams.xy) * islandWakeParams.z).xyz;
+        return (wake - ${f(128 / 255)}) * vec3(${f(255 / 127)}, ${f(255 / 127)}, ${f(255 / 127 * 32)});
+    }
+`;
+
+/**
+ * The sea floor beneath the wake. islandWakeFloor(position) gives how far aside the wake's rings
+ * show a point of it, in meters, the further the deeper it lies, and sets islandWakeLight to how
+ * they focus the sunlight on it, from the rings where that sunlight came through the surface:
+ * bright bands under their crests, the rings' caustics. Needs islandWater, islandRefracted and
+ * wakeGLSL.
+ */
+const wakeFloorGLSL = /* glsl */ `
+    float islandWakeLight = 1.0;
+
+    vec2 islandWakeFloor(vec3 position) {
+        float under = islandWater.z < 0.5 ? max(islandWater.x - position.y, 0.0) : 0.0;
+        vec3 wake = islandWakeAt(position.xz - islandRefracted.xz * (under / max(-islandRefracted.y, 0.2)));
+        islandWakeLight = 1.0 + clamp(-0.05 * under * wake.z, -0.3, 0.45);
+        return wake.xy * (0.25 * under);
+    }
+`;
+
+// ---------------------------------------------------------------------------------------------
 // The medium: the air and the sea between a surface and the eye
 // ---------------------------------------------------------------------------------------------
 
@@ -994,10 +1126,17 @@ const fogGLSL = /* glsl */ `
     #endif
 `;
 
-/** Diffuse lighting with the caustics in it: the sun's light, focused by the waves. */
+/**
+ * Diffuse lighting with the caustics in it: the sun's light, focused by the waves, and on the sea
+ * floor, by a wading walker's wake too (see islandWakeFloor).
+ */
 const causticDiffuseGLSL = /* glsl */ `
     float getLightDiffuse(vec3 worldNormal, vec3 viewDir, vec3 lightDirNorm) {
-        return max(dot(worldNormal, -lightDirNorm), 0.0) * islandCaustic(vPositionW);
+        float light = max(dot(worldNormal, -lightDirNorm), 0.0) * islandCaustic(vPositionW);
+        #ifdef ISLAND_WAKE
+        light *= islandWakeLight;
+        #endif
+        return light;
     }
 `;
 
@@ -1425,6 +1564,10 @@ export const CRAB_SHADES = { count: 8, reach: 14 };
  */
 export const terrainChunks = {
     ...litChunks(/* glsl */ `
+        #define ISLAND_WAKE
+        ${wakeGLSL}
+        ${wakeFloorGLSL}
+
         // Under the water, the ground's points lie too far apart to carry the ripples' bend (see
         // islandBent), so each pixel shows the ground from the pixel the bend brings it from, its
         // sand, its caustics and its shadows alike: everything after this reads the position
@@ -1810,6 +1953,8 @@ export const terrainChunks = {
             #undef vPositionW
             vec2 pixels = -islandBent(vPositionW) * screen_size.xy;
             terrainSeenW = vPositionW + dFdx(vPositionW) * pixels.x + dFdy(vPositionW) * pixels.y;
+            // and beneath a wading walker's wake, further aside by its rings
+            terrainSeenW.xz += islandWakeFloor(vPositionW);
             #define vPositionW terrainSeenW
         #endif
     `,
@@ -2090,26 +2235,6 @@ export const waterVertexGLSL = /* glsl */ `
 `;
 
 /**
- * A ring wave's numbers, for its length in meters: its wavenumber, its frequency, and the speed its
- * groups spread at, by gravity and the water's surface tension. Ripples this short run faster
- * than their groups, so each crest rises at the back of a group and dies at its front.
- *
- * @param {number} length - The wavelength.
- * @returns {{ k: number, omega: number, group: number }} The numbers.
- */
-const ringWave = (length) => {
-    const k = Math.PI * 2 / length;
-    const omega = Math.sqrt(9.81 * k + 7.28e-5 * k * k * k);
-    return { k, omega, group: (9.81 + 3 * 7.28e-5 * k * k) / (2 * omega) };
-};
-const RING_SHORT = { length: 0.08, slope: 0.45, ...ringWave(0.08) };
-const RING_LONG = { length: 0.14, slope: 0.34, ...ringWave(0.14) };
-const RING_GROUP = (RING_SHORT.group + RING_LONG.group) * 0.5;
-
-/** How far the rings spread from what makes them before they are lost among the ripples. */
-const RING_REACH = 2;
-
-/**
  * The points the rings start from, in the order of the rows of the ring flow map (see
  * NoonLight's updateRingFlows): the walkway's piles, a pair at each span, then the head's grid,
  * row by row, then three points along the boat's waterline, stern, middle and bow. Each with its
@@ -2310,6 +2435,8 @@ export const waterFragmentGLSL = /* glsl */ `
 
     ${ringsGLSL}
 
+    ${wakeGLSL}
+
     void main(void) {
         vec2 xz = vRestXZ;
         vec4 sea = islandSeaAt(xz);
@@ -2373,6 +2500,9 @@ export const waterFragmentGLSL = /* glsl */ `
         normal.xz -= ripple * islandWind.z * glassy * mix(0.25, 1.0, rippleFade);
         // and the rings off the jetty's piles and the boat, as the water runs past them
         normal.xz -= islandRings(xz, time, footprint) * glassy;
+        // and those a walker wading sends out (see wakeMapGLSL), which run on in water far too
+        // shallow for the rest
+        normal.xz -= islandWakeAt(xz).xy * smoothstep(0.01, 0.06, depth);
         normal = normalize(normal);
         float roughness = mix(0.12, 0.03, rippleFade);
 
