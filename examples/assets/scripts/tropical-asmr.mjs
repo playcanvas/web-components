@@ -420,6 +420,20 @@ const occlusionShaders = device => ({
 });
 
 /**
+ * The ripple map's shader (see NoonLight's drawRipples), made on the first call and kept by its
+ * name, so a call before the first frame starts compiling it.
+ *
+ * @param {import('playcanvas').GraphicsDevice} device - The device.
+ * @returns {import('playcanvas').Shader} The shader.
+ */
+const rippleShader = device => ShaderUtils.createShader(device, {
+    uniqueName: 'IslandRipples',
+    attributes: { aPosition: SEMANTIC_POSITION },
+    vertexChunk: 'quadVS',
+    fragmentGLSL: rippleGLSL
+});
+
+/**
  * Bakes ambient occlusion into a map laid out over a model (see unwrap), on the GPU, once: for
  * the point on the model each texel stands for, how much of the sky it sees past the model's
  * parts, and the ground, as occlusionBakeGLSL finds it; then evened out, and filled about each
@@ -644,8 +658,10 @@ export class NoonLight extends Script {
         // The island's shaders take seconds to compile on a first visit, longer than building it,
         // so each part's shaders start compiling as soon as it is built (see compileShaders), while
         // the rest is built. First the occlusion bake's, which the jetty and the boat wait on as
-        // they build (see bakeOcclusionMap)
+        // they build (see bakeOcclusionMap), and the ripple map's, which the first update draws
+        // (see drawRipples)
         occlusionShaders(this.app.graphicsDevice);
+        rippleShader(this.app.graphicsDevice);
         // then, as a shader depends on the fog it is drawn in and the sky's light, the haze given
         // to the sky, and the camera's sky and frame updated once now, as they are at the end of
         // each frame, rather than first in the first: the sky makes the haze the camera's fog and
@@ -801,12 +817,7 @@ export class NoonLight extends Script {
         if (!this._ripplePass) {
             const pass = new RenderPassShaderQuad(device);
             pass.name = 'IslandRipples';
-            pass.shader = ShaderUtils.createShader(device, {
-                uniqueName: 'IslandRipples',
-                attributes: { aPosition: SEMANTIC_POSITION },
-                vertexChunk: 'quadVS',
-                fragmentGLSL: rippleGLSL
-            });
+            pass.shader = rippleShader(device);
             pass.init(this._rippleTarget);
             this._ripplePass = pass;
         }
