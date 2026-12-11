@@ -379,7 +379,7 @@
                         <pc-script-instance name="dynamicSkyEffect" attributes='{
                             "sun": { "azimuth": 340, "elevation": 70, "light": "entity:sun", "sunIntensity": 7 },
                             "day": { "turbidity": 2.0, "rayleigh": 2.0, "mieCoefficient": 0.004, "luminance": 0.55 },
-                            "clouds": { "type": "volumetric", "coverage": 0.3, "softness": 0.55, "brightness": 0.8, "size": 6000, "height": 1100, "thickness": 1400, "windSpeed": 6, "windDirection": 255, "quality": 0.5, "resolution": 0.5 },
+                            "clouds": { "type": "volumetric", "coverage": 0.3, "softness": 0.55, "brightness": 0.8, "size": 6000, "height": 1100, "thickness": 1400, "windSpeed": 6, "windDirection": 255, "quality": 0.5, "resolution": 0.25 },
                             "lighting": { "resolution": "256", "atlasSize": "512" }
                         }'></pc-script-instance>
                         <pc-script-instance name="cameraFrame" attributes='{
@@ -403,7 +403,7 @@
                 <!-- The sun's light, which the dynamic sky points and colors -->
                 <pc-entity name="sun">
                     <pc-light type="directional" intensity="7" cast-shadows shadow-resolution="4096" num-cascades="4" cascade-distribution="0.8" shadow-distance="180"
-                              shadow-bias="0.3" normal-offset-bias="0.2" shadow-type="pcf5-32f"></pc-light>
+                              shadow-bias="0.3" normal-offset-bias="0.2"></pc-light>
                 </pc-entity>
 
                 <!-- The light, the air and the sea, for every shader on the island -->
