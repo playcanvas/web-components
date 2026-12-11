@@ -3275,7 +3275,7 @@ export const growTree = (rng, size, bush = false) => {
 
         // The surface roots, running on from the buttresses' feet across the ground, snaking,
         // tapering, half sunk in it, forking; a few more between the buttresses. Their heights
-        // are above the ground, which the shader lays them on (see rootGLSL). Grown from numbers
+        // are above the ground, which the shader lays them on (see laidGLSL). Grown from numbers
         // of their own, seeded by the buttresses', so the trees' other numbers are as they were
         const rootRng = random(Math.floor(finPhase * 1e6 + finSize * 1e3 + fins));
         const rootAt = (a, from, reach, r0, depth) => {
