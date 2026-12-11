@@ -21,6 +21,7 @@ import {
     KEY_E,
     KEY_LEFT,
     KEY_RIGHT,
+    LAYERID_SKYBOX,
     Mat4,
     Mesh,
     MeshInstance,
@@ -42,6 +43,7 @@ import {
     SEMANTIC_POSITION,
     SEMANTIC_TEXCOORD1,
     SHADERLANGUAGE_GLSL,
+    SHADER_FORWARD,
     SORTMODE_FRONT2BACK,
     STENCILOP_INCREMENT,
     Script,
@@ -396,6 +398,29 @@ class OcclusionBakePass extends RenderPass {
 }
 
 /**
+ * The occlusion bake's shaders (see bakeOcclusionMap), made on the first call and kept by their
+ * names, so a call before any bake starts compiling them.
+ *
+ * @param {import('playcanvas').GraphicsDevice} device - The device.
+ * @returns {{ bake: import('playcanvas').Shader, fill: import('playcanvas').Shader }} The shader
+ * that bakes the occlusion, and the one that evens it out and fills about each chart.
+ */
+const occlusionShaders = device => ({
+    bake: ShaderUtils.createShader(device, {
+        uniqueName: 'IslandOcclusionBake',
+        attributes: { aPosition: SEMANTIC_POSITION, aNormal: SEMANTIC_NORMAL, aUv1: SEMANTIC_TEXCOORD1 },
+        vertexGLSL: occlusionBakeVS,
+        fragmentGLSL: occlusionBakeGLSL
+    }),
+    fill: ShaderUtils.createShader(device, {
+        uniqueName: 'IslandOcclusionFill',
+        attributes: { aPosition: SEMANTIC_POSITION },
+        vertexChunk: 'quadVS',
+        fragmentGLSL: occlusionFillGLSL
+    })
+});
+
+/**
  * Bakes ambient occlusion into a map laid out over a model (see unwrap), on the GPU, once: for
  * the point on the model each texel stands for, how much of the sky it sees past the model's
  * parts, and the ground, as occlusionBakeGLSL finds it; then evened out, and filled about each
@@ -442,16 +467,12 @@ const bakeOcclusionMap = (device, { name, size, parts, occluders, rays, ground =
     };
     const baked = new Texture(device, { ...options, name: `${name}-baked`, format: PIXELFORMAT_RGBA8, mipmaps: false, minFilter: FILTER_NEAREST, magFilter: FILTER_NEAREST });
     const bakedTarget = new RenderTarget({ name: `${name}-baked`, colorBuffer: baked, depth: false });
+    const shaders = occlusionShaders(device);
     const bake = new OcclusionBakePass(device);
     bake.name = 'IslandOcclusionBake';
     bake.init(bakedTarget);
     bake.setClearColor(new Color(0, 0, 0, 0));
-    bake.shader = ShaderUtils.createShader(device, {
-        uniqueName: 'IslandOcclusionBake',
-        attributes: { aPosition: SEMANTIC_POSITION, aNormal: SEMANTIC_NORMAL, aUv1: SEMANTIC_TEXCOORD1 },
-        vertexGLSL: occlusionBakeVS,
-        fragmentGLSL: occlusionBakeGLSL
-    });
+    bake.shader = shaders.bake;
     const toTree = new Mat4().setTranslate(-tree.corner[0], -tree.corner[1], -tree.corner[2]);
     bake.parts = parts.map(({ mesh, matrix = Mat4.IDENTITY, reach }) => ({ mesh, matrix: new Mat4().mul2(toTree, matrix), reach }));
     bake.render();
@@ -461,12 +482,7 @@ const bakeOcclusionMap = (device, { name, size, parts, occluders, rays, ground =
     const mapTarget = new RenderTarget({ name, colorBuffer: map, depth: false });
     const fill = new RenderPassShaderQuad(device);
     fill.name = 'IslandOcclusionFill';
-    fill.shader = ShaderUtils.createShader(device, {
-        uniqueName: 'IslandOcclusionFill',
-        attributes: { aPosition: SEMANTIC_POSITION },
-        vertexChunk: 'quadVS',
-        fragmentGLSL: occlusionFillGLSL
-    });
+    fill.shader = shaders.fill;
     fill.init(mapTarget);
     scope.resolve('occlusionBaked').setValue(baked);
     fill.render();
@@ -622,6 +638,41 @@ export class NoonLight extends Script {
         const scope = this.app.graphicsDevice.scope;
         const { island } = this;
 
+        // The sun is the island's only light, so its shaders leave out the clustered lighting of
+        // local lights, which would make each of them larger, slower to compile and slower to draw
+        this.app.scene.clusteredLightingEnabled = false;
+
+        // The island's shaders take seconds to compile on a first visit, longer than building it,
+        // so each part's shaders start compiling as soon as it is built (see compileShaders), while
+        // the rest is built. First the occlusion bake's, which the jetty and the boat wait on as
+        // they build (see bakeOcclusionMap)
+        occlusionShaders(this.app.graphicsDevice);
+        // then, as a shader depends on the fog it is drawn in and the sky's light, the haze given
+        // to the sky, and the camera's sky and frame updated once now, as they are at the end of
+        // each frame, rather than first in the first: the sky makes the haze the camera's fog and
+        // makes the map of its light the materials read
+        this.hazeSky();
+        const { dynamicSkyEffect, cameraFrame } = this.camera.script;
+        dynamicSkyEffect.postUpdate();
+        cameraFrame.postUpdate(0);
+        const { scenePass } = cameraFrame.engineCameraFrame.renderPassCamera;
+        const { layers } = this.app.scene;
+        const sun = this.sun.light.light;
+        const started = new Set();
+        const skybox = layers.getLayerById(LAYERID_SKYBOX);
+        compileShaders(this.app, scenePass, sun, skybox, skybox.meshInstances, started);
+        // and each part of the island once it is built
+        const built = (entity) => {
+            for (const render of entity.findComponents('render')) {
+                for (const id of render.layers) {
+                    if (this.camera.camera.layers.includes(id)) {
+                        compileShaders(this.app, scenePass, sun, layers.getLayerById(id), render.meshInstances, started);
+                    }
+                }
+            }
+        };
+        this.app.on('noon:built', built);
+
         // Points round the island's shore, a little above it, and across it on the ground, for
         // how far the island reaches into the view (see postUpdate): a view up the mountain's
         // slopes may hold none of its shore
@@ -717,6 +768,7 @@ export class NoonLight extends Script {
         this.app.on('noon:cut', cut);
 
         this.on('destroy', () => {
+            this.app.off('noon:built', built);
             this.app.off('prerender', chooseFromEye);
             this.app.off('framerender', warm);
             this.app.off('noon:cut', cut);
@@ -726,12 +778,6 @@ export class NoonLight extends Script {
         });
 
         this._time = 0;
-    }
-
-    postInitialize() {
-        // the haze is the camera's fog, and every shader is built for the fog it draws in: given
-        // before the first frame, so the second does not build them all again
-        this.hazeSky();
     }
 
     /**
@@ -1111,6 +1157,7 @@ export class NoonTerrain extends Script {
         });
         // (and nothing stands over the ocean floor to shade it)
         deep.receiveShadow = false;
+        this.app.fire('noon:built', this.entity);
     }
 }
 
@@ -1406,6 +1453,7 @@ export class NoonWater extends Script {
             receiveShadows: false
         });
         this._center = [0, 0];
+        this.app.fire('noon:built', this.entity);
     }
 
     postUpdate() {
@@ -1681,6 +1729,7 @@ export class NoonReef extends Script {
         for (const mi of quiet) {
             mi.castShadow = false;
         }
+        this.app.fire('noon:built', this.entity);
     }
 }
 
@@ -1976,6 +2025,7 @@ export class NoonFish extends Script {
         }
         this.entity.addComponent('render', { meshInstances: this.species.map(s => s.mi), castShadows: true, receiveShadows: true });
         nearDraws.push(...this.species.map(s => s.mi));
+        this.app.fire('noon:built', this.entity);
     }
 
     postUpdate() {
@@ -2307,6 +2357,7 @@ export class NoonBirds extends Script {
             mi.castShadows = false;
         }
         nearDraws.push(...meshInstances);
+        this.app.fire('noon:built', this.entity);
     }
 }
 
@@ -2374,6 +2425,62 @@ const chooseBatches = (eye) => {
 
 /** The draws, besides the batches above, made only once the eye is near them: the fish. */
 const nearDraws = [];
+
+/**
+ * Starts compiling the shaders some draws need, without waiting for any of them: each one's in the
+ * camera's main pass, and in the sun's shadows if it ever casts one. The browser compiles them in
+ * the background, several at once, while the island is still being built, rather than one after
+ * another as the first frame meets them, which takes seconds on a first visit. The engine has no
+ * call for this, so each draw is asked for its shaders as the engine's renderers ask for them (see
+ * renderForwardPrepareMaterials and submitCasters there), which compiles each the first time.
+ *
+ * @param {import('playcanvas').AppBase} app - The app.
+ * @param {import('playcanvas').RenderPassForward} scenePass - The camera frame's pass that draws
+ * the scene.
+ * @param {import('playcanvas').Light} sun - The sun's light.
+ * @param {import('playcanvas').Layer} layer - The layer the draws are in.
+ * @param {MeshInstance[]} meshInstances - The draws.
+ * @param {Set<string>} started - The kinds of draw already started, which are passed over.
+ */
+const compileShaders = (app, scenePass, sun, layer, meshInstances, started) => {
+    const { scene, renderer } = app;
+    const { cameraComponent } = scenePass;
+    const camera = cameraComponent.camera;
+    const clustered = scene.clusteredLightingEnabled;
+    const lights = layer.getLightList(clustered);
+    const view = renderer.getViewUniformFormat(clustered, lights);
+    const shadowRenderer = renderer.shadowRenderer;
+    shadowRenderer.initViewUniformFormat();
+    const shadowPass = shadowRenderer.getShadowPass(sun);
+    const shadowParams = sun.getRenderData(camera, 0).shadowCamera.shaderParams;
+    // the camera as the scene pass draws with it: linear, untoned (the camera frame tone maps the
+    // scene as it composes it), with its textures of the scene, in the camera's fog
+    const { gammaCorrection, toneMapping } = cameraComponent;
+    const params = camera.shaderParams;
+    const { sceneTextures } = params;
+    cameraComponent.gammaCorrection = scenePass.gammaCorrection ?? gammaCorrection;
+    cameraComponent.toneMapping = scenePass.toneMapping ?? toneMapping;
+    params.sceneTextures = scenePass.sceneTextures ?? sceneTextures;
+    params.fog = (camera.fogParams ?? scene.fog).type;
+    const forward = camera.shaderPassInfo?.index ?? SHADER_FORWARD;
+    for (const mi of meshInstances) {
+        // (draws of one material, and with the same streams, use the same shaders)
+        const kind = `${mi.material.id}/${mi._shaderDefs}`;
+        if (!started.has(`${layer.id}/${kind}`)) {
+            started.add(`${layer.id}/${kind}`);
+            mi.getShaderInstance(forward, lights, scene, params, view);
+        }
+        if (mi.castShadows && !started.has(`shadow/${kind}`)) {
+            started.add(`shadow/${kind}`);
+            // (a shadow is drawn with no lights, which this layer's list stands in for: they
+            // make no difference to a shadow's shader)
+            mi.getShaderInstance(shadowPass, lights, scene, shadowParams, shadowRenderer.viewUniformFormat);
+        }
+    }
+    cameraComponent.gammaCorrection = gammaCorrection;
+    cameraComponent.toneMapping = toneMapping;
+    params.sceneTextures = sceneTextures;
+};
 
 /**
  * Compiles the shaders of everything drawn only once the eye is near it, which would otherwise
@@ -3040,6 +3147,7 @@ export class NoonVegetation extends Script {
         meshInstances.forEach((mi) => {
             mi.castShadow = !['ferns', 'grass-tufts', 'fallen-branches', 'jungle-roots'].includes(mi.material.name);
         });
+        this.app.fire('noon:built', this.entity);
     }
 }
 
@@ -3303,6 +3411,7 @@ export class NoonStrand extends Script {
         meshInstances.forEach((mi) => {
             mi.castShadow = ['driftwood', 'coconuts'].includes(mi.material.name);
         });
+        this.app.fire('noon:built', this.entity);
     }
 }
 
@@ -3693,6 +3802,7 @@ export class NoonCrabs extends Script {
         this.shadesId = device.scope.resolve('crabShade[0]');
         this.shadeCountId = device.scope.resolve('crabShades');
         this._layShades();
+        this.app.fire('noon:built', this.entity);
     }
 
     postUpdate() {
@@ -3912,6 +4022,7 @@ export class NoonJetty extends Script {
             castShadows: true,
             receiveShadows: true
         });
+        this.app.fire('noon:built', this.entity);
     }
 }
 
@@ -4965,6 +5076,7 @@ export class NoonBoat extends Script {
         this.motion = new Sailing(this.island);
         this.camera = this.app.root.findByName('camera');
         this.moor();
+        this.app.fire('noon:built', this.entity);
     }
 
     /** Whether the boat is under way. */
@@ -5272,6 +5384,7 @@ export class NoonFarIslands extends Script {
             return new MeshInstance(buildMesh(device, geo), material);
         });
         this.entity.addComponent('render', { meshInstances, castShadows: false, receiveShadows: false });
+        this.app.fire('noon:built', this.entity);
     }
 }
 
