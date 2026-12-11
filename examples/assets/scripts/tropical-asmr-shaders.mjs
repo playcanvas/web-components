@@ -2973,9 +2973,56 @@ export const sprayFragmentGLSL = /* glsl */ `
  * Sways a plant in the trade wind: the whole plant leans and rocks downwind, more the higher a
  * part of it stands, and its leaves flutter, the more toward their tips (the u of a leaf's
  * texture coordinates, 0 at its base and 1 at its tip), and not at all where the plant meets the
- * ground. Works on instanced plants: each instance rocks in its own time.
+ * ground. Works on instanced plants: each instance rocks in its own time. Statements for
+ * plantTransformGLSL.
  */
 const swayGLSL = /* glsl */ `
+    // small plants far off shrink into the ground before their patch stops being drawn, so
+    // they fade out of the view rather than pop
+    if (swayParams.w > 0.0) {
+        posW.xyz = origin + (posW.xyz - origin) * (1.0 - smoothstep(swayParams.w * 0.7, swayParams.w, distance(origin, islandEye)));
+    }
+    float t = islandBreeze.w;
+    float phase = dot(origin.xz, vec2(0.13, 0.07));
+    float h = max(local.y, 0.0) / swayParams.x;
+    float rock = 0.55 + 0.3 * sin(t * 0.9 + phase) + 0.15 * sin(t * 2.3 + phase * 2.7);
+    vec2 sway = islandBreeze.xy * islandBreeze.z * swayParams.y * rock * h * h;
+    #ifdef UV0
+        float tip = vertex_texCoord0.x;
+    #else
+        float tip = 0.0;
+    #endif
+    vec3 flutter = vec3(
+        sin(t * 6.1 + dot(posW.xyz, vec3(2.1, 1.7, 2.9))),
+        sin(t * 5.3 + dot(posW.xyz, vec3(1.3, 2.7, 1.9))),
+        sin(t * 4.7 + dot(posW.xyz, vec3(2.5, 1.1, 1.7)))
+    ) * 0.035 * islandBreeze.z * swayParams.z * (0.25 + tip) * smoothstep(0.0, 0.3, h);
+    posW.xyz += vec3(sway.x, -0.12 * length(sway), sway.y) + flutter;
+`;
+
+/**
+ * Lays a tree's surface roots on the ground: each vertex's height in the tree is taken as its
+ * height above the ground beneath it, in the island's heightfield, so a root follows every rise
+ * and dip as it runs out from the trunk, wherever the tree stands. Far off (swayParams.w) they
+ * sink into the ground, before their patch stops being drawn. Statements for
+ * plantTransformGLSL.
+ */
+const laidGLSL = /* glsl */ `
+    float ground = textureLod(islandHeightMap, (posW.xz - islandHeightParams.xy) * islandHeightParams.z, 0.0).r;
+    float above = local.y * length(dModelMatrix[1].xyz);
+    float away = smoothstep(swayParams.w * 0.6, swayParams.w, distance(origin, islandEye));
+    posW.y = ground + mix(above, -0.4, away);
+`;
+
+/**
+ * A plant's transform chunk: places each vertex in the world as the given statements do, which
+ * move posW, the vertex's position in the world, given local, its position in the plant, and
+ * origin, the plant's place in the world.
+ *
+ * @param {string} place - The GLSL statements.
+ * @returns {string} The chunk.
+ */
+const plantTransformGLSL = place => /* glsl */ `
     uniform vec4 islandBreeze;      // xy: the way the wind blows; z: its strength; w: time
     uniform vec4 swayParams;        // x: the plant's height; y: how far it sways; z: how its leaves flutter; w: how far off it shrinks away, or 0
 
@@ -2984,27 +3031,7 @@ const swayGLSL = /* glsl */ `
         vec3 local = vertex_position.xyz;
         vec4 posW = dModelMatrix * vec4(local, 1.0);
         vec3 origin = dModelMatrix[3].xyz;
-        // small plants far off shrink into the ground before their patch stops being drawn, so
-        // they fade out of the view rather than pop
-        if (swayParams.w > 0.0) {
-            posW.xyz = origin + (posW.xyz - origin) * (1.0 - smoothstep(swayParams.w * 0.7, swayParams.w, distance(origin, islandEye)));
-        }
-        float t = islandBreeze.w;
-        float phase = dot(origin.xz, vec2(0.13, 0.07));
-        float h = max(local.y, 0.0) / swayParams.x;
-        float rock = 0.55 + 0.3 * sin(t * 0.9 + phase) + 0.15 * sin(t * 2.3 + phase * 2.7);
-        vec2 sway = islandBreeze.xy * islandBreeze.z * swayParams.y * rock * h * h;
-        #ifdef UV0
-            float tip = vertex_texCoord0.x;
-        #else
-            float tip = 0.0;
-        #endif
-        vec3 flutter = vec3(
-            sin(t * 6.1 + dot(posW.xyz, vec3(2.1, 1.7, 2.9))),
-            sin(t * 5.3 + dot(posW.xyz, vec3(1.3, 2.7, 1.9))),
-            sin(t * 4.7 + dot(posW.xyz, vec3(2.5, 1.1, 1.7)))
-        ) * 0.035 * islandBreeze.z * swayParams.z * (0.25 + tip) * smoothstep(0.0, 0.3, h);
-        posW.xyz += vec3(sway.x, -0.12 * length(sway), sway.y) + flutter;
+        ${place}
         dPositionW = posW.xyz;
         return matrix_viewProjection * posW;
     }
@@ -3029,36 +3056,24 @@ const foliageDiffuseGLSL = /* glsl */ `
     }
 `;
 
-/** A plant's bark: the medium, and the sway. */
-export const barkChunks = { ...litChunks(), transformVS: swayGLSL };
-
 /**
- * A tree's surface roots, laid on the ground: each vertex's height in the tree is taken as its
- * height above the ground beneath it, in the island's heightfield, so a root follows every rise
- * and dip as it runs out from the trunk, wherever the tree stands. Far off (swayParams.w) they
- * sink into the ground, before their patch stops being drawn.
+ * A plant's bark: the medium, and the sway; or, where laidOnGround is 1, a tree's surface roots
+ * laid on the ground (see laidGLSL). That is a uniform rather than chunks of their own, so the
+ * two share their shaders; every material that takes these chunks sets it.
  */
-const rootGLSL = /* glsl */ `
-    uniform vec4 swayParams;
-
-    vec4 getPosition() {
-        dModelMatrix = getModelMatrix();
-        vec4 posW = dModelMatrix * vec4(vertex_position.xyz, 1.0);
-        float ground = textureLod(islandHeightMap, (posW.xz - islandHeightParams.xy) * islandHeightParams.z, 0.0).r;
-        float above = vertex_position.y * length(dModelMatrix[1].xyz);
-        float away = smoothstep(swayParams.w * 0.6, swayParams.w, distance(dModelMatrix[3].xyz, islandEye));
-        posW.y = ground + mix(above, -0.4, away);
-        dPositionW = posW.xyz;
-        return matrix_viewProjection * posW;
-    }
-
-    vec3 getWorldPosition() {
-        return dPositionW;
-    }
-`;
-
-/** A tree's surface roots: the medium, and the ground they lie on. */
-export const rootChunks = { ...litChunks(), transformVS: rootGLSL };
+export const barkChunks = {
+    ...litChunks(),
+    transformVS: /* glsl */ `
+        uniform float laidOnGround;
+        ${plantTransformGLSL(/* glsl */ `
+            if (laidOnGround == 1.0) {
+                ${laidGLSL}
+            } else {
+                ${swayGLSL}
+            }
+        `)}
+    `
+};
 
 /**
  * Far off, a leaf texture's smaller mips average its leaflets with the gaps between them, and an
@@ -3089,7 +3104,7 @@ export const foliageChunks = {
     ...litChunks(/* glsl */ `
         uniform float litAsLeaves;
     `),
-    transformVS: swayGLSL,
+    transformVS: plantTransformGLSL(swayGLSL),
     lightDiffuseLambertPS: foliageDiffuseGLSL,
     alphaTestPS: foliageAlphaTestGLSL,
     emissivePS: bounceGLSL(true)

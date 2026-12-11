@@ -144,7 +144,6 @@ import {
     propChunks,
     rippleGLSL,
     wakeMapGLSL,
-    rootChunks,
     sailChunks,
     sprayFragmentGLSL,
     sprayVertexGLSL,
@@ -2766,6 +2765,7 @@ export class NoonVegetation extends Script {
         const trunkMaterial = (height, name = 'palm-trunk', map = bark) => {
             const m = islandMaterial({ name, diffuseMap: map, diffuseVertexColor: true, gloss: 0.2, aoMap: shade }, barkChunks);
             m.setParameter('swayParams', [height, 0.55, 0, 0]);
+            m.setParameter('laidOnGround', 0);
             return m;
         };
         const leafMaterial = (name, map, height, sway, flutter, tint, gloss = 0.3, fade = 0) => {
@@ -2995,9 +2995,11 @@ export class NoonVegetation extends Script {
         }
         // the canopy's crowns shade their own insides, so as a whole they read darker than a leaf
         const leafTints = [new Color(0.92, 0.98, 0.78), new Color(0.72, 0.86, 0.7), new Color(1.02, 0.98, 0.7), new Color(0.64, 0.78, 0.72)];
-        // and their surface roots, laid on the ground (see rootChunks), sinking into it far off
-        const rootMaterial = islandMaterial({ name: 'jungle-roots', diffuseMap: jungleBark, diffuseVertexColor: true, gloss: 0.15, aoMap: shade }, rootChunks);
+        // and their surface roots, laid on the ground, sinking into it far off: bark, with the
+        // bark's shaders (see barkChunks)
+        const rootMaterial = islandMaterial({ name: 'jungle-roots', diffuseMap: jungleBark, diffuseVertexColor: true, gloss: 0.15, aoMap: shade }, barkChunks);
         rootMaterial.setParameter('swayParams', [1, 0, 0, ROOT_FADE]);
+        rootMaterial.setParameter('laidOnGround', 1);
         treeKinds.forEach((kind, i) => {
             meshInstances.push(...instanceBatches(device, make(kind.bark), trunkMaterial(1, 'jungle-bark', jungleBark), treePlacements[i], { cell: TREE_CELL, coarse: make(kind.farBark), detail: TREE_DETAIL }));
             meshInstances.push(...instanceBatches(device, make(kind.roots), rootMaterial, treePlacements[i], { cell: TREE_CELL, farthest: ROOT_FADE }));
@@ -3112,6 +3114,7 @@ export class NoonVegetation extends Script {
             }
             const material = islandMaterial({ name, diffuseMap: jungleBark, diffuseVertexColor: true, gloss: 0.15, aoMap: shade }, barkChunks);
             material.setParameter('swayParams', [1, 0, 0, fade]);
+            material.setParameter('laidOnGround', 0);
             kind.forEach(({ wood }, i) => {
                 if (placements[i].length) meshInstances.push(...instanceBatches(device, make(wood), material, placements[i], { cell, farthest: fade }));
             });
@@ -3135,9 +3138,9 @@ export class NoonVegetation extends Script {
             tuftPlacements[Math.floor(rng() * tuftKinds.length)].push(new Mat4().setTRS(new Vec3(x, h - 0.03, z), new Quat().setFromEulerAngles(0, rng() * 360, 0), new Vec3(size, size * (0.8 + rng() * 0.5), size)));
             planted++;
         }
-        const tuftMaterial = islandMaterial({ name: 'grass-tufts', diffuseVertexColor: true, cull: CULLFACE_NONE, gloss: 0.3, aoMap: shade }, foliageChunks);
-        tuftMaterial.setParameter('swayParams', [0.6, 0.12, 1, TUFT_FADE]);
-        tuftMaterial.setParameter('litAsLeaves', 1);
+        // drawn as leaves are, with a plain white texture, opaque all over (so the alpha test
+        // passes everywhere): they share the leaves' shaders
+        const tuftMaterial = leafMaterial('grass-tufts', whiteTexture(device), 0.6, 0.12, 1, new Color(1, 1, 1), 0.3, TUFT_FADE);
         tuftKinds.forEach((kind, i) => {
             meshInstances.push(...instanceBatches(device, make(kind), tuftMaterial, tuftPlacements[i], { cell: 30, farthest: TUFT_FADE }));
         });
@@ -3386,9 +3389,14 @@ export class NoonStrand extends Script {
         };
         const wrackMaterial = tangled(canvasTexture(device, paintWrack(), 'wrack', true, false), 'wrack', WRACK_FADE);
         const frondMaterial = tangled(canvasTexture(device, paintFrond(true), 'fallen-frond', true, false), 'fallen-fronds', FALLEN_FADE);
-        const driftMaterial = material('driftwood', { diffuseMap: canvasTexture(device, paintDriftwood(), 'driftwood'), gloss: 0.2 }, barkChunks, DRIFTWOOD_FADE);
-        const nutMaterial = material('coconuts', { diffuseMap: whiteTexture(device), gloss: 0.25 }, barkChunks, NUT_FADE);
-        const stalkMaterial = material('fallen-stalks', { diffuseMap: whiteTexture(device), gloss: 0.2 }, barkChunks, FALLEN_FADE);
+        const woodMaterial = (name, options, fade) => {
+            const m = material(name, options, barkChunks, fade);
+            m.setParameter('laidOnGround', 0);
+            return m;
+        };
+        const driftMaterial = woodMaterial('driftwood', { diffuseMap: canvasTexture(device, paintDriftwood(), 'driftwood'), gloss: 0.2 }, DRIFTWOOD_FADE);
+        const nutMaterial = woodMaterial('coconuts', { diffuseMap: whiteTexture(device), gloss: 0.25 }, NUT_FADE);
+        const stalkMaterial = woodMaterial('fallen-stalks', { diffuseMap: whiteTexture(device), gloss: 0.2 }, FALLEN_FADE);
 
         const meshInstances = [];
         // in patches of the beach, the sparser things in larger ones
