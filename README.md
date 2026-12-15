@@ -31,8 +31,9 @@ PlayCanvas Web Components are a set of custom HTML elements for building 3D inte
 ## Examples
 
 <a href="https://playcanvas.github.io/web-components/examples">
-  <img width="5120" height="2160" alt="PlayCanvas Web Components examples gallery showing interactive 3D demos" src="https://github.com/user-attachments/assets/92cf1156-c93f-46b5-8d05-e576967ceaf3" />
+  <img width="3840" height="2175" alt="examples-grid" src="https://github.com/user-attachments/assets/a05a6bc5-11a5-43c1-9e24-cee6f5f57e1d" />
 </a>
+
 
 Explore the [PlayCanvas Web Components examples gallery](https://playcanvas.github.io/web-components/examples).
 
