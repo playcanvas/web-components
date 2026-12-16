@@ -24,20 +24,32 @@
             <pc-asset src="assets/scripts/gravity.mjs"></pc-asset>
             <pc-asset src="assets/scripts/follow-pointer.mjs"></pc-asset>
             <pc-asset src="../node_modules/playcanvas/scripts/esm/camera-frame.mjs"></pc-asset>
+            <pc-asset src="../node_modules/playcanvas/scripts/esm/shadow-catcher.mjs"></pc-asset>
             <!-- A finely tessellated sphere, so the ambient occlusion, which works out the surface
                  normals from the depth of each pixel, doesn't pick out its facets -->
             <pc-asset src="assets/models/green-sphere.glb" id="sphere"></pc-asset>
             <!-- Scene -->
             <pc-scene gravity="0 0 0">
                 <!-- Sky -->
-                <pc-sky asset="studio" enabled="false" lighting></pc-sky>
+                <pc-sky asset="studio" enabled="false" lighting intensity="0.6"></pc-sky>
                 <!-- Key Light -->
                 <pc-entity name="light" rotation="45 -30 0">
-                    <pc-light type="directional" intensity="1.2"></pc-light>
+                    <pc-light type="directional" intensity="0.8"></pc-light>
+                </pc-entity>
+                <!-- Shadow Light: lights nothing, but casts a soft shadow from overhead onto the
+                     floor's shadow catcher -->
+                <pc-entity name="shadow-light">
+                    <pc-light type="directional" intensity="0" cast-shadows shadow-type="pcss-32f" penumbra-size="0.5" shadow-samples="32" shadow-resolution="1024" shadow-distance="20" shadow-intensity="0.34"></pc-light>
+                </pc-entity>
+                <!-- Floor: shows only the shadow, over the backdrop -->
+                <pc-entity name="floor" position="0 -2.25 0">
+                    <pc-script>
+                        <pc-script-instance name="shadowCatcher" scale="30 30 30"></pc-script-instance>
+                    </pc-script>
                 </pc-entity>
                 <!-- Camera -->
-                <pc-entity name="camera" position="0 0 7">
-                    <pc-camera clear-color="lightgray"></pc-camera>
+                <pc-entity name="camera" position="0 -1.1 9.7" rotation="4.7 0 0">
+                    <pc-camera clear-color="#f8ece3" fov="32"></pc-camera>
                     <pc-script>
                         <!-- The camera frame renders the scene, so the tone mapping and
                              anti-aliasing are set on it rather than on the camera -->
@@ -49,10 +61,10 @@
                             "ssao": {
                                 "type": "combine",
                                 "blurEnabled": true,
-                                "intensity": 1,
-                                "radius": 0.75,
+                                "intensity": 1.5,
+                                "radius": 1,
                                 "samples": 12,
-                                "power": 3,
+                                "power": 2,
                                 "minAngle": 20,
                                 "scale": 1
                             }
@@ -70,12 +82,8 @@
                         </pc-script>
                     </pc-entity>
                 </template>
-                <!-- Physical Pointer -->
+                <!-- Physical Pointer: an unseen ball that pushes the spheres aside -->
                 <pc-entity name="pointer">
-                    <pc-entity scale="0.5 0.5 0.5">
-                        <pc-render type="sphere"></pc-render>
-                    </pc-entity>
-                    <pc-light type="omni" cast-shadows></pc-light>
                     <pc-collision type="sphere" radius="0.25"></pc-collision>
                     <pc-rigid-body type="kinematic" restitution="0.9"></pc-rigid-body>
                     <pc-script>
@@ -90,15 +98,15 @@
             const scene = await whenReady('pc-scene');
             const sphereTemplate = document.getElementById('sphere-template');
 
-            // Clone and append 40 spheres
-            for (let i = 0; i < 40; i++) {
+            // Clone and append 24 spheres
+            for (let i = 0; i < 24; i++) {
                 // Clone the sphere template
                 const clone = document.importNode(sphereTemplate.content, true);
                 const sphereEntity = clone.querySelector('pc-entity');
 
                 // Set a random start position
                 const rnd = (max) => (Math.random() - 0.5) * max;
-                sphereEntity.setAttribute('position', `${rnd(10)} ${rnd(10)} ${rnd(10)}`);
+                sphereEntity.setAttribute('position', `${rnd(6)} ${rnd(6)} ${rnd(6)}`);
 
                 // Append the clone to the scene
                 scene.appendChild(clone);
