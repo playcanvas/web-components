@@ -1,6 +1,6 @@
 {
   "name": "@playcanvas/web-components",
-  "version": "0.32.0",
+  "version": "0.33.0",
   "author": "PlayCanvas <support@playcanvas.com>",
   "homepage": "https://playcanvas.com",
   "description": "Declarative HTML custom elements for 3D web apps, glTF models, Gaussian splatting, WebGPU, WebXR and physics on the PlayCanvas Engine",
