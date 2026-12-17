@@ -286,7 +286,6 @@ const OBSERVED: Record<string, string[]> = {
         'emissive-map-uv',
         'enable-ggx-specular',
         'flat-shading',
-        'fresnel-model',
         'gloss',
         'gloss-invert',
         'gloss-map',

@@ -1,4 +1,4 @@
-import { BLEND_NONE, Color, CULLFACE_BACK, FRESNEL_SCHLICK, SPECOCC_AO, StandardMaterial, Vec2 } from 'playcanvas';
+import { BLEND_NONE, Color, CULLFACE_BACK, SPECOCC_AO, StandardMaterial, Vec2 } from 'playcanvas';
 import { describe, expect, it } from 'vitest';
 
 import { MaterialElement } from '../../src/material';
@@ -22,7 +22,6 @@ const ALIASES: Record<string, string> = {
 const ENUMS: Record<string, { name: string; engine: unknown; alt: string }> = {
     'blend-type': { name: 'none', engine: BLEND_NONE, alt: 'normal' },
     cull: { name: 'back', engine: CULLFACE_BACK, alt: 'none' },
-    'fresnel-model': { name: 'schlick', engine: FRESNEL_SCHLICK, alt: 'none' },
     'occlude-specular': { name: 'ao', engine: SPECOCC_AO, alt: 'gloss-dependent' },
     'opacity-dither': { name: 'none', engine: 'none', alt: 'bayer16' },
     'parallax-mode': { name: 'offset', engine: 'offset', alt: 'occlusion' }

@@ -15,8 +15,6 @@ import {
     CULLFACE_FRONT,
     CULLFACE_FRONTANDBACK,
     CULLFACE_NONE,
-    FRESNEL_NONE,
-    FRESNEL_SCHLICK,
     SPECOCC_AO,
     SPECOCC_GLOSSDEPENDENT,
     SPECOCC_NONE,
@@ -75,18 +73,6 @@ const cullModes = new Map<CullMode, number>([
     ['back', CULLFACE_BACK],
     ['front', CULLFACE_FRONT],
     ['front-and-back', CULLFACE_FRONTANDBACK]
-]);
-
-/**
- * The Fresnel models for a material.
- *
- * @category Types
- */
-export type FresnelModel = 'none' | 'schlick';
-
-const fresnelModels = new Map<FresnelModel, number>([
-    ['none', FRESNEL_NONE],
-    ['schlick', FRESNEL_SCHLICK]
 ]);
 
 /**
@@ -369,11 +355,6 @@ class MaterialElement extends HTMLElement {
      * of the normals interpolated from its vertices, and gives the surface a faceted look.
      */
     declare flatShading: boolean;
-
-    /**
-     * The Fresnel model used for specular reflections at grazing angles.
-     */
-    declare fresnelModel: FresnelModel;
 
     /**
      * The glossiness of the material. It ranges from 0 (rough) to 1 (shiny). See also `roughness`.
@@ -1112,7 +1093,6 @@ defineAttributes(
         emissiveMapUv: attr.number(0),
         enableGGXSpecular: attr.bool(false),
         flatShading: attr.bool(false),
-        fresnelModel: attr.oneOf(fresnelModels, 'schlick'),
         gloss: attr.number(0.25),
         glossInvert: attr.bool(false),
         glossMapChannel: attr.oneOf(scalarChannels, 'g'),

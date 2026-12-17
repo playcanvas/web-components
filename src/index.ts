@@ -182,7 +182,6 @@ export type {
     BlendType,
     ColorChannel,
     CullMode,
-    FresnelModel,
     OccludeSpecular,
     OpacityDither,
     ParallaxMode,
