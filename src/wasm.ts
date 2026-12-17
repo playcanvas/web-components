@@ -3,62 +3,22 @@ import { basisInitialize, dracoInitialize, WasmModule } from 'playcanvas';
 import { AsyncElement } from './async-element';
 
 /**
- * A WebAssembly module's failure to load, shared by every element that loads the module.
- */
-type ModuleFailure = {
-    /** The engine's error, once the module has failed to load. */
-    error?: string;
-
-    /** Resolves with the engine's error when the module fails to load. */
-    failed: Promise<string>;
-
-    /** Records the failure. Given to the engine as the module's error handler. */
-    fail: (error: string) => void;
-};
-
-/**
- * The failure record of each WebAssembly module, by module name. The engine reports a module that
- * fails to load only to the error handler of the configuration its load started with, and never
- * loads that module again: the elements already waiting for it are never called back, and an
- * element that asks for it later is only queued behind them. Keeping the failure per module lets
- * every one of those elements fail with it.
- */
-const moduleFailures = new Map<string, ModuleFailure>();
-
-/**
- * Returns the failure record of a WebAssembly module, creating it on first use - which is just
- * before the module's load starts.
+ * Returns an error handler that puts a WebAssembly module's global back as it is now, for the
+ * configuration of a load that is about to start. A glue script can publish its module there
+ * before the binary has loaded - Ammo's does - and the engine takes any defined Ammo for a loaded
+ * one, so after a failed load the app would otherwise throw creating its physics. The engine calls
+ * only the handler of the configuration its load started with, so the global goes back as it was
+ * before that load, whichever elements asked for the module while it was loading.
  *
  * @param name - The name of the module.
- * @returns The module's failure record.
+ * @returns The error handler.
  */
-const getModuleFailure = (name: string): ModuleFailure => {
-    let failure = moduleFailures.get(name);
-    if (!failure) {
-        // A failed load puts the module's global back as it found it. A glue script can publish
-        // the module there before its binary has loaded - Ammo's does - and the engine takes any
-        // defined Ammo for a loaded one, so the app would otherwise throw creating its physics.
-        const globals = window as unknown as Record<string, unknown>;
-        const previous = globals[name];
-
-        let resolveFailed!: (error: string) => void;
-        const record: ModuleFailure = {
-            failed: new Promise<string>((resolve) => {
-                resolveFailed = resolve;
-            }),
-            fail: (error) => {
-                globals[name] = previous;
-
-                // The engine can report one failure more than once - it does for a binary that
-                // fails to load - so the first report stands
-                record.error ??= error;
-                resolveFailed(record.error);
-            }
-        };
-        failure = record;
-        moduleFailures.set(name, failure);
-    }
-    return failure;
+const restoreGlobalOnError = (name: string): ((error: string) => void) => {
+    const globals = window as unknown as Record<string, unknown>;
+    const previous = globals[name];
+    return () => {
+        globals[name] = previous;
+    };
 };
 
 /**
@@ -79,10 +39,9 @@ const getModuleFailure = (name: string): ModuleFailure => {
  * their `<pc-asset>` fires `error` instead of this element.
  *
  * Any other module, such as `Ammo`, loads on the main thread, and the element becomes ready once
- * the module has loaded, or has failed to load. A module that fails to load fires `error` and
- * logs the failure, and a containing `<pc-app>` boots without it. The engine never tries to load a
- * failed module again, so every `<pc-wasm>` for that module fails with it - one already waiting
- * for the module when it fails, and one added later, which fails straight away.
+ * the module has loaded, or has failed to load. A module that fails to load fires `error` on every
+ * `<pc-wasm>` waiting for it and logs the failure, and a containing `<pc-app>` boots without it. A
+ * `<pc-wasm>` added after the failure loads the module again, from its own URLs.
  *
  * A `<pc-wasm>` without a `name` warns and never becomes ready; a containing `<pc-app>` still
  * boots.
@@ -131,17 +90,10 @@ class WasmElement extends AsyncElement {
         } else if (name === 'DracoDecoderModule') {
             dracoInitialize({ jsUrl: config.glueUrl, wasmUrl: config.wasmUrl });
         } else {
-            const failure = getModuleFailure(name);
-
-            // A module that has already failed fails this element straight away, rather than
-            // queueing it behind a load that never completes
-            const error =
-                failure.error ??
-                (await new Promise<string | null>((resolve) => {
-                    WasmModule.setConfig(name, { ...config, errorHandler: failure.fail });
-                    WasmModule.getInstance(name, () => resolve(null));
-                    failure.failed.then(resolve);
-                }));
+            const error = await new Promise<string | null>((resolve) => {
+                WasmModule.setConfig(name, { ...config, errorHandler: restoreGlobalOnError(name) });
+                WasmModule.getInstance(name, () => resolve(null), resolve);
+            });
 
             // Logged here because the engine no longer logs a failure once it has an error handler
             if (error !== null) {
