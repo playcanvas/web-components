@@ -1,5 +1,5 @@
 import type { AppBase, Entity } from 'playcanvas';
-import { AnimTrack } from 'playcanvas';
+import { AnimTrack, OFFSCREENUPDATE_FULL, OFFSCREENUPDATE_NONE, OFFSCREENUPDATE_STATE } from 'playcanvas';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { AssetElement } from '../../../src/asset';
@@ -73,6 +73,8 @@ describe('<pc-anim>', () => {
 
             expect(component).toBeDefined();
             expect(component.activate).toBe(true);
+            expect(component.evaluationInterval).toBe(1);
+            expect(component.offscreenUpdate).toBe(OFFSCREENUPDATE_FULL);
             expect(component.speed).toBe(1);
             expect(component.playing).toBe(false);
             expect(component.baseLayer).toBeNull();
@@ -83,11 +85,15 @@ describe('<pc-anim>', () => {
     describe('attributes', () => {
         it('applies declarative attributes through the initial component data', async () => {
             const { get } = await bootApp(
-                '<pc-entity name="e"><pc-anim activate="false" speed="2" transition-time="0.5"></pc-anim></pc-entity>'
+                `<pc-entity name="e">
+                    <pc-anim activate="false" evaluation-interval="3" offscreen-update="state" speed="2" transition-time="0.5"></pc-anim>
+                </pc-entity>`
             );
             const anim = get<AnimComponentElement>('pc-anim');
 
             expect(anim.component!.activate).toBe(false);
+            expect(anim.component!.evaluationInterval).toBe(3);
+            expect(anim.component!.offscreenUpdate).toBe(OFFSCREENUPDATE_STATE);
             expect(anim.component!.speed).toBe(2);
             expect(anim.transitionTime).toBe(0.5);
         });
@@ -97,10 +103,14 @@ describe('<pc-anim>', () => {
             const anim = get<AnimComponentElement>('pc-anim');
 
             anim.setAttribute('activate', 'false');
+            anim.setAttribute('evaluation-interval', '2');
+            anim.setAttribute('offscreen-update', 'none');
             anim.setAttribute('speed', '3');
             anim.setAttribute('transition-time', '0.25');
 
             expect(anim.component!.activate).toBe(false);
+            expect(anim.component!.evaluationInterval).toBe(2);
+            expect(anim.component!.offscreenUpdate).toBe(OFFSCREENUPDATE_NONE);
             expect(anim.component!.speed).toBe(3);
             expect(anim.transitionTime).toBe(0.25);
         });
@@ -110,15 +120,21 @@ describe('<pc-anim>', () => {
             const anim = get<AnimComponentElement>('pc-anim');
 
             anim.setAttribute('activate', 'false');
+            anim.setAttribute('evaluation-interval', '2');
+            anim.setAttribute('offscreen-update', 'none');
             anim.setAttribute('speed', '3');
             anim.setAttribute('transition-time', '0.25');
             anim.setAttribute('clip', '');
             anim.removeAttribute('activate');
+            anim.removeAttribute('evaluation-interval');
+            anim.removeAttribute('offscreen-update');
             anim.removeAttribute('speed');
             anim.removeAttribute('transition-time');
             anim.removeAttribute('clip');
 
             expect(anim.component!.activate).toBe(true);
+            expect(anim.component!.evaluationInterval).toBe(1);
+            expect(anim.component!.offscreenUpdate).toBe(OFFSCREENUPDATE_FULL);
             expect(anim.component!.speed).toBe(1);
             expect(anim.transitionTime).toBe(0);
             expect(anim.clip).toBe('');
@@ -126,13 +142,17 @@ describe('<pc-anim>', () => {
 
         it('falls back to the default and warns once per invalid value', async () => {
             const { get } = await bootApp(
-                '<pc-entity name="e"><pc-anim speed="fast" transition-time="soon"></pc-anim></pc-entity>'
+                '<pc-entity name="e"><pc-anim offscreen-update="never" speed="fast" transition-time="soon"></pc-anim></pc-entity>'
             );
             const anim = get<AnimComponentElement>('pc-anim');
 
+            warnings.expect(
+                "Invalid value 'never' for attribute 'offscreen-update'. Valid values: full, state, none. Using 'full'."
+            );
             warnings.expect("Invalid value 'fast' for attribute 'speed'. Expected a finite number. Using '1'.");
             warnings.expect("Invalid value 'soon' for attribute 'transition-time'. Expected a finite number. Using '0'.");
 
+            expect(anim.component!.offscreenUpdate).toBe(OFFSCREENUPDATE_FULL);
             expect(anim.component!.speed).toBe(1);
             expect(anim.transitionTime).toBe(0);
         });

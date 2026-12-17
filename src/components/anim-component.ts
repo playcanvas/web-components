@@ -1,5 +1,11 @@
 import type { AnimComponent, Asset, ContainerResource, Entity } from 'playcanvas';
-import { ANIM_CONTROL_STATES, AnimTrack } from 'playcanvas';
+import {
+    ANIM_CONTROL_STATES,
+    AnimTrack,
+    OFFSCREENUPDATE_FULL,
+    OFFSCREENUPDATE_NONE,
+    OFFSCREENUPDATE_STATE
+} from 'playcanvas';
 
 import { AssetElement } from '../asset';
 import { attr, defineAttributes } from '../attributes';
@@ -15,6 +21,19 @@ import { ComponentElement } from './component';
  * one `Asset` of type `animation` per glTF animation, each holding an `AnimTrack` resource.
  */
 type ContainerWithAnimations = ContainerResource & { animations: Asset[] };
+
+/**
+ * How the `<pc-anim>` element's animation updates while it is not visible.
+ *
+ * @category Types
+ */
+export type OffscreenUpdate = 'full' | 'state' | 'none';
+
+const offscreenUpdates = new Map<OffscreenUpdate, string>([
+    ['full', OFFSCREENUPDATE_FULL],
+    ['state', OFFSCREENUPDATE_STATE],
+    ['none', OFFSCREENUPDATE_NONE]
+]);
 
 /**
  * A playback snapshot captured before a clip-set rebuild and restored afterwards, so a rebuild
@@ -66,7 +85,26 @@ class AnimComponentElement extends ComponentElement<AnimComponent> {
     declare activate: boolean;
 
     /**
-     * The playback speed multiplier applied across all clips. 0 freezes playback. Defaults to 1.
+     * How often the animation poses the hierarchy it animates, in frames: 1 every frame, 2 every
+     * other frame, and so on, while clips, transitions and events still advance every frame.
+     * Raising it lowers the cost of characters that are small or far away on screen, where the
+     * lower rate is hard to see. A whole number from 1. Defaults to 1.
+     */
+    declare evaluationInterval: number;
+
+    /**
+     * How the animation updates while it is not visible: `full` updates it as usual, `state`
+     * advances clips, transitions and events without posing the hierarchy, and `none` pauses it
+     * until it is visible again. It is visible while one of the skinned or morphed meshes it
+     * animates rendered in the previous frame, from any camera and including shadows, so a
+     * hierarchy without one never is and needs `full`. One that comes into view shows its last
+     * pose for a frame. Defaults to `full`.
+     */
+    declare offscreenUpdate: OffscreenUpdate;
+
+    /**
+     * The playback speed multiplier applied across all clips. 0 freezes playback, and a negative
+     * value plays the clips backwards. Defaults to 1.
      */
     declare speed: number;
 
@@ -687,6 +725,8 @@ class AnimComponentElement extends ComponentElement<AnimComponent> {
 
 defineAttributes(AnimComponentElement, 'component', {
     activate: attr.bool(true),
+    evaluationInterval: attr.number(1),
+    offscreenUpdate: attr.oneOf(offscreenUpdates, 'full'),
     speed: attr.number(1)
 });
 
