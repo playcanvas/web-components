@@ -20,7 +20,7 @@ import { TAGS } from '../helpers/tags';
  * test/examples/example-markup.test.ts.
  */
 const OBSERVED: Record<string, string[]> = {
-    'pc-anim': ['activate', 'clip', 'enabled', 'speed', 'transition-time'],
+    'pc-anim': ['activate', 'clip', 'enabled', 'evaluation-interval', 'offscreen-update', 'speed', 'transition-time'],
     'pc-anim-clip': ['asset', 'loop', 'name', 'speed'],
     'pc-app': [
         'alpha',
