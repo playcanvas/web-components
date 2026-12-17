@@ -109,7 +109,7 @@
     "playcanvas": "2.25.0",
     "prettier": "3.10.3",
     "publint": "0.3.25",
-    "rollup": "4.71.1",
+    "rollup": "5.0.1",
     "serve": "14.2.8",
     "tslib": "2.9.1",
     "typedoc": "0.28.20",
