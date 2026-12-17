@@ -41,8 +41,13 @@
                 <pc-entity name="shadow-light">
                     <pc-light type="directional" intensity="0" cast-shadows shadow-type="pcss-32f" penumbra-size="0.5" shadow-samples="32" shadow-resolution="1024" shadow-distance="20" shadow-intensity="0.34"></pc-light>
                 </pc-entity>
-                <!-- Floor: shows only the shadow, over the backdrop -->
+                <!-- Floor: shows only the shadow, over the backdrop, and stops the spheres with a
+                     static slab whose top face is the shadow catcher's plane. A fast swipe of the
+                     pointer can fling a sphere a long way, so the slab reaches far past the catcher,
+                     and it's deep enough that a fast sphere can't cross it in one physics step -->
                 <pc-entity name="floor" position="0 -2.25 0">
+                    <pc-collision half-extents="500 10 500" linear-offset="0 -10 0"></pc-collision>
+                    <pc-rigid-body></pc-rigid-body>
                     <pc-script>
                         <pc-script-instance name="shadowCatcher" scale="30 30 30"></pc-script-instance>
                     </pc-script>
@@ -104,9 +109,9 @@
                 const clone = document.importNode(sphereTemplate.content, true);
                 const sphereEntity = clone.querySelector('pc-entity');
 
-                // Set a random start position
+                // Set a random start position, with the lowest spheres clear of the floor
                 const rnd = (max) => (Math.random() - 0.5) * max;
-                sphereEntity.setAttribute('position', `${rnd(6)} ${rnd(6)} ${rnd(6)}`);
+                sphereEntity.setAttribute('position', `${rnd(6)} ${rnd(4.5) + 0.75} ${rnd(6)}`);
 
                 // Append the clone to the scene
                 scene.appendChild(clone);
