@@ -94,6 +94,7 @@ const cases: [attribute: string, property: string, value: string, expected: unkn
     ['projection', 'projection', 'orthographic', PROJECTION_ORTHOGRAPHIC, PROJECTION_PERSPECTIVE],
     ['projection-offset', 'projectionOffset', '0 0.5', new Vec2(0, 0.5), new Vec2(0, 0)],
     ['rect', 'rect', '0 0 0.5 1', new Vec4(0, 0, 0.5, 1), new Vec4(0, 0, 1, 1)],
+    ['reverse-z', 'reverseZ', '', true, false],
     ['scene-color-map', 'renderSceneColorMap', '', true, false],
     ['scissor-rect', 'scissorRect', '0 0 0.5 0.5', new Vec4(0, 0, 0.5, 0.5), new Vec4(0, 0, 1, 1)],
     ['sensitivity', 'sensitivity', '100', 100, 1000],
@@ -132,6 +133,10 @@ describe('<pc-camera>', () => {
             for (const [attribute, property, , expected] of cases) {
                 expect.soft(engineValue(component, property), attribute).toEqual(expected);
             }
+
+            // The test device has no reverse-z, so the engine notes, once per run, that the camera
+            // renders without it - the setting itself stays, as asserted above
+            warnings.allow('Camera#reverseZ is not supported by the device');
         });
 
         it('writes attribute changes through to the component', async () => {

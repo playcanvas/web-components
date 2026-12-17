@@ -91,6 +91,7 @@ const OBSERVED: Record<string, string[]> = {
         'projection',
         'projection-offset',
         'rect',
+        'reverse-z',
         'scene-color-map',
         'scissor-rect',
         'sensitivity',

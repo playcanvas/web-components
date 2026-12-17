@@ -84,7 +84,7 @@
     "watch": "rollup -c -w"
   },
   "peerDependencies": {
-    "playcanvas": "^2.24.0"
+    "playcanvas": "^2.25.0"
   },
   "devDependencies": {
     "@custom-elements-manifest/analyzer": "0.11.0",
