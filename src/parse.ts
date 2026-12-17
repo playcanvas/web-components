@@ -122,16 +122,9 @@ export const parseColor = <T extends Color | null>(
         return new Color().fromString(hexColor);
     }
 
-    // A hex color (e.g. '#ff0000'), expanding short forms (e.g. '#f00') for Color.fromString
+    // A hex color, long or short (e.g. '#ff0000' or '#f00')
     if (/^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(value)) {
-        let hex = value.slice(1);
-        if (hex.length === 3 || hex.length === 4) {
-            hex = hex
-                .split('')
-                .map((char) => char + char)
-                .join('');
-        }
-        return new Color().fromString(`#${hex}`);
+        return new Color().fromString(value);
     }
 
     // 3 or 4 space-separated components (e.g. '1 0.5 0.5')
