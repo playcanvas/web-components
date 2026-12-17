@@ -28,8 +28,7 @@ class SkyElement extends AsyncElement {
     /**
      * The luminance of the skybox in candelas per square meter, which is used in place of
      * `intensity` while `physical-units` is set on `<pc-scene>`, for the skybox and for the
-     * lighting it gives the scene. A clear daytime sky is around 20000. Defaults to 0, which
-     * leaves the skybox black in physical units.
+     * lighting it gives the scene. Defaults to 20000, around the luminance of a clear daytime sky.
      */
     declare luminance: number;
 
@@ -324,7 +323,7 @@ class SkyElement extends AsyncElement {
 
 defineAttributes(SkyElement, '_scene', {
     intensity: attr.number(1).as('skyboxIntensity'),
-    luminance: attr.number(0).as('skyboxLuminance'),
+    luminance: attr.number(20000).as('skyboxLuminance'),
     mipLevel: attr.number(0).as('skyboxMip'),
     rotation: attr
         .vec3(Vec3.ZERO)
