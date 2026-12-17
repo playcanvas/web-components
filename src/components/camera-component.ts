@@ -201,6 +201,16 @@ class CameraComponentElement extends ComponentElement<CameraComponent> {
     declare rect: Vec4;
 
     /**
+     * Whether the camera renders with a reversed depth buffer (reverse-z) on WebGPU, which keeps
+     * depth precise over large view distances and stops distant surfaces z-fighting. WebGL2 and XR
+     * sessions render without it. While `stencil-buffer` is on for `<pc-app>`, some platforms give
+     * the canvas a 24-bit depth buffer, which gains little from it. Cameras sharing a depth buffer
+     * need the same setting, and custom shaders that read or write depth need to handle the
+     * `REVERSE_Z` define. Defaults to false.
+     */
+    declare reverseZ: boolean;
+
+    /**
      * Whether the camera renders a copy of the scene's color for its materials to sample, which
      * refractive materials - such as glTF materials with transmission - need to show what is
      * behind them. The copy is made every frame, so leave it off unless a material uses it. A
@@ -339,6 +349,7 @@ defineAttributes(CameraComponentElement, 'component', {
     projection: attr.oneOf(projections, 'perspective'),
     projectionOffset: attr.vec2(new Vec2(0, 0)),
     rect: attr.vec4(new Vec4(0, 0, 1, 1)),
+    reverseZ: attr.bool(false),
     sceneColorMap: attr.bool(false).as('renderSceneColorMap'),
     scissorRect: attr.vec4(new Vec4(0, 0, 1, 1)),
     sensitivity: attr.number(1000),
