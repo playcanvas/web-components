@@ -665,11 +665,12 @@ export class NoonLight extends Script {
         // then, as a shader depends on the fog it is drawn in and the sky's light, the haze given
         // to the sky, and the camera's sky and frame updated once now, as they are at the end of
         // each frame, rather than first in the first: the sky makes the haze the camera's fog and
-        // makes the map of its light the materials read
+        // makes the map of its light the materials read. (The camera frame's script has no public
+        // call for this: it applies itself as each frame is about to render)
         this.hazeSky();
         const { dynamicSkyEffect, cameraFrame } = this.camera.script;
         dynamicSkyEffect.postUpdate();
-        cameraFrame.postUpdate(0);
+        cameraFrame._applyFrame();
         const { scenePass } = cameraFrame.engineCameraFrame.renderPassCamera;
         const { layers } = this.app.scene;
         const sun = this.sun.light.light;

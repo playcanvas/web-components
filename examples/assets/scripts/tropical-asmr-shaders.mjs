@@ -2142,6 +2142,9 @@ export const terrainChunks = {
             // and beneath a wading walker's wake, further aside by its rings
             terrainSeenW.xz += islandWakeFloor(vPositionW);
             #define vPositionW terrainSeenW
+            // the engine lights the ground, and looks up its shadows, at a copy of the position it
+            // takes before this
+            litArgs_worldPosition = terrainSeenW;
         #endif
     `,
     diffusePS: /* glsl */ `
